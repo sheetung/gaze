@@ -49,7 +49,10 @@
 ### Docker（推荐）
 
 ```bash
-# 1) 首次：准备配置文件（面板里也能改，改完直接落盘到宿主机）
+# 1) 首先克隆本仓库
+git clone https://github.com/sheetung/gaze.git
+
+# 2) 准备配置文件（面板里也能改，改完直接落盘到宿主机）
 cp config.example.toml config.toml
 
 # 2) 启动
@@ -70,6 +73,39 @@ docker compose up -d --build
 - 密钥也可以只走环境变量（`BILI_SESSDATA`、`GAZE_LLM_API_KEY`），不落进 `config.toml`；
 - 镜像自带 `ffmpeg`；不需要画面采样/转写的话删掉 Dockerfile 里那行 `apt-get`，镜像会小很多；
 - 面板没有登录鉴权，**放到公网前请自己加一层反代认证**。
+
+### 更新与重建
+
+代码更新后，**数据不会丢**——数据库和配置都在宿主机的 `./data` 与 `./config.toml` 里，容器只是被替换。
+
+```bash
+# 1) 拉取新代码
+git pull
+
+# 2) 重新构建镜像并重启容器（最常用）
+docker compose up -d --build
+
+# 3) 看有没有起来 / 看日志
+docker compose ps
+docker compose logs -f --tail=100 gaze
+```
+
+按改动类型选命令：
+
+| 改了什么 | 该执行 | 说明 |
+| --- | --- | --- |
+| 只是业务代码 | `docker compose up -d --build` | 增量构建，最快 |
+| `pyproject.toml` 依赖变了 / 基础镜像要更新 | `docker compose build --pull --no-cache && docker compose up -d` | 忽略层缓存并拉新基础镜像 |
+| `docker-compose.yml` 改了（端口、挂载、环境变量） | `docker compose up -d` | Compose 会按新配置重建容器，端口映射随之变化 |
+| 只想重启，不重建 | `docker compose restart gaze` | 秒级，不改镜像 |
+| 完全重来（镜像残留奇怪问题） | `docker compose down && docker compose up -d --build` | `down` **不会**删除 `./data` |
+
+几个要注意的点：
+
+- **别加 `-v`**：`docker compose down -v` 会删掉声明过的数据卷，如果你的数据放在具名 volume 里就等于清库。本项目数据直接挂在宿主机目录，`down` 本身是安全的。
+- **升级前备份一下更稳**：`cp -r data data.bak-$(date +%Y%m%d)`。
+- **镜像旧了占空间**：`docker image prune -f` 清掉悬空镜像（不会动正在用的）。
+- 如果你的镜像是从 registry 拉的（把 `build: .` 换成 `image: 某仓库/gaze:x.y`），那更新用 `docker compose pull && docker compose up -d`，不要用 `--build`。
 
 ### 本地运行
 

@@ -1173,12 +1173,49 @@ function saveSettings(){
   $("saveMsg").textContent="保存中…";
   api("/api/config",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
     .then(function(r){
-      $("saveMsg").textContent="已保存";
       fillSettings(r.config);
       $("sessdata").value="";$("bilijct").value="";$("apiKey").value="";$("hookSecret").value="";
+      if(r.restarting){
+        var target=r.restart_url||(location.origin);
+        $("saveMsg").textContent="已保存，面板正在重启…";
+        toast("配置已保存，正在重启面板");
+        waitForRestart(target);
+        return;
+      }
+      $("saveMsg").textContent="已保存";
       toast("设置已保存");
     })
     .catch(function(e){$("saveMsg").textContent="保存失败："+e.message;});
+}
+
+/* 面板重启后：轮询直到服务回来，再自动跳转 */
+function waitForRestart(target){
+  var tries=0, maxTries=25;
+  function ping(){
+    tries++;
+    fetch("/api/state",{cache:"no-store"})
+      .then(function(r){ return r.ok ? r.json() : null; })
+      .then(function(){
+        $("saveMsg").textContent="面板已重启 ✓";
+        toast("面板已重启");
+        var cur=location.origin;
+        if(target && target!==cur){
+          $("saveMsg").textContent="面板已重启，即将跳转到 "+target;
+          setTimeout(function(){ location.href=target+"#settings"; }, 800);
+        }else{
+          setTimeout(function(){ location.reload(); }, 700);
+        }
+      })
+      .catch(function(){
+        if(tries<maxTries){
+          $("saveMsg").textContent="正在等待面板重启…（"+tries+"）";
+          setTimeout(ping,900);
+        }else{
+          $("saveMsg").textContent="重启超时，请手动重新运行 python -m gaze.cli serve";
+        }
+      });
+  }
+  setTimeout(ping,900);
 }
 
 /* ---------------- 任务 ---------------- */

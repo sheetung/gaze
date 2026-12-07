@@ -15,6 +15,7 @@ import asyncio
 import json
 import mimetypes
 import threading
+import time
 import traceback
 import urllib.parse
 from datetime import datetime, timedelta
@@ -49,6 +50,17 @@ _CONFIG_HEADER = """gaze 配置
 _DATA_DIR_OVERRIDE: str | None = None
 _BOUND_HOST: str = "127.0.0.1"
 _BOUND_PORT: int = 8787
+_RESTART_EVENT = threading.Event()
+_SUPERVISED = False
+
+
+def request_restart(delay: float = 0.4) -> None:
+    """稍等片刻再触发重启，给响应留出发送时间。"""
+    def _fire():
+        time.sleep(delay)
+        _RESTART_EVENT.set()
+
+    threading.Thread(target=_fire, daemon=True).start()
 
 
 def _local_ipv4() -> list[str]:
@@ -607,10 +619,25 @@ class Handler(BaseHTTPRequestHandler):
         body = self._read_json()
         try:
             if path == "/api/config":
+                before = _load_cfg()
+                before_bind = (before.allow_lan, before.web_port)
                 _apply_settings(body)
                 cfg, store = _store_and_config()
                 try:
-                    self._json({"ok": True, "config": _config_payload(cfg)})
+                    after_bind = (cfg.allow_lan, cfg.web_port)
+                    restarting = after_bind != before_bind and _SUPERVISED
+                    host = "0.0.0.0" if cfg.allow_lan else "127.0.0.1"
+                    payload = {
+                        "ok": True,
+                        "config": _config_payload(cfg),
+                        "restarting": restarting,
+                        "restart_url": f"http://127.0.0.1:{cfg.web_port}",
+                    }
+                    if restarting:
+                        payload["restart_host"] = host
+                        payload["restart_port"] = cfg.web_port
+                        request_restart()
+                    self._json(payload)
                 finally:
                     store.close()
                 return
@@ -666,22 +693,55 @@ class Handler(BaseHTTPRequestHandler):
             self._error(f"服务端错误：{exc}", 500)
 
 
-def serve(host: str = "127.0.0.1", port: int = 8787, data_dir: str | None = None) -> None:
-    global _DATA_DIR_OVERRIDE, _BOUND_HOST, _BOUND_PORT
-    if data_dir:
-        _DATA_DIR_OVERRIDE = str(Path(data_dir).resolve())
-    _BOUND_HOST, _BOUND_PORT = host, port
-    httpd = ThreadingHTTPServer((host, port), Handler)
-    print(f"gaze 面板已启动：http://{host}:{port}", flush=True)
+def _announce(host: str, port: int) -> None:
     if host in ("127.0.0.1", "localhost"):
-        print("监听范围：仅本机。若需同网段设备访问，在设置里开启「允许局域网访问」后重启。", flush=True)
+        print(f"gaze 面板已启动：http://127.0.0.1:{port}", flush=True)
+        print("监听范围：仅本机。可在设置里开启「允许局域网访问」，保存后会自动重启生效。", flush=True)
     else:
+        print(f"gaze 面板已启动：http://{host}:{port}", flush=True)
         for ip in _local_ipv4():
             print(f"  局域网访问： http://{ip}:{port}", flush=True)
         print("警告：面板没有登录鉴权，且含 Cookie / API Key 配置，请只在可信网络下开启。", flush=True)
+
+
+def serve(host: str = "127.0.0.1", port: int = 8787, data_dir: str | None = None) -> None:
+    """启动面板；监听配置变化时会自动重启并重新绑定。"""
+    global _DATA_DIR_OVERRIDE, _BOUND_HOST, _BOUND_PORT, _SUPERVISED
+
+    if data_dir:
+        _DATA_DIR_OVERRIDE = str(Path(data_dir).resolve())
+    _SUPERVISED = True
+    current = (host, port)
+    last_good = (host, port)
+
     try:
-        httpd.serve_forever()
+        while True:
+            bind_host, bind_port = current
+            try:
+                httpd = ThreadingHTTPServer((bind_host, bind_port), Handler)
+            except OSError as exc:
+                if (bind_host, bind_port) == last_good:
+                    raise
+                print(f"× 无法绑定 {bind_host}:{bind_port}（{exc}），回退到 "
+                      f"{last_good[0]}:{last_good[1]}", flush=True)
+                current = last_good
+                continue
+
+            last_good = (bind_host, bind_port)
+            _BOUND_HOST, _BOUND_PORT = bind_host, bind_port
+            _RESTART_EVENT.clear()
+            _announce(bind_host, bind_port)
+
+            worker = threading.Thread(target=httpd.serve_forever, daemon=True)
+            worker.start()
+            _RESTART_EVENT.wait()          # 阻塞，直到有人请求重启
+
+            httpd.shutdown()
+            httpd.server_close()
+            worker.join(timeout=5)
+
+            cfg = _load_cfg()
+            current = ("0.0.0.0" if cfg.allow_lan else "127.0.0.1", cfg.web_port)
+            print(f"配置已变更，正在重启面板 → {current[0]}:{current[1]} …", flush=True)
     except KeyboardInterrupt:
-        print("\n已停止。")
-    finally:
-        httpd.server_close()
+        print("\n已停止。", flush=True)

@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from .. import __version__
 from ..config import Config, ConfigError, load_config
 from ..digest.profile import (
     all_vocab,
@@ -594,6 +595,12 @@ class Handler(BaseHTTPRequestHandler):
                         "today": datetime.now(ZoneInfo(cfg.timezone)).strftime("%Y-%m-%d"),
                         "yesterday": (datetime.now(ZoneInfo(cfg.timezone)) - timedelta(days=1)).strftime("%Y-%m-%d"),
                         "job": STATE.snapshot(),
+                        "app": {
+                            "name": "观己 · gaze",
+                            "version": __version__,
+                            "github": "https://github.com/sheetung/gaze",
+                            "license": "MIT",
+                        },
                     })
                 finally:
                     store.close()

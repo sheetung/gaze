@@ -6,6 +6,7 @@
 
 单条总结 → 每日回顾 → 长期画像 · 词表自己长 · 本地运行 · 只读访问
 
+![Version](https://img.shields.io/badge/version-0.1.0-fb5c8d?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![Deps](https://img.shields.io/badge/运行时依赖-httpx%20%2B%20tzdata-fb5c8d?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-0f9d76?style=flat-square)
@@ -208,6 +209,7 @@ analyze_frames()    看图：回答「画面在展示什么 / 与字幕是否一
 | **采样与日报** | 画面采样开关、每视频最多帧数、日报范围、单日最多处理、跨日趋势 |
 | **Webhook** | 启用、地址、格式、加签密钥、内容量（可先发测试消息） |
 | **网页面板** | 允许局域网访问、端口 |
+| **关于** | 版本号、GitHub 仓库、许可证与数据说明（页面底部） |
 
 密钥类字段**留空表示不修改**，页面只显示「已配置（末 4 位 xxxx）」，不会把真实值回显。
 

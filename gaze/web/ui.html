@@ -599,6 +599,22 @@
           </div>
         </div>
 
+        <div class="set-sec">
+          <h2>关于</h2>
+          <div class="desc">把 B 站观看记录变成一份可回看的日报，以及一张属于你自己的兴趣画像。</div>
+          <div class="fields">
+            <div class="f"><label>版本</label><div class="ctl"><span id="aboutVersion">—</span></div></div>
+            <div class="f"><label>GitHub</label><div class="ctl" id="aboutGithub">—</div></div>
+            <div class="f"><label>许可证</label><div class="ctl"><span class="muted">MIT</span></div></div>
+            <div class="f"><label>数据</label><div class="ctl">
+              <span class="muted" style="font-size:13px">全部保存在本机 <code>data/</code> 目录；除了你自己配置的模型接口与 Webhook，不会上传到任何服务器。</span>
+            </div></div>
+            <div class="f"><label>只读</label><div class="ctl">
+              <span class="muted" style="font-size:13px">只读取你自己账号的观看记录与字幕，不点赞、不投币、不发评论。</span>
+            </div></div>
+          </div>
+        </div>
+
         <div style="display:flex;gap:10px;align-items:center;margin-top:4px">
           <button class="primary" id="btnSave">保存设置</button>
           <span id="saveMsg" class="muted" style="font-size:12.5px"></span>
@@ -1096,6 +1112,7 @@ function loadState(){
     S.state=st;
     renderDates(st.dates||[]);
     fillSettings(st.config);
+    renderAbout(st.app||{});
     pollJob();
     if($("dateSel").value) loadDigest($("dateSel").value);
     if($("view-trend").style.display!=="none") renderTrend();
@@ -1216,6 +1233,20 @@ function waitForRestart(target){
       });
   }
   setTimeout(ping,900);
+}
+
+/* 关于：版本 / 仓库链接 */
+function renderAbout(app){
+  var ver=app.version||"—";
+  $("aboutVersion").textContent=ver;
+  var gh=app.github||"";
+  $("aboutGithub").innerHTML = gh
+    ? '<a href="'+esc(gh)+'" target="_blank" rel="noopener" style="color:var(--accent)">'+esc(gh.replace(/^https?:\/\//,""))+' ↗</a>'
+    : '<span class="muted">—</span>';
+  var foot=document.querySelector(".side-foot");
+  if(foot && ver!=="—"){
+    foot.innerHTML='观己 · gaze v'+esc(ver)+'<br>数据仅存本机 · 只读访问你的观看记录';
+  }
 }
 
 /* ---------------- 任务 ---------------- */

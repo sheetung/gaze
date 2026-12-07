@@ -164,9 +164,13 @@ def _service(config: Config) -> _ServiceCtx:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from . import __version__ as _ver
+
     parser = argparse.ArgumentParser(
         prog="gaze", description="观己 gaze：B站观看日报与个人画像"
     )
+    parser.add_argument("-V", "--version", action="version",
+                        version=f"观己 gaze {_ver}")
     parser.add_argument("-c", "--config", help="配置文件路径（默认 ./config.toml）")
     parser.add_argument("--data-dir", help="覆盖数据目录")
     sub = parser.add_subparsers(dest="command", required=True)

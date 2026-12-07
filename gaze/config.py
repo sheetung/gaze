@@ -1,0 +1,438 @@
+"""配置加载：TOML 文件 + 环境变量覆盖。
+
+设计要点
+--------
+* 只依赖标准库 ``tomllib``（Python 3.11+）。3.10 若装了 ``tomli`` 则用它。
+* 敏感值优先从环境变量取，避免 Cookie / API Key 落进仓库。
+* 所有可选段落都给出安全默认值，缺字段不会崩。
+"""
+
+from __future__ import annotations
+
+import copy
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Mapping
+
+try:  # Python 3.11+
+    import tomllib as _toml
+except ModuleNotFoundError:  # pragma: no cover - 3.10 兼容
+    try:
+        import tomli as _toml  # type: ignore[no-redef]
+    except ModuleNotFoundError:  # pragma: no cover
+        _toml = None  # type: ignore[assignment]
+
+
+DEFAULT_CONFIG: dict[str, Any] = {
+    "general": {
+        "timezone": "Asia/Shanghai",
+        "data_dir": "./data",
+    },
+    "bilibili": {
+        "sessdata": "",
+        "bili_jct": "",
+        "buvid3": "",
+        "request_interval": 1.2,
+        "request_jitter": 0.6,
+        "max_concurrency": 2,
+        "max_retries": 4,
+        "timeout": 20.0,
+        "risk_policy": "backoff",
+    },
+    "llm": {
+        "base_url": "https://api.deepseek.com/v1",
+        "api_key": "",
+        "api_key_env": "GAZE_LLM_API_KEY",
+        "item_model": "deepseek-chat",
+        "digest_model": "deepseek-chat",
+        "vision_model": "",
+        "temperature": 0.3,
+        "max_tokens": 4096,
+        "request_timeout": 180.0,
+        "chunk_chars": 8000,
+        "chunk_overlap": 400,
+        "summary_target_chars": 1200,
+    },
+    "transcript": {
+        "prefer": ["cc", "ai", "asr"],
+        "asr": {
+            "backend": "local",
+            "local": {
+                "model": "small",
+                "device": "auto",
+                "compute_type": "int8",
+                "max_duration_sec": 5400,
+            },
+            "cloud": {
+                "base_url": "https://api.openai.com/v1",
+                "api_key": "",
+                "api_key_env": "OPENAI_API_KEY",
+                "model": "whisper-1",
+                "chunk_sec": 600,
+            },
+        },
+    },
+    "vision": {
+        "enabled": True,
+        "max_frames": 12,
+        "min_interval_sec": 20,
+        "scene_detect": True,
+        "frame_long_edge": 720,
+        "frames_per_request": 4,
+        "run_when_transcript_chars_below": 1500,
+        "run_when_subtitle_coverage_below": 0.45,
+    },
+    "digest": {
+        "window": "yesterday",
+        "max_videos_per_day": 60,
+        "skip_under_sec": 15,
+        "trend_days": 14,
+        "include_trend": True,
+        "merge_repeats": True,
+    },
+    "render": {
+        "formats": ["markdown", "html"],
+        "inline_thumbnails": True,
+        "filename": "{date}-bilibili-daily",
+    },
+    "privacy": {
+        "mask_creators": False,
+    },
+}
+
+# 环境变量 → 配置路径。环境变量永远覆盖文件。
+_ENV_OVERRIDES: dict[str, tuple[str, ...]] = {
+    "BILI_SESSDATA": ("bilibili", "sessdata"),
+    "BILI_JCT": ("bilibili", "bili_jct"),
+    "BILI_BUVID3": ("bilibili", "buvid3"),
+    "GAZE_LLM_API_KEY": ("llm", "api_key"),
+    "GAZE_LLM_BASE_URL": ("llm", "base_url"),
+    "GAZE_ITEM_MODEL": ("llm", "item_model"),
+    "GAZE_DIGEST_MODEL": ("llm", "digest_model"),
+    "GAZE_VISION_MODEL": ("llm", "vision_model"),
+    "GAZE_DATA_DIR": ("general", "data_dir"),
+    "GAZE_TIMEZONE": ("general", "timezone"),
+}
+
+
+class ConfigError(RuntimeError):
+    """配置非法或缺失关键项。"""
+
+
+def _deep_merge(base: dict[str, Any], override: Mapping[str, Any]) -> dict[str, Any]:
+    merged = copy.deepcopy(base)
+    for key, value in override.items():
+        if isinstance(value, Mapping) and isinstance(merged.get(key), dict):
+            merged[key] = _deep_merge(merged[key], value)
+        else:
+            merged[key] = copy.deepcopy(value)
+    return merged
+
+
+def _lookup_env(spec: str) -> str:
+    """``GAZE_LLM_API_KEY`` 这种写法表示“从该环境变量读值”。"""
+    return os.environ.get(spec, "")
+
+
+@dataclass
+class LLMSettings:
+    base_url: str
+    api_key: str
+    item_model: str
+    digest_model: str
+    vision_model: str
+    temperature: float
+    max_tokens: int
+    request_timeout: float
+    chunk_chars: int
+    chunk_overlap: int
+    summary_target_chars: int
+
+    @property
+    def has_key(self) -> bool:
+        return bool(self.api_key)
+
+
+@dataclass
+class BilibiliSettings:
+    sessdata: str
+    bili_jct: str
+    buvid3: str
+    request_interval: float
+    request_jitter: float
+    max_concurrency: int
+    max_retries: int
+    timeout: float
+    risk_policy: str
+
+    @property
+    def has_login(self) -> bool:
+        return bool(self.sessdata)
+
+    def cookie_header(self) -> str:
+        parts = []
+        if self.sessdata:
+            parts.append(f"SESSDATA={self.sessdata}")
+        if self.bili_jct:
+            parts.append(f"bili_jct={self.bili_jct}")
+        if self.buvid3:
+            parts.append(f"buvid3={self.buvid3}")
+        return "; ".join(parts)
+
+
+@dataclass
+class ASRSettings:
+    backend: str
+    local_model: str
+    device: str
+    compute_type: str
+    max_duration_sec: int
+    cloud_base_url: str
+    cloud_api_key: str
+    cloud_key_env: str
+    cloud_model: str
+    cloud_chunk_sec: int
+
+    @property
+    def cloud_key(self) -> str:
+        return self.cloud_api_key or _lookup_env(self.cloud_key_env)
+
+
+@dataclass
+class VisionSettings:
+    enabled: bool
+    max_frames: int
+    min_interval_sec: int
+    scene_detect: bool
+    frame_long_edge: int
+    frames_per_request: int
+    run_when_transcript_chars_below: int
+    run_when_subtitle_coverage_below: float
+
+
+@dataclass
+class DigestSettings:
+    window: str
+    max_videos_per_day: int
+    skip_under_sec: int
+    trend_days: int
+    include_trend: bool
+    merge_repeats: bool
+
+
+@dataclass
+class RenderSettings:
+    formats: list[str]
+    inline_thumbnails: bool
+    filename: str
+
+
+@dataclass
+class Config:
+    data_dir: Path
+    timezone: str
+    bilibili: BilibiliSettings
+    llm: LLMSettings
+    prefer_sources: list[str]
+    asr: ASRSettings
+    vision: VisionSettings
+    digest: DigestSettings
+    render: RenderSettings
+    mask_creators: bool
+    raw: dict[str, Any] = field(default_factory=dict)
+
+    # 目录
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "digest.sqlite3"
+
+    @property
+    def cache_dir(self) -> Path:
+        return self.data_dir / "cache"
+
+    @property
+    def export_dir(self) -> Path:
+        return self.data_dir / "exports"
+
+    def ensure_dirs(self) -> None:
+        for path in (self.data_dir, self.cache_dir, self.export_dir):
+            path.mkdir(parents=True, exist_ok=True)
+
+    def require_llm(self) -> None:
+        if not self.llm.has_key:
+            raise ConfigError(
+                "未配置 LLM API Key：请设置环境变量 "
+                f"{DEFAULT_CONFIG['llm']['api_key_env']}，或在 config.toml 的 [llm] 段填写 api_key。"
+            )
+
+
+def _as_float(value: Any, default: float) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _as_int(value: Any, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _as_bool(value: Any, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    if value is None:
+        return default
+    return bool(value)
+
+
+def load_config(path: str | Path | None = None, *, overrides: Mapping[str, Any] | None = None) -> Config:
+    """加载配置。
+
+    参数
+    ----
+    path
+        TOML 文件路径；为 ``None`` 时尝试 ``./config.toml``，不存在则仅用默认值 + 环境变量。
+    overrides
+        调用方直接覆盖的字典（测试/CLI 参数用），优先级最高。
+    """
+    data = copy.deepcopy(DEFAULT_CONFIG)
+
+    resolved: Path | None = None
+    if path is not None:
+        resolved = Path(path)
+        if not resolved.exists():
+            raise ConfigError(f"配置文件不存在：{resolved}")
+    elif Path("config.toml").exists():
+        resolved = Path("config.toml")
+
+    if resolved is not None:
+        if _toml is None:  # pragma: no cover
+            raise ConfigError("当前 Python 缺少 tomllib/tomli，无法读取 TOML 配置")
+        with resolved.open("rb") as fh:
+            data = _deep_merge(data, _toml.load(fh))
+        # 相对 data_dir 以配置文件所在目录为基准
+        base = resolved.parent
+    else:
+        base = Path.cwd()
+
+    for env_name, dotted in _ENV_OVERRIDES.items():
+        value = os.environ.get(env_name)
+        if value:
+            node = data
+            for key in dotted[:-1]:
+                node = node.setdefault(key, {})
+            node[dotted[-1]] = value
+
+    if overrides:
+        data = _deep_merge(data, overrides)
+
+    general = data["general"]
+    data_dir = Path(str(general.get("data_dir") or "./data")).expanduser()
+    if not data_dir.is_absolute():
+        data_dir = (base / data_dir).resolve()
+
+    llm_raw = data["llm"]
+    api_key = str(llm_raw.get("api_key") or "")
+    if not api_key:
+        env_spec = str(llm_raw.get("api_key_env") or "GAZE_LLM_API_KEY")
+        api_key = _lookup_env(env_spec)
+
+    llm = LLMSettings(
+        base_url=str(llm_raw.get("base_url") or DEFAULT_CONFIG["llm"]["base_url"]).rstrip("/"),
+        api_key=api_key,
+        item_model=str(llm_raw.get("item_model") or "deepseek-chat"),
+        digest_model=str(llm_raw.get("digest_model") or llm_raw.get("item_model") or "deepseek-chat"),
+        vision_model=str(llm_raw.get("vision_model") or ""),
+        temperature=_as_float(llm_raw.get("temperature"), 0.3),
+        max_tokens=_as_int(llm_raw.get("max_tokens"), 4096),
+        request_timeout=_as_float(llm_raw.get("request_timeout"), 180.0),
+        chunk_chars=max(800, _as_int(llm_raw.get("chunk_chars"), 8000)),
+        chunk_overlap=max(0, _as_int(llm_raw.get("chunk_overlap"), 400)),
+        summary_target_chars=max(200, _as_int(llm_raw.get("summary_target_chars"), 1200)),
+    )
+
+    b_raw = data["bilibili"]
+    bi = BilibiliSettings(
+        sessdata=str(b_raw.get("sessdata") or ""),
+        bili_jct=str(b_raw.get("bili_jct") or ""),
+        buvid3=str(b_raw.get("buvid3") or ""),
+        request_interval=max(0.0, _as_float(b_raw.get("request_interval"), 1.2)),
+        request_jitter=max(0.0, _as_float(b_raw.get("request_jitter"), 0.6)),
+        max_concurrency=max(1, _as_int(b_raw.get("max_concurrency"), 2)),
+        max_retries=max(1, _as_int(b_raw.get("max_retries"), 4)),
+        timeout=_as_float(b_raw.get("timeout"), 20.0),
+        risk_policy=str(b_raw.get("risk_policy") or "backoff"),
+    )
+
+    t_raw = data["transcript"]
+    asr_raw = t_raw.get("asr", {}) or {}
+    asr_local = asr_raw.get("local", {}) or {}
+    asr_cloud = asr_raw.get("cloud", {}) or {}
+    asr = ASRSettings(
+        backend=str(asr_raw.get("backend") or "local"),
+        local_model=str(asr_local.get("model") or "small"),
+        device=str(asr_local.get("device") or "auto"),
+        compute_type=str(asr_local.get("compute_type") or "int8"),
+        max_duration_sec=_as_int(asr_local.get("max_duration_sec"), 5400),
+        cloud_base_url=str(asr_cloud.get("base_url") or "https://api.openai.com/v1").rstrip("/"),
+        cloud_api_key=str(asr_cloud.get("api_key") or ""),
+        cloud_key_env=str(asr_cloud.get("api_key_env") or "OPENAI_API_KEY"),
+        cloud_model=str(asr_cloud.get("model") or "whisper-1"),
+        cloud_chunk_sec=max(30, _as_int(asr_cloud.get("chunk_sec"), 600)),
+    )
+
+    v_raw = data["vision"]
+    vision = VisionSettings(
+        enabled=_as_bool(v_raw.get("enabled"), True),
+        max_frames=max(1, min(48, _as_int(v_raw.get("max_frames"), 12))),
+        min_interval_sec=max(1, _as_int(v_raw.get("min_interval_sec"), 20)),
+        scene_detect=_as_bool(v_raw.get("scene_detect"), True),
+        frame_long_edge=max(256, _as_int(v_raw.get("frame_long_edge"), 720)),
+        frames_per_request=max(1, _as_int(v_raw.get("frames_per_request"), 4)),
+        run_when_transcript_chars_below=_as_int(v_raw.get("run_when_transcript_chars_below"), 1500),
+        run_when_subtitle_coverage_below=_as_float(v_raw.get("run_when_subtitle_coverage_below"), 0.45),
+    )
+
+    d_raw = data["digest"]
+    digest = DigestSettings(
+        window=str(d_raw.get("window") or "yesterday"),
+        max_videos_per_day=max(1, _as_int(d_raw.get("max_videos_per_day"), 60)),
+        skip_under_sec=max(0, _as_int(d_raw.get("skip_under_sec"), 15)),
+        trend_days=max(0, _as_int(d_raw.get("trend_days"), 14)),
+        include_trend=_as_bool(d_raw.get("include_trend"), True),
+        merge_repeats=_as_bool(d_raw.get("merge_repeats"), True),
+    )
+
+    r_raw = data["render"]
+    formats = r_raw.get("formats") or ["markdown", "html"]
+    if isinstance(formats, str):
+        formats = [formats]
+    render = RenderSettings(
+        formats=[str(f).lower() for f in formats],
+        inline_thumbnails=_as_bool(r_raw.get("inline_thumbnails"), True),
+        filename=str(r_raw.get("filename") or "{date}-bilibili-daily"),
+    )
+
+    prefer = t_raw.get("prefer") or ["cc", "ai", "asr"]
+    if isinstance(prefer, str):
+        prefer = [prefer]
+
+    return Config(
+        data_dir=data_dir,
+        timezone=str(general.get("timezone") or "Asia/Shanghai"),
+        bilibili=bi,
+        llm=llm,
+        prefer_sources=[str(s) for s in prefer],
+        asr=asr,
+        vision=vision,
+        digest=digest,
+        render=render,
+        mask_creators=_as_bool((data.get("privacy") or {}).get("mask_creators"), False),
+        raw=data,
+    )

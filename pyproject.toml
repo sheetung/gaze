@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gaze"
+version = "0.1.0"
+description = "观己 gaze：B站观看日报与个人画像（单条总结 + 每日回顾 + 长期兴趣画像）"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "httpx>=0.27",
+    # Windows 上没有系统 tz 数据库，zoneinfo 需要 tzdata 提供 IANA 时区
+    "tzdata>=2024.1; sys_platform == 'win32'",
+]
+
+[project.optional-dependencies]
+asr = ["faster-whisper>=1.0"]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+gaze = "gaze.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["gaze*"]
+
+[tool.setuptools.package-data]
+gaze = ["render/templates/*.html", "render/templates/*.j2", "web/*.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

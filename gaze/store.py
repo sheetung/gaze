@@ -1,0 +1,733 @@
+"""SQLite 持久层。
+
+设计原则
+--------
+* **幂等**：抓取是 upsert，重跑同一天不会产生重复记录。
+* **可断点续跑**：每条视频的状态机（pending → fetched → transcribed →
+  summarized / skipped / failed）落在库里，中断后 ``gaze run`` 只补未完成的部分。
+* **原始证据留存**：字幕文本、关键帧描述都存在本地，便于事后复核、换模型重跑，
+  也满足“日报内容可追溯到原始素材”的要求。
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Iterable, Iterator, Sequence
+
+SCHEMA_VERSION = 1
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT
+);
+
+CREATE TABLE IF NOT EXISTS watch_events (
+    event_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    bvid       TEXT NOT NULL,
+    aid        INTEGER,
+    title      TEXT,
+    up_name    TEXT,
+    up_mid     INTEGER,
+    cover_url  TEXT,
+    duration   INTEGER DEFAULT 0,
+    video_time INTEGER DEFAULT 0,   -- 视频内看到的位置（秒）
+    view_at    INTEGER DEFAULT 0,   -- 观看时间（unix 秒）
+    local_date TEXT NOT NULL,       -- 本地时区日期 YYYY-MM-DD
+    progress   INTEGER DEFAULT 0,   -- B站给的进度 -1=未看完
+    event_type TEXT DEFAULT 'archive',
+    raw_json   TEXT,
+    fetched_at INTEGER,
+    UNIQUE (bvid, view_at)
+);
+CREATE INDEX IF NOT EXISTS idx_watch_date ON watch_events (local_date);
+
+CREATE TABLE IF NOT EXISTS video_meta (
+    bvid        TEXT PRIMARY KEY,
+    aid         INTEGER,
+    title       TEXT,
+    up_mid      INTEGER,
+    up_name     TEXT,
+    cover_url   TEXT,
+    duration    INTEGER DEFAULT 0,
+    pubdate     INTEGER,
+    desc        TEXT,
+    tags_json   TEXT,
+    category    TEXT,
+    stat_json   TEXT,
+    pages_json  TEXT,
+    fetched_at  INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS transcripts (
+    bvid        TEXT PRIMARY KEY,
+    source      TEXT,            -- cc / ai / asr-local / asr-cloud / none
+    language    TEXT,
+    chars       INTEGER DEFAULT 0,
+    coverage    REAL DEFAULT 0,  -- 字幕覆盖时长 / 视频时长
+    text        TEXT,
+    segments_json TEXT,          -- [{start,end,text}]
+    notes       TEXT,
+    created_at  INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS frame_notes (
+    bvid        TEXT PRIMARY KEY,
+    model       TEXT,
+    frames_json TEXT,            -- [{ts, keyframe_url, note}]
+    summary     TEXT,
+    created_at  INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS video_digests (
+    bvid          TEXT PRIMARY KEY,
+    status        TEXT NOT NULL DEFAULT 'pending',
+    -- pending / done / skipped / failed / partial
+    one_liner     TEXT,
+    summary       TEXT,          -- Markdown
+    key_points_json TEXT,
+    tags_json     TEXT,
+    category      TEXT,
+    quality_score REAL,
+    sentiment     TEXT,
+    action_items_json TEXT,
+    ads_json      TEXT,          -- 画面或口播里识别出的广告/推广段落
+    visual_json   TEXT,          -- 画面理解结论
+    watch_minutes REAL DEFAULT 0,
+    token_usage_json TEXT,
+    error         TEXT,
+    updated_at    INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS video_tags (
+    bvid               TEXT PRIMARY KEY,
+    domain             TEXT,
+    domain_confidence  REAL,
+    format             TEXT,
+    format_confidence  REAL,
+    intent             TEXT,
+    depth              TEXT,
+    topics_json        TEXT,
+    source             TEXT,      -- rule / llm / manual
+    rule_hint_json     TEXT,      -- 规则初判，便于核对 LLM 结果
+    updated_at         INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_tags_domain ON video_tags (domain);
+
+CREATE TABLE IF NOT EXISTS tag_vocab (
+    dimension   TEXT NOT NULL,   -- domain / format / intent / depth / topic
+    key         TEXT NOT NULL,   -- 稳定主键，一旦生成不再改动
+    label       TEXT NOT NULL,   -- 展示用中文名
+    usage       INTEGER DEFAULT 0,
+    source      TEXT DEFAULT 'seed',  -- seed / ai / manual
+    created_at  INTEGER,
+    last_used_at INTEGER,
+    PRIMARY KEY (dimension, key)
+);
+CREATE INDEX IF NOT EXISTS idx_vocab_dim ON tag_vocab (dimension);
+
+CREATE TABLE IF NOT EXISTS daily_digests (    local_date    TEXT PRIMARY KEY,
+    status        TEXT NOT NULL DEFAULT 'pending',
+    stats_json    TEXT,          -- 结构化统计（时长、分区、UP主、时段分布…）
+    overview_md   TEXT,          -- 整体分析正文
+    themes_json   TEXT,          -- 主题聚类
+    insights_json TEXT,          -- 洞察 / 建议 / 值得回看
+    trends_json   TEXT,          -- 跨日趋势对比
+    token_usage_json TEXT,
+    error         TEXT,
+    generated_at  INTEGER
+);
+"""
+
+
+@dataclass
+class WatchEvent:
+    bvid: str
+    aid: int | None
+    title: str
+    up_name: str
+    up_mid: int | None
+    cover_url: str
+    duration: int
+    video_time: int
+    view_at: int
+    local_date: str
+    progress: int = 0
+    event_type: str = "archive"
+    raw: dict[str, Any] | None = None
+
+    @property
+    def watched_seconds(self) -> int:
+        """实际观看时长（秒）。
+
+        B 站历史记录的语义：``progress`` >= 0 表示已播放到的秒数，``-1`` 表示看完；
+        ``duration`` 是视频总时长。``video_time`` 由 ``history_item_to_event``
+        统一换算过（看完即等于总时长）。
+
+        拿不到可靠数值时**返回 0**，而不是按总时长拍脑袋估一半——宁可低估，
+        也不要让“点开 3 秒就划走”变成“看了半集”。
+        """
+        if isinstance(self.video_time, int) and self.video_time > 0:
+            return min(self.video_time, self.duration) if self.duration else self.video_time
+        if isinstance(self.progress, int) and self.progress > 0:
+            return min(self.progress, self.duration) if self.duration else self.progress
+        return 0
+
+    @property
+    def url(self) -> str:
+        return f"https://www.bilibili.com/video/{self.bvid}"
+
+
+class Store:
+    """线程安全的 SQLite 封装（WAL 模式，写入串行化）。"""
+
+    def __init__(self, path: Path | str):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(str(self.path), check_same_thread=False, timeout=30.0)
+        self._conn.row_factory = sqlite3.Row
+        with self._lock:
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA synchronous=NORMAL")
+            self._conn.executescript(_SCHEMA)
+            self._conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)",
+                (str(SCHEMA_VERSION),),
+            )
+            self._conn.commit()
+
+    # ------------------------------------------------------------------ 基础
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    def __enter__(self) -> "Store":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    @contextmanager
+    def _cursor(self) -> Iterator[sqlite3.Cursor]:
+        with self._lock:
+            cur = self._conn.cursor()
+            try:
+                yield cur
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+            finally:
+                cur.close()
+
+    # ------------------------------------------------------------- watch 事件
+    def upsert_events(self, events: Iterable[WatchEvent]) -> int:
+        now = int(time.time())
+        changed = 0
+        with self._cursor() as cur:
+            for ev in events:
+                cur.execute(
+                    """
+                    INSERT INTO watch_events
+                        (bvid, aid, title, up_name, up_mid, cover_url, duration,
+                         video_time, view_at, local_date, progress, event_type,
+                         raw_json, fetched_at)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT (bvid, view_at) DO UPDATE SET
+                        title=excluded.title,
+                        up_name=excluded.up_name,
+                        duration=excluded.duration,
+                        video_time=MAX(watch_events.video_time, excluded.video_time),
+                        progress=excluded.progress,
+                        local_date=excluded.local_date,
+                        raw_json=excluded.raw_json,
+                        fetched_at=excluded.fetched_at
+                    """,
+                    (
+                        ev.bvid, ev.aid, ev.title, ev.up_name, ev.up_mid, ev.cover_url,
+                        ev.duration, ev.video_time, ev.view_at, ev.local_date,
+                        ev.progress, ev.event_type,
+                        json.dumps(ev.raw, ensure_ascii=False) if ev.raw else None, now,
+                    ),
+                )
+                changed += cur.rowcount
+        return changed
+
+    def events_for_date(self, local_date: str) -> list[WatchEvent]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM watch_events WHERE local_date = ? ORDER BY view_at ASC",
+                (local_date,),
+            ).fetchall()
+        return [self._row_to_event(r) for r in rows]
+
+    def dates_with_events(self, limit: int = 30) -> list[str]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT local_date, COUNT(*) AS n FROM watch_events "
+                "GROUP BY local_date ORDER BY local_date DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [r["local_date"] for r in rows]
+
+    @staticmethod
+    def _row_to_event(row: sqlite3.Row) -> WatchEvent:
+        raw = None
+        if row["raw_json"]:
+            try:
+                raw = json.loads(row["raw_json"])
+            except json.JSONDecodeError:
+                raw = None
+        return WatchEvent(
+            bvid=row["bvid"], aid=row["aid"], title=row["title"] or "",
+            up_name=row["up_name"] or "", up_mid=row["up_mid"],
+            cover_url=row["cover_url"] or "", duration=row["duration"] or 0,
+            video_time=row["video_time"] or 0, view_at=row["view_at"] or 0,
+            local_date=row["local_date"], progress=row["progress"] or 0,
+            event_type=row["event_type"] or "archive", raw=raw,
+        )
+
+    # ------------------------------------------------------------- video_meta
+    def save_video_meta(self, bvid: str, meta: dict[str, Any]) -> None:
+        with self._cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO video_meta
+                    (bvid, aid, title, up_mid, up_name, cover_url, duration, pubdate,
+                     desc, tags_json, category, stat_json, pages_json, fetched_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT (bvid) DO UPDATE SET
+                    aid=excluded.aid, title=excluded.title, up_mid=excluded.up_mid,
+                    up_name=excluded.up_name, cover_url=excluded.cover_url,
+                    duration=excluded.duration, pubdate=excluded.pubdate,
+                    desc=excluded.desc, tags_json=excluded.tags_json,
+                    category=excluded.category, stat_json=excluded.stat_json,
+                    pages_json=excluded.pages_json, fetched_at=excluded.fetched_at
+                """,
+                (
+                    bvid, meta.get("aid"), meta.get("title"), meta.get("up_mid"),
+                    meta.get("up_name"), meta.get("cover_url"), meta.get("duration") or 0,
+                    meta.get("pubdate"), meta.get("desc"),
+                    json.dumps(meta.get("tags") or [], ensure_ascii=False),
+                    meta.get("category"),
+                    json.dumps(meta.get("stat") or {}, ensure_ascii=False),
+                    json.dumps(meta.get("pages") or [], ensure_ascii=False),
+                    int(time.time()),
+                ),
+            )
+
+    def get_video_meta(self, bvid: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM video_meta WHERE bvid = ?", (bvid,)
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "bvid": row["bvid"], "aid": row["aid"], "title": row["title"],
+            "up_mid": row["up_mid"], "up_name": row["up_name"],
+            "cover_url": row["cover_url"], "duration": row["duration"] or 0,
+            "pubdate": row["pubdate"], "desc": row["desc"] or "",
+            "tags": _json_load(row["tags_json"], []),
+            "category": row["category"], "stat": _json_load(row["stat_json"], {}),
+            "pages": _json_load(row["pages_json"], []),
+        }
+
+    # ------------------------------------------------------------- transcript
+    def save_transcript(
+        self, bvid: str, *, source: str, language: str, text: str,
+        segments: Sequence[dict[str, Any]] | None = None,
+        coverage: float = 0.0, notes: str = "",
+    ) -> None:
+        segments = list(segments or [])
+        with self._cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO transcripts
+                    (bvid, source, language, chars, coverage, text, segments_json,
+                     notes, created_at)
+                VALUES (?,?,?,?,?,?,?,?,?)
+                ON CONFLICT (bvid) DO UPDATE SET
+                    source=excluded.source, language=excluded.language,
+                    chars=excluded.chars, coverage=excluded.coverage,
+                    text=excluded.text, segments_json=excluded.segments_json,
+                    notes=excluded.notes, created_at=excluded.created_at
+                """,
+                (
+                    bvid, source, language, len(text or ""), float(coverage),
+                    text or "", json.dumps(segments, ensure_ascii=False), notes,
+                    int(time.time()),
+                ),
+            )
+
+    def get_transcript(self, bvid: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM transcripts WHERE bvid = ?", (bvid,)
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "bvid": row["bvid"], "source": row["source"], "language": row["language"],
+            "chars": row["chars"], "coverage": row["coverage"],
+            "text": row["text"] or "", "segments": _json_load(row["segments_json"], []),
+            "notes": row["notes"] or "",
+        }
+
+    # ------------------------------------------------------------ frame_notes
+    def save_frame_notes(
+        self, bvid: str, *, model: str, frames: Sequence[dict[str, Any]], summary: str
+    ) -> None:
+        with self._cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO frame_notes (bvid, model, frames_json, summary, created_at)
+                VALUES (?,?,?,?,?)
+                ON CONFLICT (bvid) DO UPDATE SET
+                    model=excluded.model, frames_json=excluded.frames_json,
+                    summary=excluded.summary, created_at=excluded.created_at
+                """,
+                (bvid, model, json.dumps(list(frames), ensure_ascii=False),
+                 summary, int(time.time())),
+            )
+
+    def get_frame_notes(self, bvid: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM frame_notes WHERE bvid = ?", (bvid,)
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "bvid": row["bvid"], "model": row["model"],
+            "frames": _json_load(row["frames_json"], []),
+            "summary": row["summary"] or "",
+        }
+
+    # ------------------------------------------------------------ video_digests
+    def save_video_digest(self, bvid: str, payload: dict[str, Any]) -> None:
+        with self._cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO video_digests
+                    (bvid, status, one_liner, summary, key_points_json, tags_json,
+                     category, quality_score, sentiment, action_items_json, ads_json,
+                     visual_json, watch_minutes, token_usage_json, error, updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT (bvid) DO UPDATE SET
+                    status=excluded.status, one_liner=excluded.one_liner,
+                    summary=excluded.summary, key_points_json=excluded.key_points_json,
+                    tags_json=excluded.tags_json, category=excluded.category,
+                    quality_score=excluded.quality_score, sentiment=excluded.sentiment,
+                    action_items_json=excluded.action_items_json, ads_json=excluded.ads_json,
+                    visual_json=excluded.visual_json, watch_minutes=excluded.watch_minutes,
+                    token_usage_json=excluded.token_usage_json, error=excluded.error,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    bvid, payload.get("status") or "pending",
+                    payload.get("one_liner") or "",
+                    payload.get("summary") or "",
+                    json.dumps(payload.get("key_points") or [], ensure_ascii=False),
+                    json.dumps(payload.get("tags") or [], ensure_ascii=False),
+                    payload.get("category") or "",
+                    payload.get("quality_score"),
+                    payload.get("sentiment") or "",
+                    json.dumps(payload.get("action_items") or [], ensure_ascii=False),
+                    json.dumps(payload.get("ads") or [], ensure_ascii=False),
+                    json.dumps(payload.get("visual") or {}, ensure_ascii=False),
+                    float(payload.get("watch_minutes") or 0.0),
+                    json.dumps(payload.get("token_usage") or {}, ensure_ascii=False),
+                    payload.get("error") or "",
+                    int(time.time()),
+                ),
+            )
+
+    def get_video_digest(self, bvid: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM video_digests WHERE bvid = ?", (bvid,)
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "bvid": row["bvid"], "status": row["status"],
+            "one_liner": row["one_liner"] or "", "summary": row["summary"] or "",
+            "key_points": _json_load(row["key_points_json"], []),
+            "tags": _json_load(row["tags_json"], []),
+            "category": row["category"] or "",
+            "quality_score": row["quality_score"],
+            "sentiment": row["sentiment"] or "",
+            "action_items": _json_load(row["action_items_json"], []),
+            "ads": _json_load(row["ads_json"], []),
+            "visual": _json_load(row["visual_json"], {}),
+            "watch_minutes": row["watch_minutes"] or 0.0,
+            "token_usage": _json_load(row["token_usage_json"], {}),
+            "error": row["error"] or "",
+        }
+
+    def digests_for_bvids(self, bvids: Sequence[str]) -> dict[str, dict[str, Any]]:
+        if not bvids:
+            return {}
+        placeholders = ",".join("?" for _ in bvids)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM video_digests WHERE bvid IN ({placeholders})",
+                tuple(bvids),
+            ).fetchall()
+        result: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            result[row["bvid"]] = {
+                "bvid": row["bvid"], "status": row["status"],
+                "one_liner": row["one_liner"] or "", "summary": row["summary"] or "",
+                "key_points": _json_load(row["key_points_json"], []),
+                "tags": _json_load(row["tags_json"], []),
+                "category": row["category"] or "",
+                "quality_score": row["quality_score"],
+                "sentiment": row["sentiment"] or "",
+                "action_items": _json_load(row["action_items_json"], []),
+                "ads": _json_load(row["ads_json"], []),
+                "visual": _json_load(row["visual_json"], {}),
+                "watch_minutes": row["watch_minutes"] or 0.0,
+                "token_usage": _json_load(row["token_usage_json"], {}),
+                "error": row["error"] or "",
+            }
+        return result
+
+    def recent_digest_tags(self, days: int, before_date: str) -> list[dict[str, Any]]:
+        """跨日趋势：返回窗口内每日的标签/时长聚合（供 LLM 做趋势对比）。"""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT w.local_date AS d,
+                       SUM(w.video_time) AS seconds,
+                       COUNT(DISTINCT w.bvid) AS videos,
+                       v.tags_json AS tags
+                FROM watch_events w
+                LEFT JOIN video_digests v ON v.bvid = w.bvid
+                WHERE w.local_date < ?
+                GROUP BY w.local_date
+                ORDER BY w.local_date DESC
+                LIMIT ?
+                """,
+                (before_date, max(1, days)),
+            ).fetchall()
+        out = []
+        for row in rows:
+            out.append({
+                "date": row["d"],
+                "seconds": row["seconds"] or 0,
+                "videos": row["videos"] or 0,
+                "tags": _json_load(row["tags"], []),
+            })
+        return out
+
+    # ------------------------------------------------------------- video_tags
+    def save_video_tags(self, bvid: str, payload: dict[str, Any]) -> None:
+        with self._cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO video_tags
+                    (bvid, domain, domain_confidence, format, format_confidence,
+                     intent, depth, topics_json, source, rule_hint_json, updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT (bvid) DO UPDATE SET
+                    domain=excluded.domain,
+                    domain_confidence=excluded.domain_confidence,
+                    format=excluded.format,
+                    format_confidence=excluded.format_confidence,
+                    intent=excluded.intent,
+                    depth=excluded.depth,
+                    topics_json=excluded.topics_json,
+                    source=excluded.source,
+                    rule_hint_json=excluded.rule_hint_json,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    bvid, payload.get("domain"),
+                    float(payload.get("domain_confidence") or 0.0),
+                    payload.get("format"),
+                    float(payload.get("format_confidence") or 0.0),
+                    payload.get("intent"), payload.get("depth"),
+                    json.dumps(payload.get("topics") or [], ensure_ascii=False),
+                    payload.get("source") or "rule",
+                    json.dumps(payload.get("rule_hint") or {}, ensure_ascii=False),
+                    int(time.time()),
+                ),
+            )
+
+    def get_video_tags(self, bvid: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM video_tags WHERE bvid = ?", (bvid,)
+            ).fetchone()
+        return self._row_to_tags(row) if row else None
+
+    def tags_for_bvids(self, bvids: Sequence[str]) -> dict[str, dict[str, Any]]:
+        if not bvids:
+            return {}
+        placeholders = ",".join("?" for _ in bvids)
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM video_tags WHERE bvid IN ({placeholders})", tuple(bvids)
+            ).fetchall()
+        return {row["bvid"]: self._row_to_tags(row) for row in rows}
+
+    def tag_rows_for_dates(self, dates: Sequence[str]) -> list[dict[str, Any]]:
+        """取一组日期内所有观看事件的标签 + 时长，用于画像聚合。"""
+        if not dates:
+            return []
+        placeholders = ",".join("?" for _ in dates)
+        with self._lock:
+            rows = self._conn.execute(
+                f"""
+                SELECT w.local_date AS d, w.bvid, w.view_at, w.duration, w.video_time,
+                       w.progress, w.title, w.up_name, t.domain, t.format, t.intent, t.depth,
+                       t.topics_json, t.domain_confidence
+                FROM watch_events w
+                LEFT JOIN video_tags t ON t.bvid = w.bvid
+                WHERE w.local_date IN ({placeholders})
+                """,
+                tuple(dates),
+            ).fetchall()
+        out = []
+        for row in rows:
+            out.append({
+                "date": row["d"], "bvid": row["bvid"], "title": row["title"],
+                "up_name": row["up_name"] or "",
+                "view_at": row["view_at"] or 0,
+                "duration": row["duration"] or 0,
+                "video_time": row["video_time"] or 0,
+                "progress": row["progress"] or 0,
+                "domain": row["domain"], "format": row["format"],
+                "intent": row["intent"], "depth": row["depth"],
+                "topics": _json_load(row["topics_json"], []),
+                "confidence": row["domain_confidence"] or 0.0,
+            })
+        return out
+
+    # ------------------------------------------------------------- tag_vocab
+    def vocab_rows(self, dimension: str | None = None) -> list[dict[str, Any]]:
+        with self._lock:
+            if dimension:
+                rows = self._conn.execute(
+                    "SELECT * FROM tag_vocab WHERE dimension = ? "
+                    "ORDER BY usage DESC, created_at ASC",
+                    (dimension,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM tag_vocab ORDER BY dimension, usage DESC"
+                ).fetchall()
+        return [dict(row) for row in rows]
+
+    def vocab_label_map(self, dimension: str) -> dict[str, str]:
+        return {r["key"]: r["label"] for r in self.vocab_rows(dimension)}
+
+    def vocabulary_counts(self) -> dict[str, int]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT dimension, COUNT(*) AS n FROM tag_vocab GROUP BY dimension"
+            ).fetchall()
+        return {r["dimension"]: r["n"] for r in rows}
+
+    def add_vocab_term(self, dimension: str, key: str, label: str,
+                       *, source: str = "ai") -> None:
+        now = int(time.time())
+        with self._cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO tag_vocab
+                    (dimension, key, label, usage, source, created_at, last_used_at)
+                VALUES (?,?,?,0,?,?,?)
+                ON CONFLICT (dimension, key) DO UPDATE SET
+                    label = excluded.label
+                """,
+                (dimension, key, label, source, now, now),
+            )
+
+    def touch_vocab(self, dimension: str, key: str) -> None:
+        with self._cursor() as cur:
+            cur.execute(
+                "UPDATE tag_vocab SET usage = usage + 1, last_used_at = ? "
+                "WHERE dimension = ? AND key = ?",
+                (int(time.time()), dimension, key),
+            )
+
+    @staticmethod
+    def _row_to_tags(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "bvid": row["bvid"],
+            "domain": row["domain"] or "other",
+            "domain_confidence": row["domain_confidence"] or 0.0,
+            "format": row["format"] or "other",
+            "format_confidence": row["format_confidence"] or 0.0,
+            "intent": row["intent"] or "info",
+            "depth": row["depth"] or "medium",
+            "topics": _json_load(row["topics_json"], []),
+            "source": row["source"] or "rule",
+            "rule_hint": _json_load(row["rule_hint_json"], {}),
+        }
+
+    # ------------------------------------------------------------ daily_digests
+    def save_daily_digest(self, local_date: str, payload: dict[str, Any]) -> None:
+        with self._cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO daily_digests
+                    (local_date, status, stats_json, overview_md, themes_json,
+                     insights_json, trends_json, token_usage_json, error, generated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT (local_date) DO UPDATE SET
+                    status=excluded.status, stats_json=excluded.stats_json,
+                    overview_md=excluded.overview_md, themes_json=excluded.themes_json,
+                    insights_json=excluded.insights_json, trends_json=excluded.trends_json,
+                    token_usage_json=excluded.token_usage_json, error=excluded.error,
+                    generated_at=excluded.generated_at
+                """,
+                (
+                    local_date, payload.get("status") or "done",
+                    json.dumps(payload.get("stats") or {}, ensure_ascii=False),
+                    payload.get("overview_md") or "",
+                    json.dumps(payload.get("themes") or [], ensure_ascii=False),
+                    json.dumps(payload.get("insights") or [], ensure_ascii=False),
+                    json.dumps(payload.get("trends") or {}, ensure_ascii=False),
+                    json.dumps(payload.get("token_usage") or {}, ensure_ascii=False),
+                    payload.get("error") or "",
+                    int(time.time()),
+                ),
+            )
+
+    def get_daily_digest(self, local_date: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM daily_digests WHERE local_date = ?", (local_date,)
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "local_date": row["local_date"], "status": row["status"],
+            "stats": _json_load(row["stats_json"], {}),
+            "overview_md": row["overview_md"] or "",
+            "themes": _json_load(row["themes_json"], []),
+            "insights": _json_load(row["insights_json"], []),
+            "trends": _json_load(row["trends_json"], {}),
+            "token_usage": _json_load(row["token_usage_json"], {}),
+            "error": row["error"] or "",
+        }
+
+
+def _json_load(raw: str | None, default: Any) -> Any:
+    if not raw:
+        return default
+    try:
+        return json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return default

@@ -1,0 +1,111 @@
+# gaze 配置示例 → 复制为 config.toml 后修改
+# 敏感值（Cookie / API Key）也可以放在环境变量里，优先级高于本文件。
+
+[general]
+timezone = "Asia/Shanghai"
+# 关联数据目录：数据库、原始字幕、关键帧、日报都写在这里
+data_dir = "./data"
+
+[bilibili]
+# 方式一：SESSDATA 环境变量 BILI_SESSDATA（推荐，避免明文进文件）
+# 方式二：直接填在下面（不推荐提交到 git）
+sessdata = ""
+bili_jct = ""
+buvid3 = ""
+
+# 单次请求间隔（秒），随机抖动 ±request_jitter，避免高频触发风控
+request_interval = 1.2
+request_jitter = 0.6
+max_concurrency = 2
+max_retries = 4
+timeout = 20.0
+# 网络层对被 B 站风控拦截（-352 / -412 / HTTP 412）的处理策略：
+#   backoff  -> 指数退避后重试，若仍失败则该视频跳过并记录原因
+#   stop     -> 立即停止当日任务，保留已抓取的部分（更保守，推荐长期无人值守使用）
+risk_policy = "backoff"
+
+[llm]
+# 任意 OpenAI 兼容端点：DeepSeek / 硅基流动 / 通义 / 本地 Ollama 都可以
+base_url = "https://api.deepseek.com/v1"
+api_key_env = "GAZE_LLM_API_KEY"   # 从该环境变量读取 Key
+# 也支持直接写 key = "sk-..."，但请勿提交到仓库
+# api_key = ""
+
+# 单视频总结用的小/快模型
+item_model = "deepseek-chat"
+# 日整体汇总用的强模型（可以与小模型相同）
+digest_model = "deepseek-chat"
+# 多模态模型（用于采样帧理解）；端点不支持图像输入时留空即可
+vision_model = ""
+
+temperature = 0.3
+max_tokens = 4096
+request_timeout = 180.0
+# 长字幕分块：每块字符数 / 块间距重叠字符数
+chunk_chars = 8000
+chunk_overlap = 400
+summary_target_chars = 1200
+
+[transcript]
+# 正文获取的顺序：cc 字幕(N-1) → 登录态 AI 字幕 → 采样 + 转写
+prefer = ["cc", "ai", "asr"]
+
+[transcript.asr]
+# local: faster-whisper（需要本机 ffmpeg）；cloud: OpenAI 兼容 /audio/transcriptions
+backend = "local"
+
+[transcript.asr.local]
+model = "small"
+device = "auto"
+compute_type = "int8"
+# 超过该时长（秒）的视频不做本地转写，退化为“字幕 + 采样”理解
+max_duration_sec = 5400
+
+[transcript.asr.cloud]
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"
+model = "whisper-1"
+# 单次上传音频切片时长（秒）
+chunk_sec = 600
+
+[vision]
+# 当正文过短 / 字幕稀疏 / 无字幕时，抽帧交给多模态模型理解
+enabled = true
+# 每个视频最多抽多少帧
+max_frames = 12
+# 均匀采样的最小间隔（秒）
+min_interval_sec = 20
+# 关键帧缺失时是否执行画面变化检测（需要 ffmpeg）
+scene_detect = true
+# 帧图像长边分辨率（裁剪后再送模型，节省 token）
+frame_long_edge = 720
+# 单次请求最多附带帧数
+frames_per_request = 4
+# 以下阈值决定“是否需要跑视觉通道”
+run_when_transcript_chars_below = 1500
+run_when_subtitle_coverage_below = 0.45
+
+[digest]
+# 日报覆盖范围：昨天 = 昨日 00:00–24:00
+window = "yesterday"
+# 单日最多处理视频数（防止异常数据导致任务失控）
+max_videos_per_day = 60
+# 低于该时长的视频仍记录，但默认不做深度总结
+skip_under_sec = 15
+# 整体分析里是否包含“跨日趋势”（读取近 N 天归档）
+trend_days = 14
+include_trend = true
+# 是否把同日重复观看的同一视频合并（保留累计观看时长与次数）
+merge_repeats = true
+
+[render]
+# 输出格式：markdown / html
+formats = ["markdown", "html"]
+# html 内嵌封面缩略图（离线可看）；离线可读但文件会变大
+inline_thumbnails = true
+# 生成的日报文件名模板
+filename = "{date}-bilibili-daily"
+
+[privacy]
+# 日报里对 UP 主 / 标题做脱敏（个人分享场景可开）
+mask_creators = false

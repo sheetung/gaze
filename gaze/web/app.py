@@ -1,0 +1,580 @@
+"""本地 Web 面板：设置配置、查看每日总结。
+
+设计取舍
+--------
+* **只用标准库**（``http.server``），不引入 Flask/FastAPI。项目本来只需要
+  httpx 一个依赖，加一个 Web 框架会让「装起来简单」这个优点消失。
+* **只监听 127.0.0.1**。面板能读写 Cookie 与 API Key，绝不应暴露到局域网。
+* **密钥不回显**：接口只返回「是否已配置 + 末 4 位」，提交时才写入。
+* 数据全部来自本地 SQLite，不额外发请求；只有「抓取/生成」按钮才会联网。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import mimetypes
+import threading
+import traceback
+import urllib.parse
+from datetime import datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from ..config import Config, ConfigError, load_config
+from ..digest.profile import (
+    all_vocab,
+    build_profile,
+    previous_window,
+    render_narrative,
+    window_dates,
+)
+from .. import vocab as vocab_mod
+from ..store import Store
+from ..taxonomy import DEPTH_LABEL, DOMAIN_COLOR, DOMAIN_LABEL, FORMAT_LABEL, INTENT_LABEL
+from .tomlwrite import dump_toml
+
+PACKAGE_DIR = Path(__file__).resolve().parent
+PROJECT_DIR = PACKAGE_DIR.parent.parent
+CONFIG_PATH = PROJECT_DIR / "config.toml"
+
+_CONFIG_HEADER = """gaze 配置
+由 Web 面板保存。此文件含敏感信息（Cookie / API Key），已在 .gitignore 中排除。
+如需把密钥放到环境变量，删掉对应行并设置 BILI_SESSDATA / GAZE_LLM_API_KEY 即可。
+"""
+
+
+_DATA_DIR_OVERRIDE: str | None = None
+
+
+def _load_cfg() -> Config:
+    """统一配置入口：支持 --data-dir 覆盖（面板默认只读项目 config.toml）。
+
+    CLI 传进来的 data_dir 必须在这里生效，否则 ``gaze --data-dir X serve``
+    会静默忽略该参数，读到的仍是项目默认数据目录——排查起来很浪费时间。
+    """
+    overrides = None
+    if _DATA_DIR_OVERRIDE:
+        overrides = {"general": {"data_dir": _DATA_DIR_OVERRIDE}}
+    return load_config(CONFIG_PATH if CONFIG_PATH.exists() else None, overrides=overrides)
+
+
+def _mask(value: str) -> dict[str, Any]:
+    value = value or ""
+    return {
+        "configured": bool(value),
+        "tail": value[-4:] if len(value) >= 8 else "",
+        "length": len(value),
+    }
+
+
+class AppState:
+    """进程内状态：任务进度与日志。"""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.running = False
+        self.logs: list[str] = []
+        self.last_result: dict[str, Any] | None = None
+
+    def log(self, message: str) -> None:
+        with self.lock:
+            stamp = datetime.now().strftime("%H:%M:%S")
+            self.logs.append(f"[{stamp}] {message}")
+            if len(self.logs) > 400:
+                del self.logs[:-400]
+
+    def snapshot(self) -> dict[str, Any]:
+        with self.lock:
+            return {
+                "running": self.running,
+                "logs": list(self.logs[-120:]),
+                "last_result": self.last_result,
+            }
+
+
+STATE = AppState()
+
+
+# --------------------------------------------------------------------- 配置
+def _config_payload(cfg: Config) -> dict[str, Any]:
+    return {
+        "general": {"timezone": cfg.timezone, "data_dir": str(cfg.data_dir)},
+        "bilibili": {
+            "sessdata": _mask(cfg.bilibili.sessdata),
+            "bili_jct": _mask(cfg.bilibili.bili_jct),
+            "request_interval": cfg.bilibili.request_interval,
+            "risk_policy": cfg.bilibili.risk_policy,
+        },
+        "llm": {
+            "base_url": cfg.llm.base_url,
+            "api_key": _mask(cfg.llm.api_key),
+            "item_model": cfg.llm.item_model,
+            "digest_model": cfg.llm.digest_model,
+            "vision_model": cfg.llm.vision_model,
+            "temperature": cfg.llm.temperature,
+        },
+        "vision": {
+            "enabled": cfg.vision.enabled,
+            "max_frames": cfg.vision.max_frames,
+        },
+        "digest": {
+            "window": cfg.digest.window,
+            "max_videos_per_day": cfg.digest.max_videos_per_day,
+            "include_trend": cfg.digest.include_trend,
+            "trend_days": cfg.digest.trend_days,
+            "merge_repeats": cfg.digest.merge_repeats,
+        },
+        "render": {"formats": cfg.render.formats, "filename": cfg.render.filename},
+    }
+
+
+def _read_raw_config() -> dict[str, Any]:
+    """读回已有 config.toml 的原始结构，保存时只覆盖用户改动的字段。"""
+    if not CONFIG_PATH.exists():
+        return {}
+    try:
+        import tomllib
+
+        with CONFIG_PATH.open("rb") as fh:
+            return tomllib.load(fh)
+    except Exception:
+        return {}
+
+
+def _apply_settings(body: dict[str, Any]) -> dict[str, Any]:
+    raw = _read_raw_config()
+
+    def put(section: str, key: str, value: Any, *, secret: bool = False) -> None:
+        # 密钥字段：空字符串表示“保持不变”，避免前端用星号回传把密钥洗掉
+        if secret and (value is None or value == "" or set(str(value)) <= {"*", "•"}):
+            return
+        raw.setdefault(section, {})[key] = value
+
+    bili = body.get("bilibili") or {}
+    put("bilibili", "sessdata", bili.get("sessdata"), secret=True)
+    put("bilibili", "bili_jct", bili.get("bili_jct"), secret=True)
+    if "risk_policy" in bili:
+        put("bilibili", "risk_policy", str(bili["risk_policy"]))
+    if "request_interval" in bili:
+        put("bilibili", "request_interval", float(bili["request_interval"]))
+
+    llm = body.get("llm") or {}
+    put("llm", "api_key", llm.get("api_key"), secret=True)
+    for key in ("base_url", "item_model", "digest_model", "vision_model"):
+        if llm.get(key):
+            put("llm", key, str(llm[key]))
+    if llm.get("temperature") is not None:
+        put("llm", "temperature", float(llm["temperature"]))
+
+    vision = body.get("vision") or {}
+    if "enabled" in vision:
+        put("vision", "enabled", bool(vision["enabled"]))
+    if vision.get("max_frames") is not None:
+        put("vision", "max_frames", int(vision["max_frames"]))
+
+    digest = body.get("digest") or {}
+    for key in ("window", "filename"):
+        if digest.get(key):
+            put("digest", key, str(digest[key]))
+    if digest.get("max_videos_per_day") is not None:
+        put("digest", "max_videos_per_day", int(digest["max_videos_per_day"]))
+    if digest.get("include_trend") is not None:
+        put("digest", "include_trend", bool(digest["include_trend"]))
+
+    GENERAL_KEYS = ("general", "transcript", "privacy")
+    if "general" in raw and "data_dir" in raw.get("general", {}):
+        pass  # 数据目录不从 Web 改，避免中途迁移
+    for section in GENERAL_KEYS:
+        raw.setdefault(section, {})
+
+    CONFIG_PATH.write_text(dump_toml(raw, header=_CONFIG_HEADER), encoding="utf-8")
+    return raw
+
+
+# --------------------------------------------------------------------- 数据
+def _store_and_config() -> tuple[Config, Store]:
+    cfg = _load_cfg()
+    cfg.ensure_dirs()
+    store = Store(cfg.db_path)
+    # 词表是 AI 逐步长出来的：每次进来都从库同步一次，保证渲染用的是最新标签
+    vocab_mod.ensure_seeds(store)
+    vocab_mod.sync_labels(store)
+    return cfg, store
+
+
+def _dates_payload(cfg: Config, store: Store) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for date in store.dates_with_events(60):
+        events = store.events_for_date(date)
+        daily = store.get_daily_digest(date)
+        bvids = [e.bvid for e in events]
+        digests = store.digests_for_bvids(bvids)
+        done = sum(1 for d in digests.values() if d.get("status") == "done")
+        out.append({
+            "date": date,
+            "videos": len(events),
+            "summarized": done,
+            "minutes": round(sum(e.watched_seconds for e in events) / 60, 1),
+            "has_digest": bool(daily and daily.get("overview_md")),
+        })
+    return out
+
+
+def _dedupe_tags(tags: list[Any], topics: list[Any]) -> list[str]:
+    """细分主题已覆盖的词，不再在「标签」里重复展示。"""
+    topic_set = {str(t).strip().lower() for t in topics if str(t).strip()}
+    out: list[str] = []
+    for tag in tags:
+        text = str(tag).strip()
+        if text and text.lower() not in topic_set:
+            out.append(text)
+    return out
+
+
+def _digest_payload(cfg: Config, store: Store, date: str) -> dict[str, Any]:
+    events = store.events_for_date(date)
+    bvids = [e.bvid for e in events]
+    digests = store.digests_for_bvids(bvids)
+    metas = {b: (store.get_video_meta(b) or {}) for b in bvids}
+    tag_map = store.tags_for_bvids(bvids)
+    daily = store.get_daily_digest(date) or {}
+
+    for ev in events:
+        if not ev.duration:
+            d = int(metas.get(ev.bvid, {}).get("duration") or 0)
+            if d:
+                ev.duration = d
+
+    from ..digest.analyzer import compute_stats
+
+    stats = compute_stats(events, digests, ZoneInfo(cfg.timezone), date).as_dict()
+
+    items = []
+    for ev in events:
+        digest = digests.get(ev.bvid) or {}
+        tr = store.get_transcript(ev.bvid) or {}
+        meta = metas.get(ev.bvid) or {}
+        tagrow = tag_map.get(ev.bvid) or {}
+        items.append({
+            "bvid": ev.bvid,
+            "title": ev.title or meta.get("title") or ev.bvid,
+            "up": ev.up_name or meta.get("up_name") or "",
+            "url": ev.url,
+            "cover": ev.cover_url or meta.get("cover_url") or "",
+            "watched_at": datetime.fromtimestamp(ev.view_at, ZoneInfo(cfg.timezone)).strftime("%H:%M"),
+            "watch_minutes": round(ev.watched_seconds / 60, 1),
+            "duration_minutes": round((ev.duration or 0) / 60, 1),
+            "completion": round(ev.watched_seconds / ev.duration, 2) if ev.duration and ev.watched_seconds else 0.0,
+            "one_liner": digest.get("one_liner") or "",
+            "summary": digest.get("summary") or "",
+            "key_points": digest.get("key_points") or [],
+            "tags": _dedupe_tags(digest.get("tags") or [], tagrow.get("topics") or []),
+            "category": digest.get("category") or "",
+            "quality_score": digest.get("quality_score"),
+            "action_items": digest.get("action_items") or [],
+            "ads": digest.get("ads") or [],
+            "evidence": (digest.get("visual") or {}).get("evidence_quality") or "unknown",
+            "status": digest.get("status") or "pending",
+            "error": digest.get("error") or "",
+            "transcript_source": tr.get("source") or "",
+            "transcript_chars": tr.get("chars") or 0,
+            "transcript_notes": tr.get("notes") or "",
+            "domain": tagrow.get("domain") or "",
+            "domain_label": DOMAIN_LABEL.get(tagrow.get("domain") or "", ""),
+            "domain_color": DOMAIN_COLOR.get(tagrow.get("domain") or "", ""),
+            "format": tagrow.get("format") or "",
+            "format_label": FORMAT_LABEL.get(tagrow.get("format") or "", ""),
+            "intent": tagrow.get("intent") or "",
+            "intent_label": INTENT_LABEL.get(tagrow.get("intent") or "", ""),
+            "depth": tagrow.get("depth") or "",
+            "depth_label": DEPTH_LABEL.get(tagrow.get("depth") or "", ""),
+            "topics": tagrow.get("topics") or [],
+            "tag_source": tagrow.get("source") or "",
+        })
+
+    return {
+        "date": date,
+        "stats": stats,
+        "analysis": {
+            "overview_md": daily.get("overview_md") or "",
+            "themes": daily.get("themes") or [],
+            "insights": daily.get("insights") or [],
+            "trends": daily.get("trends") or {},
+        },
+        "items": items,
+    }
+
+
+def _profile_payload(cfg: Config, store: Store, *, days: int = 30,
+                     date_to: str | None = None) -> dict[str, Any]:
+    """个人画像：把逐条主题标签聚合成长期兴趣结构。"""
+    tz = ZoneInfo(cfg.timezone)
+    days = max(1, min(365, int(days)))
+    if not date_to:
+        known = store.dates_with_events(1)
+        date_to = known[0] if known else datetime.now(tz).strftime("%Y-%m-%d")
+
+    dates = window_dates(date_to, days)
+    rows = store.tag_rows_for_dates(dates)
+    prev_from, prev_to = previous_window(dates[0], days, tz)
+    prev_rows = store.tag_rows_for_dates(window_dates(prev_to, days))
+
+    # UP 主投入（按观看分钟）
+    up_seconds: dict[str, int] = {}
+    for row in rows:
+        name = row.get("up_name") or ""
+        if not name:
+            continue
+        secs = row.get("video_time") or row.get("progress") or 0
+        up_seconds[name] = up_seconds.get(name, 0) + max(0, int(secs))
+    top_ups = [
+        {"name": name, "minutes": round(secs / 60, 1)}
+        for name, secs in sorted(up_seconds.items(), key=lambda kv: -kv[1])[:5]
+    ]
+
+    profile = build_profile(
+        rows, tz=tz, days=days, date_from=dates[0], date_to=date_to,
+        prev_rows=prev_rows, top_ups=top_ups,
+    )
+    payload = profile.as_dict()
+    payload["narrative_md"] = render_narrative(profile)
+    payload["vocab"] = all_vocab()
+    payload["previous_window"] = {"from": prev_from, "to": prev_to}
+    return payload
+
+
+def _transcript_payload(store: Store, bvid: str) -> dict[str, Any]:
+    tr = store.get_transcript(bvid) or {}
+    segments = tr.get("segments") or []
+    return {
+        "bvid": bvid,
+        "source": tr.get("source") or "none",
+        "language": tr.get("language") or "",
+        "chars": tr.get("chars") or 0,
+        "coverage": tr.get("coverage") or 0,
+        "notes": tr.get("notes") or "",
+        "segments": segments,
+    }
+
+
+# --------------------------------------------------------------------- 任务
+def _run_job(date: str | None, do_ingest: bool, do_summarize: bool, force: bool) -> None:
+    from ..service import DigestService
+
+    def progress(message: str) -> None:
+        STATE.log(message)
+
+    try:
+        cfg = _load_cfg()
+        cfg.ensure_dirs()
+        service = DigestService(cfg, progress=progress)
+        target = date or service.default_date()
+        try:
+            if do_ingest:
+                asyncio.run(service.ingest(target))
+            processed = 0
+            if do_summarize:
+                if not cfg.llm.has_key:
+                    STATE.log("未配置 LLM API Key：跳过 AI 总结，只做统计版日报")
+                else:
+                    summary = asyncio.run(service.process_day(target, force=force))
+                    processed = summary.processed
+                    STATE.log(
+                        f"总结完成 {summary.processed} 条，跳过 {summary.skipped} 条，"
+                        f"失败 {len(summary.failed)} 条"
+                    )
+                    for item in summary.failed:
+                        STATE.log(f"× {item['title'][:30]}：{item['reason']}")
+            # 有新总结时强制重算当日汇总，避免结论与数据脱节
+            result = asyncio.run(service.build_report(target, force=force or processed > 0))
+            STATE.log(f"日报已生成：{result.get('files', {}).get('html', '')}")
+            with STATE.lock:
+                STATE.last_result = {"date": target, "files": result.get("files", {})}
+        finally:
+            service.store.close()
+    except Exception as exc:
+        STATE.log(f"任务失败：{exc}")
+        STATE.log(traceback.format_exc(limit=3))
+    finally:
+        with STATE.lock:
+            STATE.running = False
+
+
+# --------------------------------------------------------------------- HTTP
+class Handler(BaseHTTPRequestHandler):
+    server_version = "gaze"
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt: str, *args: Any) -> None:  # 安静一点
+        return
+
+    # -- 工具
+    def _send(self, code: int, body: bytes, content_type: str) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, data: Any, code: int = 200) -> None:
+        self._send(code, json.dumps(data, ensure_ascii=False).encode("utf-8"),
+                   "application/json; charset=utf-8")
+
+    def _error(self, message: str, code: int = 400) -> None:
+        self._json({"ok": False, "error": message}, code)
+
+    def _read_json(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length") or 0)
+        if not length:
+            return {}
+        raw = self.rfile.read(length)
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return {}
+
+    # -- 路由
+    def do_GET(self) -> None:  # noqa: N802
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        query = urllib.parse.parse_qs(parsed.query)
+        try:
+            if path in ("/", "/index.html"):
+                html = (PACKAGE_DIR / "ui.html").read_bytes()
+                self._send(200, html, "text/html; charset=utf-8")
+                return
+            if path == "/api/state":
+                cfg, store = _store_and_config()
+                try:
+                    self._json({
+                        "ok": True,
+                        "config": _config_payload(cfg),
+                        "dates": _dates_payload(cfg, store),
+                        "today": datetime.now(ZoneInfo(cfg.timezone)).strftime("%Y-%m-%d"),
+                        "yesterday": (datetime.now(ZoneInfo(cfg.timezone)) - timedelta(days=1)).strftime("%Y-%m-%d"),
+                        "job": STATE.snapshot(),
+                    })
+                finally:
+                    store.close()
+                return
+            if path == "/api/digest":
+                date = (query.get("date") or [""])[0]
+                if not date:
+                    self._error("缺少 date 参数")
+                    return
+                cfg, store = _store_and_config()
+                try:
+                    self._json({"ok": True, **_digest_payload(cfg, store, date)})
+                finally:
+                    store.close()
+                return
+            if path == "/api/profile":
+                days_raw = (query.get("days") or ["30"])[0]
+                date_to = (query.get("to") or [""])[0] or None
+                try:
+                    days = int(days_raw)
+                except ValueError:
+                    days = 30
+                cfg, store = _store_and_config()
+                try:
+                    self._json({"ok": True, **_profile_payload(cfg, store, days=days,
+                                                               date_to=date_to)})
+                finally:
+                    store.close()
+                return
+            if path == "/api/vocab":
+                self._json({"ok": True, "vocab": all_vocab()})
+                return
+            if path == "/api/transcript":
+                bvid = (query.get("bvid") or [""])[0]
+                if not bvid:
+                    self._error("缺少 bvid 参数")
+                    return
+                cfg, store = _store_and_config()
+                try:
+                    self._json({"ok": True, **_transcript_payload(store, bvid)})
+                finally:
+                    store.close()
+                return
+            if path == "/api/job":
+                self._json({"ok": True, **STATE.snapshot()})
+                return
+            if path == "/api/report":
+                date = (query.get("date") or [""])[0]
+                cfg = _load_cfg()
+                target = cfg.export_dir / f"{cfg.render.filename.format(date=date)}.html"
+                if target.exists():
+                    self._send(200, target.read_bytes(), "text/html; charset=utf-8")
+                else:
+                    self._error("该日期还没有生成 HTML 日报", 404)
+                return
+            # 静态资源（封面缓存）
+            if path.startswith("/cover/"):
+                cfg = _load_cfg()
+                name = Path(urllib.parse.unquote(path[len("/cover/"):])).name
+                candidate = cfg.cache_dir / "covers" / name
+                if candidate.exists():
+                    mime = mimetypes.guess_type(candidate.name)[0] or "image/jpeg"
+                    self._send(200, candidate.read_bytes(), mime)
+                    return
+            self._error("未找到", 404)
+        except ConfigError as exc:
+            self._error(str(exc), 400)
+        except Exception as exc:  # pragma: no cover - 兜底
+            self._error(f"服务端错误：{exc}", 500)
+
+    def do_POST(self) -> None:  # noqa: N802
+        path = urllib.parse.urlparse(self.path).path
+        body = self._read_json()
+        try:
+            if path == "/api/config":
+                _apply_settings(body)
+                cfg, store = _store_and_config()
+                try:
+                    self._json({"ok": True, "config": _config_payload(cfg)})
+                finally:
+                    store.close()
+                return
+            if path == "/api/run":
+                with STATE.lock:
+                    if STATE.running:
+                        self._error("已有任务在运行", 409)
+                        return
+                    STATE.running = True
+                    STATE.logs = []
+                    STATE.last_result = None
+                date = body.get("date") or None
+                do_ingest = bool(body.get("ingest", True))
+                do_summarize = bool(body.get("summarize", True))
+                force = bool(body.get("force", False))
+                threading.Thread(
+                    target=_run_job, args=(date, do_ingest, do_summarize, force),
+                    daemon=True,
+                ).start()
+                self._json({"ok": True, "started": True})
+                return
+            self._error("未找到", 404)
+        except ConfigError as exc:
+            self._error(str(exc), 400)
+        except Exception as exc:  # pragma: no cover
+            self._error(f"服务端错误：{exc}", 500)
+
+
+def serve(host: str = "127.0.0.1", port: int = 8787, data_dir: str | None = None) -> None:
+    global _DATA_DIR_OVERRIDE
+    if data_dir:
+        _DATA_DIR_OVERRIDE = str(Path(data_dir).resolve())
+    httpd = ThreadingHTTPServer((host, port), Handler)
+    url = f"http://{host}:{port}"
+    print(f"gaze 面板已启动：{url}")
+    print("提示：面板只监听本机，含 Cookie 与 API Key，请勿暴露到公网。")
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\n已停止。")
+    finally:
+        httpd.server_close()

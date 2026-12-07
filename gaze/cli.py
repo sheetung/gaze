@@ -1,0 +1,242 @@
+"""命令行入口。
+
+    gaze login-check                检查 Cookie 是否有效
+    gaze ingest --date 2026-12-06   只抓取观看历史入库
+    gaze summarize --date ...       只做单条总结（跳过已完成的）
+    gaze report  --date ...         只重算当日汇总并渲染
+    gaze run                        抓取 + 总结 + 汇总 + 输出（默认昨天）
+    gaze demo                       用内置样例数据生成一份完整日报（不联网）
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+from .config import Config, ConfigError, load_config
+from .demo import build_demo_fixtures
+
+
+def _progress(msg: str) -> None:
+    if msg.startswith("→") or msg.startswith("×"):
+        sys.stderr.write(msg + "\n")
+    else:
+        sys.stdout.write(msg + "\n")
+    sys.stdout.flush()
+
+
+def _load(args: argparse.Namespace) -> Config:
+    overrides = {}
+    if args.data_dir:
+        overrides.setdefault("general", {})["data_dir"] = args.data_dir
+    if getattr(args, "config", None):
+        return load_config(args.config, overrides=overrides)
+    return load_config(overrides=overrides)
+
+
+async def _cmd_login_check(config: Config) -> int:
+    from .fetch.bilibili import BilibiliClient
+
+    if not config.bilibili.has_login:
+        print("未配置 SESSDATA：请设置环境变量 BILI_SESSDATA，或在 config.toml 的 [bilibili] 段填写。")
+        return 2
+    async with BilibiliClient(config.bilibili) as client:
+        try:
+            info = await client.check_login()
+        except Exception as exc:
+            print(f"检查失败：{exc}")
+            return 1
+    if info["logged_in"]:
+        print(f"✓ 已登录：{info.get('uname')}（mid={info.get('mid')}）")
+        return 0
+    print("✗ Cookie 无效或已过期，请重新获取 SESSDATA。")
+    return 1
+
+
+async def _cmd_ingest(config: Config, date: str | None) -> int:
+    from .service import DigestService
+
+    config.ensure_dirs()
+    with _service(config) as service:
+        target = date or service.default_date()
+        await service.ingest(target)
+    return 0
+
+
+async def _cmd_summarize(config: Config, date: str | None, force: bool) -> int:
+    config.require_llm()
+    config.ensure_dirs()
+    with _service(config) as service:
+        target = date or service.default_date()
+        summary = await service.process_day(target, force=force)
+    print(
+        f"完成 {summary.processed} 条，跳过 {summary.skipped} 条，失败 {len(summary.failed)} 条；"
+        f"依据较弱 {summary.weak_evidence} 条；token {summary.token_usage.get('total_tokens', 0)}"
+    )
+    for item in summary.failed:
+        print(f"  × {item['bvid']} {item['title'][:30]}：{item['reason']}")
+    return 0
+
+
+async def _cmd_report(config: Config, date: str | None, force: bool) -> int:
+    config.ensure_dirs()
+    with _service(config) as service:
+        target = date or service.default_date()
+        result = await service.build_report(target, force=force)
+    print(f"报表已生成（{result['items']} 条视频）：")
+    for kind, path in result["files"].items():
+        print(f"  {kind}: {path}")
+    return 0
+
+
+async def _cmd_run(config: Config, date: str | None, force: bool, no_ingest: bool) -> int:
+    config.require_llm()
+    if not config.bilibili.has_login and not no_ingest:
+        print("提示：未配置 SESSDATA，将无法获取观看历史与字幕。")
+    config.ensure_dirs()
+    with _service(config) as service:
+        result = await service.run(date=date, ingest=not no_ingest, force=force)
+    print(
+        f"\n[{result['date']}] 总结 {result.get('processed', 0)} 条，"
+        f"跳过 {result.get('skipped', 0)} 条，失败 {len(result.get('failed') or [])} 条"
+    )
+    for item in result.get("failed") or []:
+        print(f"  × {item['title'][:30]}：{item['reason']}")
+    if result.get("files"):
+        print("报表：")
+        for kind, path in result["files"].items():
+            print(f"  {kind}: {path}")
+    return 0
+
+
+async def _cmd_demo(config: Config, out_dir: str | None) -> int:
+    """离线跑通全链路：预置历史 + 预置单条总结 → 生成真实排版的日报。
+
+    不调用任何网络接口，用于验证渲染、统计与 CLI 是否正常。
+    """
+    from .store import WatchEvent
+    from .service import DigestService
+
+    if out_dir:
+        config.raw.setdefault("general", {})["data_dir"] = out_dir
+        config.data_dir = Path(out_dir).resolve()
+        config.data_dir.mkdir(parents=True, exist_ok=True)
+    config.ensure_dirs()
+
+    fixtures = build_demo_fixtures(config.timezone)
+    with _service(config) as service:
+        service.store.upsert_events([WatchEvent(**ev) for ev in fixtures["events"]])
+        for bvid, meta in fixtures["metas"].items():
+            service.store.save_video_meta(bvid, meta)
+        for bvid, payload in fixtures["digests"].items():
+            service.store.save_video_digest(bvid, payload)
+        for bvid, payload in (fixtures.get("tags") or {}).items():
+            service.store.save_video_tags(bvid, payload)
+        service.store.save_daily_digest(fixtures["date"], fixtures["daily"])
+        # 演示模式使用样例里的“整体分析”文本：这份分析是针对样例数据写好的，
+        # 重算会退化成统计版，反而看不出完整效果。
+        result = await service.build_report(fixtures["date"], force=False)
+    print(f"演示日报已生成（{result['items']} 条视频）：")
+    for kind, path in result["files"].items():
+        print(f"  {kind}: {path}")
+    return 0
+
+
+class _ServiceCtx:
+    def __init__(self, config: Config):
+        from .service import DigestService
+
+        self.config = config
+        self.service = DigestService(config, progress=_progress)
+
+    def __enter__(self):
+        return self.service
+
+    def __exit__(self, *exc) -> None:
+        self.service.store.close()
+
+
+def _service(config: Config) -> _ServiceCtx:
+    return _ServiceCtx(config)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="gaze", description="观己 gaze：B站观看日报与个人画像"
+    )
+    parser.add_argument("-c", "--config", help="配置文件路径（默认 ./config.toml）")
+    parser.add_argument("--data-dir", help="覆盖数据目录")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("login-check", help="检查 B 站登录 Cookie")
+
+    for name, help_text in (
+        ("ingest", "只抓取观看历史"),
+        ("summarize", "只做单条视频总结"),
+        ("report", "只生成当日汇总与报表"),
+    ):
+        p = sub.add_parser(name, help=help_text)
+        p.add_argument("--date", help="本地日期 YYYY-MM-DD（默认昨天）")
+        if name != "ingest":
+            p.add_argument("--force", action="store_true", help="忽略缓存重新生成")
+
+    p_run = sub.add_parser("run", help="完整流程（抓取→总结→汇总→输出）")
+    p_run.add_argument("--date", help="本地日期 YYYY-MM-DD（默认昨天）")
+    p_run.add_argument("--force", action="store_true", help="忽略缓存重新生成")
+    p_run.add_argument("--no-ingest", action="store_true", help="不抓取，只用库里已有数据")
+
+    p_demo = sub.add_parser("demo", help="离线生成样例日报")
+    p_demo.add_argument("--out", help="输出数据目录")
+
+    p_serve = sub.add_parser("serve", help="启动本地 Web 面板（设置 + 查看总结）")
+    p_serve.add_argument("--host", default="127.0.0.1", help="监听地址（默认仅本机）")
+    p_serve.add_argument("--port", type=int, default=8787, help="端口（默认 8787）")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        config = _load(args)
+    except ConfigError as exc:
+        print(f"配置错误：{exc}", file=sys.stderr)
+        return 2
+
+    try:
+        if args.command == "login-check":
+            return asyncio.run(_cmd_login_check(config))
+        if args.command == "ingest":
+            return asyncio.run(_cmd_ingest(config, args.date))
+        if args.command == "summarize":
+            return asyncio.run(_cmd_summarize(config, args.date, args.force))
+        if args.command == "report":
+            return asyncio.run(_cmd_report(config, args.date, args.force))
+        if args.command == "run":
+            return asyncio.run(_cmd_run(config, args.date, args.force, args.no_ingest))
+        if args.command == "demo":
+            return asyncio.run(_cmd_demo(config, args.out))
+        if args.command == "serve":
+            from .web import serve
+
+            serve(args.host, args.port, args.data_dir)
+            return 0
+    except ConfigError as exc:
+        print(f"配置错误：{exc}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("\n已中断。已完成的进度已保存，重跑会从断点继续。", file=sys.stderr)
+        return 130
+    except Exception as exc:
+        print(f"运行失败：{exc}", file=sys.stderr)
+        return 1
+    parser.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

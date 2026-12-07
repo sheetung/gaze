@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__TITLE__</title>
+<style>
+  :root {
+    --bg: #fbfbfa; --card: #ffffff; --text: #1f2328; --muted: #6b7280;
+    --line: #e8e6e1; --accent: #f06292; --accent-soft: #fde7ef;
+    --tag: #eef2ff; --tag-text: #4553d1; --warn: #b45309; --warn-bg: #fff7ed;
+    --ok: #047857; --ok-bg: #ecfdf5;
+    --radius: 16px;
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+            "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16181d; --card: #1e2128; --text: #e6e8eb; --muted: #9aa3af;
+      --line: #2c3038; --accent: #f06292; --accent-soft: #3a2430;
+      --tag: #232a45; --tag-text: #a9b6ff; --warn: #fbbf24; --warn-bg: #2b2318;
+      --ok: #34d399; --ok-bg: #14291f;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: var(--font); line-height: 1.7; font-size: 15px;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 980px; margin: 0 auto; padding: 40px 20px 80px; }
+  header.hero { margin-bottom: 28px; }
+  .kicker { color: var(--accent); font-weight: 600; letter-spacing: .04em; font-size: 13px; }
+  h1 { font-size: 30px; margin: 6px 0 10px; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); font-size: 14px; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin: 22px 0; }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 14px 16px;
+  }
+  .card .num { font-size: 22px; font-weight: 650; letter-spacing: -0.02em; }
+  .card .lbl { color: var(--muted); font-size: 12px; margin-top: 2px; }
+  section { margin: 34px 0; }
+  h2 { font-size: 19px; margin: 0 0 14px; display: flex; align-items: center; gap: 8px; }
+  h2::before { content: ""; width: 4px; height: 18px; border-radius: 2px; background: var(--accent); }
+  .prose {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 20px 22px;
+  }
+  .prose h3, .prose h4 { font-size: 15px; margin: 18px 0 6px; }
+  .prose p { margin: 8px 0; }
+  .prose ul { padding-left: 20px; margin: 8px 0; }
+  .prose strong { color: var(--text); }
+  .themes { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+  .theme { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+  .theme .t { font-weight: 650; margin-bottom: 4px; }
+  .theme .items { color: var(--muted); font-size: 13px; margin-bottom: 6px; }
+  .insight { display: flex; gap: 10px; padding: 10px 0; border-bottom: 1px dashed var(--line); }
+  .insight:last-child { border-bottom: 0; }
+  .pill {
+    font-size: 12px; padding: 1px 8px; border-radius: 999px;
+    background: var(--accent-soft); color: var(--accent); white-space: nowrap; height: 22px;
+    line-height: 20px;
+  }
+  .item {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 18px; margin-bottom: 14px;
+  }
+  .item .head { display: flex; gap: 14px; }
+  .thumb {
+    width: 132px; height: 74px; flex: none; border-radius: 10px; object-fit: cover;
+    background: var(--line); cursor: pointer;
+  }
+  .item h3 { margin: 0 0 6px; font-size: 16px; line-height: 1.45; }
+  .item h3 a { color: var(--text); text-decoration: none; }
+  .item h3 a:hover { color: var(--accent); }
+  .meta { color: var(--muted); font-size: 12.5px; display: flex; flex-wrap: wrap; gap: 10px; }
+  .meta .dot::before { content: "·"; margin-right: 8px; opacity: .5; }
+  .oneliner { font-weight: 600; margin: 12px 0 8px; }
+  .summary { margin: 8px 0; }
+  .summary ul { padding-left: 20px; }
+  details { margin-top: 8px; }
+  summary { cursor: pointer; color: var(--muted); font-size: 13px; user-select: none; }
+  .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .tag {
+    background: var(--tag); color: var(--tag-text); font-size: 12px;
+    padding: 2px 9px; border-radius: 999px;
+  }
+  .warn {
+    background: var(--warn-bg); color: var(--warn); border-radius: 10px;
+    padding: 8px 12px; font-size: 13px; margin-top: 10px;
+  }
+  .ok { background: var(--ok-bg); color: var(--ok); }
+  .quality { font-variant-numeric: tabular-nums; }
+  .bar { display: flex; height: 10px; border-radius: 999px; overflow: hidden; background: var(--line); margin: 8px 0 4px; }
+  .bar span { display: block; height: 100%; }
+  .bar-legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--muted); }
+  .swatch { width: 9px; height: 9px; border-radius: 2px; display: inline-block; margin-right: 5px; }
+  .hourly { display: flex; align-items: flex-end; gap: 3px; height: 90px; margin-top: 12px; }
+  .hourly div { flex: 1; background: var(--accent); opacity: .75; border-radius: 3px 3px 0 0; min-height: 2px; }
+  .hourly-labels { display: flex; gap: 3px; font-size: 10px; color: var(--muted); }
+  .hourly-labels div { flex: 1; text-align: center; }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  td { padding: 7px 4px; border-bottom: 1px solid var(--line); }
+  td:first-child { color: var(--muted); width: 40%; }
+  footer { color: var(--muted); font-size: 12px; margin-top: 50px; text-align: center; }
+  .empty { color: var(--muted); text-align: center; padding: 40px 0; }
+  .lightbox {
+    position: fixed; inset: 0; background: rgba(0,0,0,.82); display: none;
+    align-items: center; justify-content: center; z-index: 99; cursor: zoom-out;
+  }
+  .lightbox img { max-width: 92vw; max-height: 88vh; border-radius: 10px; }
+</style>
+</head>
+<body>
+<div class="wrap" id="app"></div>
+<div class="lightbox" id="lightbox"><img alt=""></div>
+<script id="report-data" type="application/json">__REPORT_JSON__</script>
+<script>
+(function () {
+  "use strict";
+  var DATA = JSON.parse(document.getElementById("report-data").textContent);
+  var LABELS = DATA.evidence_labels || {};
+  var app = document.getElementById("app");
+
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  // 极简 Markdown：标题、列表、加粗、行内代码、链接、引用、段落
+  function md(src) {
+    var lines = String(src || "").split(/\r?\n/);
+    var out = [], list = null, inQuote = false;
+    function closeList() { if (list) { out.push("</" + list + ">"); list = null; } }
+    function closeQuote() { if (inQuote) { out.push("</blockquote>"); inQuote = false; } }
+    function inline(t) {
+      return esc(t)
+        .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+        .replace(/`([^`]+)`/g, "<code>$1</code>")
+        .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g,
+          '<a href="$2" target="_blank" rel="noopener">$1</a>');
+    }
+    lines.forEach(function (raw) {
+      var line = raw.replace(/\s+$/, "");
+      var h = /^(#{1,4})\s+(.*)$/.exec(line);
+      if (h) { closeList(); closeQuote(); var lv = Math.min(4, h[1].length + 1);
+        out.push("<h" + lv + ">" + inline(h[2]) + "</h" + lv + ">"); return; }
+      var ul = /^\s*[-*]\s+(.*)$/.exec(line);
+      var ol = /^\s*\d+\.\s+(.*)$/.exec(line);
+      if (ul || ol) {
+        closeQuote();
+        var want = ul ? "ul" : "ol";
+        if (list !== want) { closeList(); out.push("<" + want + ">"); list = want; }
+        out.push("<li>" + inline((ul || ol)[1]) + "</li>"); return;
+      }
+      if (/^>\s?/.test(line)) {
+        closeList();
+        if (!inQuote) { out.push("<blockquote>"); inQuote = true; }
+        out.push("<p>" + inline(line.replace(/^>\s?/, "")) + "</p>"); return;
+      }
+      if (!line.trim()) { closeList(); closeQuote(); return; }
+      closeList(); closeQuote();
+      out.push("<p>" + inline(line) + "</p>");
+    });
+    closeList(); closeQuote();
+    return out.join("");
+  }
+
+  function minutes(n) { return (n == null ? 0 : n) + " 分钟"; }
+
+  function card(num, lbl) {
+    return '<div class="card"><div class="num">' + esc(num) + '</div><div class="lbl">' + esc(lbl) + "</div></div>";
+  }
+
+  var s = DATA.stats || {};
+  var a = DATA.analysis || {};
+
+  var html = [];
+  html.push('<header class="hero">');
+  html.push('<div class="kicker">观己 · B站观看日报</div>');
+  html.push("<h1>" + esc(DATA.date) + "</h1>");
+  html.push('<div class="sub">' + esc(s.first_view || "--:--") + " – " + esc(s.last_view || "--:--") +
+            " · 生成于 " + esc(DATA.generated_at) + "</div>");
+  html.push("</header>");
+
+  html.push('<div class="cards">');
+  html.push(card(minutes(s.total_minutes), "总观看时长"));
+  html.push(card(s.video_count || 0, "观看条数"));
+  html.push(card(Math.round((s.completion_rate || 0) * 100) + "%", "完播率"));
+  html.push(card(minutes(s.median_watch_minutes), "单条中位观看"));
+  html.push(card(minutes(s.longest_session_minutes), "最长连续观看"));
+  html.push("</div>");
+
+  if (a.overview_md) {
+    html.push("<section><h2>整体分析</h2><div class='prose'>" + md(a.overview_md) + "</div></section>");
+  }
+
+  if (a.themes && a.themes.length) {
+    html.push("<section><h2>今日主题</h2><div class='themes'>");
+    a.themes.forEach(function (t) {
+      html.push('<div class="theme"><div class="t">' + esc(t.name || "未命名") + "</div>");
+      if (t.items && t.items.length) {
+        html.push('<div class="items">' + esc(t.items.join("、")) + "</div>");
+      }
+      if (t.insight) html.push("<div>" + esc(t.insight) + "</div>");
+      html.push("</div>");
+    });
+    html.push("</div></section>");
+  }
+
+  if (a.insights && a.insights.length) {
+    html.push("<section><h2>收获与提醒</h2><div class='prose'>");
+    a.insights.forEach(function (i) {
+      html.push('<div class="insight"><span class="pill">' + esc(i.type || "记录") + "</span><div>" +
+                esc(i.text || "") + "</div></div>");
+    });
+    html.push("</div></section>");
+  }
+
+  if (a.ads_note) {
+    html.push("<div class='warn'>⚠️ 推广提示：" + esc(a.ads_note) + "</div>");
+  }
+
+  if (a.trends && a.trends.md) {
+    html.push("<section><h2>近期趋势</h2><div class='prose'>" + md(a.trends.md));
+    if (a.trends.new_topics && a.trends.new_topics.length) {
+      html.push("<p>新主题：" + a.trends.new_topics.map(function (t) {
+        return '<span class="tag">' + esc(t) + "</span>"; }).join(" ") + "</p>");
+    }
+    html.push("</div></section>");
+  }
+
+  // 内容依据分布
+  var mix = s.evidence_mix || {};
+  var mixKeys = Object.keys(mix);
+  if (mixKeys.length) {
+    var colors = { strong: "#10b981", medium: "#f59e0b", weak: "#ef4444", unknown: "#9ca3af" };
+    var totalMix = mixKeys.reduce(function (n, k) { return n + mix[k]; }, 0) || 1;
+    html.push("<section><h2>内容依据</h2><div class='prose'>");
+    html.push('<div class="bar">');
+    mixKeys.forEach(function (k) {
+      html.push('<span style="width:' + (mix[k] / totalMix * 100).toFixed(1) + "%;background:" +
+                (colors[k] || "#9ca3af") + '"></span>');
+    });
+    html.push("</div><div class='bar-legend'>");
+    mixKeys.forEach(function (k) {
+      html.push('<span><i class="swatch" style="background:' + (colors[k] || "#9ca3af") +
+                '"></i>' + esc(LABELS[k] || k) + " " + mix[k] + "</span>");
+    });
+    html.push("</div><p class='sub' style='margin-top:10px'>依据越弱，说明该视频正文获取越困难，总结主要来自标题/简介/画面。</p>");
+    html.push("</div></section>");
+  }
+
+  // 时段分布
+  var hourly = s.hourly_distribution || {};
+  var hours = Object.keys(hourly);
+  if (hours.length) {
+    var maxV = Math.max.apply(null, hours.map(function (h) { return hourly[h]; })) || 1;
+    html.push("<section><h2>观看时段</h2><div class='prose'>");
+    var slots = [];
+    for (var hh = 0; hh < 24; hh++) {
+      var key = (hh < 10 ? "0" + hh : hh) + ":00";
+      slots.push({ k: key, v: hourly[key] || 0 });
+    }
+    html.push('<div class="hourly">');
+    slots.forEach(function (slot) {
+      html.push('<div title="' + slot.k + " · " + slot.v + '分钟" style="height:' +
+                Math.max(2, slot.v / maxV * 90) + 'px;opacity:' + (slot.v ? .85 : .18) + '"></div>');
+    });
+    html.push('</div><div class="hourly-labels">');
+    slots.forEach(function (slot) { html.push("<div>" + slot.k.slice(0, 2) + "</div>"); });
+    html.push("</div></div></section>");
+  }
+
+  html.push("<section><h2>单条视频总结</h2>");
+  if (!DATA.items || !DATA.items.length) {
+    html.push("<div class='empty'>这一天没有观看记录。</div>");
+  }
+  (DATA.items || []).forEach(function (it, idx) {
+    html.push('<article class="item">');
+    html.push('<div class="head">');
+    if (it.thumb) {
+      html.push('<img class="thumb" src="' + it.thumb + '" alt="" data-zoom="' + it.thumb + '">');
+    } else if (it.cover) {
+      html.push('<img class="thumb" src="' + esc(it.cover) + '" alt="" referrerpolicy="no-referrer" loading="lazy">');
+    }
+    html.push("<div>");
+    html.push("<h3><a href='" + esc(it.url) + "' target='_blank' rel='noopener'>" +
+              (idx + 1) + ". " + esc(it.title) + "</a></h3>");
+    var meta = [esc(it.up)];
+    meta.push(esc(it.watched_at));
+    meta.push(minutes(it.watch_minutes));
+    if (it.completion) meta.push("完播 " + Math.round(it.completion * 100) + "%");
+    if (it.quality_score != null) meta.push("信息密度 " + it.quality_score + "/10");
+    meta.push(esc(LABELS[it.evidence] || it.evidence));
+    html.push('<div class="meta">' + meta.map(function (m, i) {
+      return i ? '<span class="dot">' + m + "</span>" : "<span>" + m + "</span>";
+    }).join("") + "</div>");
+    html.push("</div></div>");
+
+    if (it.one_liner) html.push('<div class="oneliner">' + esc(it.one_liner) + "</div>");
+    if (it.summary) {
+      html.push('<div class="summary">' + md(it.summary) + "</div>");
+    }
+    if (it.key_points && it.key_points.length) {
+      html.push('<details open><summary>要点</summary><ul>');
+      it.key_points.forEach(function (p) { html.push("<li>" + esc(p) + "</li>"); });
+      html.push("</ul></details>");
+    }
+    if (it.action_items && it.action_items.length) {
+      html.push('<div class="warn ok"><strong>可以去做</strong><ul>');
+      it.action_items.forEach(function (p) { html.push("<li>" + esc(p) + "</li>"); });
+      html.push("</ul></div>");
+    }
+    if (it.ads && it.ads.length) {
+      html.push('<div class="warn">⚠️ 含推广段落：' + it.ads.map(function (ad) {
+        return esc((ad.ts || "") + " " + (ad.why || "")); }).join("；") + "</div>");
+    }
+    if (it.status === "failed" || it.error) {
+      html.push('<div class="warn">总结未完成：' + esc(it.error || "未知原因") + "</div>");
+    }
+    if (it.tags && it.tags.length) {
+      html.push('<div class="tags">' + it.tags.map(function (t) {
+        return '<span class="tag">' + esc(t) + "</span>"; }).join("") + "</div>");
+    }
+    if (it.domain_label) {
+      var themeTags = [it.domain_label, it.format_label, it.intent_label]
+        .filter(Boolean).map(function (t) { return '<span class="tag">' + esc(t) + "</span>"; });
+      html.push('<div class="tags">' + themeTags.join("") + "</div>");
+    }
+    html.push("</article>");
+  });
+  html.push("</section>");
+
+  var cats = s.categories || {};
+  var ups = s.top_ups || [];
+  var tags = s.top_tags || {};
+  html.push("<section><h2>数据附录</h2><div class='prose'><table>");
+  html.push("<tr><td>观看条数 / 去重</td><td>" + (s.video_count || 0) + " / " + (s.distinct_videos || 0) + "</td></tr>");
+  html.push("<tr><td>总观看时长</td><td>" + minutes(s.total_minutes) + "</td></tr>");
+  if (Object.keys(cats).length) {
+    html.push("<tr><td>分区分布</td><td>" + Object.keys(cats).map(function (k) {
+      return esc(k) + " " + cats[k]; }).join("、") + "</td></tr>");
+  }
+  if (ups.length) {
+    html.push("<tr><td>投入最多的 UP</td><td>" + ups.map(function (u) {
+      return esc(u.name) + " " + u.minutes + "分钟"; }).join("、") + "</td></tr>");
+  }
+  if (Object.keys(tags).length) {
+    html.push("<tr><td>高频标签</td><td>" + Object.keys(tags).slice(0, 12).map(function (k) {
+      return esc(k) + "(" + tags[k] + ")"; }).join("、") + "</td></tr>");
+  }
+  html.push("<tr><td>识别出的推广</td><td>" + (s.ads_flagged || 0) + " 条</td></tr>");
+  html.push("</table></div></section>");
+
+  html.push("<footer>由 gaze 生成 · 内容仅来源于你账号下可见的观看记录与视频内容 · 仅供个人回顾</footer>");
+
+  app.innerHTML = html.join("");
+
+  var box = document.getElementById("lightbox");
+  box.addEventListener("click", function () { box.style.display = "none"; });
+  app.addEventListener("click", function (e) {
+    var img = e.target.closest && e.target.closest("img[data-zoom]");
+    if (!img) return;
+    box.querySelector("img").src = img.getAttribute("data-zoom");
+    box.style.display = "flex";
+  });
+})();
+</script>
+</body>
+</html>

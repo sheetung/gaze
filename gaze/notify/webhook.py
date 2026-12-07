@@ -25,6 +25,7 @@ from typing import Any, Sequence
 import httpx
 
 from ..config import WebhookSettings
+from . import feishu
 
 
 @dataclass
@@ -182,6 +183,10 @@ async def send(
     if settings.format == "dingtalk":
         url = sign_dingtalk(url, settings.secret)
 
+    if settings.format == "feishu":
+        return await _send_feishu(settings, url=url, title=title, text=text,
+                                  stats=stats, items=items)
+
     payload = build_payload(
         settings.format, title=title, text=text, stats=stats, items=items,
         secret=settings.secret,
@@ -220,6 +225,51 @@ async def send(
     return PushResult(True, resp.status_code, "ok", settings.format, raw)
 
 
+async def _send_feishu(settings: WebhookSettings, *, url: str, title: str,
+                       text: str, stats: dict[str, Any] | None = None,
+                       items: Sequence[dict[str, Any]] | None = None) -> PushResult:
+    """飞书专用：自动拼地址、加签、用消息卡片。"""
+    target = feishu.normalize_url(url)
+    payload = feishu.build_card(
+        date=str((stats or {}).get("date") or "今日"),
+        stats=stats or {},
+        analysis=(stats or {}).get("_analysis") or {},
+        items=items or [],
+        mode=settings.mode,
+        report_url=settings.report_url,
+    )
+    if settings.secret:
+        payload.update(feishu.sign(settings.secret))
+
+    try:
+        async with httpx.AsyncClient(timeout=settings.timeout) as client:
+            resp = await client.post(target, json=payload)
+    except httpx.HTTPError as exc:
+        return PushResult(False, 0, f"网络错误：{exc}", "feishu")
+
+    raw = resp.text[:400]
+    if resp.status_code >= 400:
+        return PushResult(False, resp.status_code, raw, "feishu", raw)
+
+    body: dict[str, Any] = {}
+    try:
+        parsed = resp.json()
+        body = parsed if isinstance(parsed, dict) else {}
+    except ValueError:
+        body = {}
+
+    for key in ("code", "StatusCode"):
+        value = body.get(key)
+        if isinstance(value, int) and value != 0:
+            msg = body.get("msg") or body.get("StatusMessage") or ""
+            return PushResult(False, resp.status_code, f"{key}={value} {msg}".strip(),
+                              "feishu", raw)
+    if not body:
+        return PushResult(False, resp.status_code,
+                          "响应不是 JSON，可能被代理/网关拦截", "feishu", raw)
+    return PushResult(True, resp.status_code, "ok", "feishu", raw)
+
+
 async def push_daily(settings: WebhookSettings, *, date: str,
                      stats: dict[str, Any], analysis: dict[str, Any],
                      items: Sequence[dict[str, Any]] | None = None) -> PushResult:
@@ -229,4 +279,5 @@ async def push_daily(settings: WebhookSettings, *, date: str,
     title, text = build_message(
         date=date, stats=stats, analysis=analysis, items=items, mode=settings.mode
     )
-    return await send(settings, title=title, text=text, stats=stats, items=items)
+    enriched = {**stats, "date": date, "_analysis": analysis}
+    return await send(settings, title=title, text=text, stats=enriched, items=items)

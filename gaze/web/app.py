@@ -201,6 +201,12 @@ def _config_payload(cfg: Config) -> dict[str, Any]:
             "format": cfg.webhook.format,
             "mode": cfg.webhook.mode,
             "secret": _mask(cfg.webhook.secret),
+            "report_url": cfg.webhook.report_url,
+            # 飞书只回显 token，方便用户核对
+            "feishu_token": (
+                __import__("gaze.notify.feishu", fromlist=["extract_token"]).extract_token(cfg.webhook.url)
+                if "feishu" in (cfg.webhook.url or "").lower() else ""
+            ),
         },
     }
 
@@ -313,12 +319,20 @@ def _apply_settings(body: dict[str, Any]) -> dict[str, Any]:
         if "enabled" in hook:
             put("webhook", "enabled", bool(hook["enabled"]))
         if hook.get("url") is not None:
-            put("webhook", "url", str(hook.get("url") or ""))
+            from ..notify import feishu as _fs
+
+            raw_url = str(hook.get("url") or "").strip()
+            # 只填 token 时自动拼成完整地址
+            if raw_url and not raw_url.lower().startswith("http"):
+                raw_url = _fs.normalize_url(raw_url)
+            put("webhook", "url", raw_url)
         for key in ("format", "mode"):
             if hook.get(key):
                 put("webhook", key, str(hook[key]).lower())
         # secret 与其它密钥一致：留空表示不修改
         put("webhook", "secret", hook.get("secret"), secret=True)
+        if hook.get("report_url") is not None:
+            put("webhook", "report_url", str(hook.get("report_url") or ""))
 
     GENERAL_KEYS = ("general", "transcript", "privacy", "web", "webhook")
     if "general" in raw and "data_dir" in raw.get("general", {}):

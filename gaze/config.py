@@ -112,6 +112,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "secret": "",          # 钉钉、飞书机器人加签密钥（可选）
         "mode": "summary",     # summary（摘要）/ full（含单条）
         "timeout": 15.0,
+        # 卡片里「查看完整日报」按钮指向的地址（留空则不显示按钮）
+        "report_url": "",
     },
 }
 
@@ -132,6 +134,7 @@ _ENV_OVERRIDES: dict[str, tuple[str, ...]] = {
     "GAZE_WEBHOOK_URL": ("webhook", "url"),
     "GAZE_WEBHOOK_FORMAT": ("webhook", "format"),
     "GAZE_WEBHOOK_SECRET": ("webhook", "secret"),
+    "GAZE_WEBHOOK_REPORT_URL": ("webhook", "report_url"),
 }
 
 
@@ -248,6 +251,7 @@ class WebhookSettings:
     secret: str
     mode: str
     timeout: float
+    report_url: str = ""
 
     @property
     def configured(self) -> bool:
@@ -473,6 +477,7 @@ def load_config(path: str | Path | None = None, *, overrides: Mapping[str, Any] 
             secret=str(hook_raw.get("secret") or ""),
             mode=str(hook_raw.get("mode") or "summary").lower(),
             timeout=_as_float(hook_raw.get("timeout"), 15.0),
+            report_url=str(hook_raw.get("report_url") or ""),
         ),
         timezone=str(general.get("timezone") or "Asia/Shanghai"),
         bilibili=bi,

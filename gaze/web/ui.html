@@ -573,9 +573,12 @@
             <div class="f"><label>启用推送</label><div class="ctl">
               <label class="switch"><input type="checkbox" id="hookEnabled">
                 <span class="track"></span><span>生成日报后自动推送</span></label></div></div>
-            <div class="f"><label>Webhook 地址</label><div class="ctl">
+            <div class="f"><label id="hookUrlLabel">Webhook 地址</label><div class="ctl">
               <input type="text" id="hookUrl" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...">
-              <div class="hint">群机器人里复制来的完整 URL</div></div></div>
+              <div class="hint" id="hookUrlHint">群机器人里复制来的完整 URL</div></div></div>
+            <div class="f" id="hookReportRow" style="display:none"><label>报表链接</label><div class="ctl">
+              <input type="text" id="hookReportUrl" placeholder="http://192.168.1.10:8787">
+              <div class="hint">卡片里「查看完整日报」按钮指向这里；留空则不显示按钮</div></div></div>
             <div class="f"><label>消息格式</label><div class="ctl">
               <select id="hookFormat">
                 <option value="wecom">企业微信 · markdown</option>
@@ -587,6 +590,14 @@
             <div class="f"><label>加签密钥</label><div class="ctl">
               <input type="password" id="hookSecret" placeholder="留空表示不修改">
               <div class="hint" id="hookSecretHint">钉钉/飞书机器人开了「加签」才需要填</div></div></div>
+            <div class="f" id="feishuHelp" style="display:none"><label>怎么拿 Token</label><div class="ctl">
+              <div class="hint" style="line-height:1.75">
+                飞书群 → 设置 → 群机器人 → 添加「自定义机器人」→ 复制 Webhook 地址。<br>
+                地址形如 <code>https://open.feishu.cn/open-apis/bot/v2/hook/&lt;token&gt;</code>，
+                <b>只填最后那段 token 也可以</b>，程序会自动补全。<br>
+                若机器人开了「签名校验」，把密钥填到上面的「加签密钥」。
+                参考：<a href="https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot" target="_blank" rel="noopener" style="color:var(--accent)">飞书自定义机器人文档 ↗</a>
+              </div></div></div>
             <div class="f"><label>推送内容</label><div class="ctl">
               <select id="hookMode">
                 <option value="summary">摘要（推荐）</option>
@@ -1152,6 +1163,8 @@ function fillSettings(c){
   $("hookUrl").value=h.url||"";
   $("hookFormat").value=h.format||"generic";
   $("hookMode").value=h.mode||"summary";
+  $("hookReportUrl").value=h.report_url||"";
+  syncHookFormatUI();
   $("hookSecretHint").textContent = (h.secret&&h.secret.configured)
     ? "已配置（末 4 位 "+h.secret.tail+"），留空不修改"
     : "钉钉/飞书机器人开了「加签」才需要填";
@@ -1337,6 +1350,29 @@ $("btnForce").addEventListener("click",function(){
 });
 $("btnSave").addEventListener("click",saveSettings);
 /* 按地址自动选格式，避免选错导致 19002 */
+/* 飞书：只需要 token，且用消息卡片呈现 */
+function syncHookFormatUI(){
+  var f=$("hookFormat").value;
+  var isFs=f==="feishu";
+  $("hookUrlLabel").textContent = isFs ? "飞书 Token / 地址" : "Webhook 地址";
+  $("hookUrl").placeholder = isFs
+    ? "a18aaede-7976-470e-bc27-287028bc0c1d（或整条 Webhook 地址）"
+    : "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...";
+  $("hookUrlHint").textContent = isFs
+    ? "只填 token 即可，程序会自动拼成 https://open.feishu.cn/open-apis/bot/v2/hook/<token>"
+    : "群机器人里复制来的完整 URL";
+  $("feishuHelp").style.display = isFs ? "" : "none";
+  $("hookReportRow").style.display = isFs ? "" : "none";
+  var secretHint = $("hookSecretHint");
+  if(isFs){
+    secretHint.textContent = "飞书机器人开了「签名校验」才需要填；没开就留空";
+  }else if(f==="dingtalk"){
+    secretHint.textContent = "钉钉机器人开了「加签」才需要填；没开就留空";
+  }else{
+    secretHint.textContent = "该平台一般不需要加签";
+  }
+}
+
 function autoPickHookFormat(){
   var u=($("hookUrl").value||"").toLowerCase();
   var map=[["open.feishu.cn","feishu"],["open.larksuite.com","feishu"],
@@ -1346,12 +1382,14 @@ function autoPickHookFormat(){
     if(u.indexOf(map[i][0])>=0){
       if($("hookFormat").value!==map[i][1]){
         $("hookFormat").value=map[i][1];
+        syncHookFormatUI();
         $("hookTestMsg").textContent="已根据地址自动选择格式："+$("hookFormat").selectedOptions[0].textContent;
       }
       return;
     }
   }
 }
+$("hookFormat").addEventListener("change",syncHookFormatUI);
 $("hookUrl").addEventListener("input",autoPickHookFormat);
 $("hookUrl").addEventListener("blur",autoPickHookFormat);
 

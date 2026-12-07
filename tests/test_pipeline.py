@@ -791,6 +791,99 @@ def test_feishu_sign_fields():
     assert sign_feishu("") == {}
 
 
+# ----------------------------------------------------------------- 飞书
+def test_feishu_normalize_url_accepts_token_or_url():
+    from gaze.notify.feishu import normalize_url
+
+    token = "a18aaede-7976-470e-bc27-287028bc0c1d"
+    expected = f"https://open.feishu.cn/open-apis/bot/v2/hook/{token}"
+    assert normalize_url(token) == expected
+    assert normalize_url(expected) == expected
+    assert normalize_url("open-apis/bot/v2/hook/" + token) == expected
+    assert normalize_url("  " + token + "  ") == expected
+    assert normalize_url("") == ""
+
+
+def test_feishu_sign_is_deterministic():
+    from gaze.notify.feishu import sign
+
+    a = sign("secret", timestamp=1700000000)
+    b = sign("secret", timestamp=1700000000)
+    assert a == b
+    assert a["timestamp"] == "1700000000"
+    assert len(a["sign"]) > 8
+    assert sign("") == {}
+
+
+def test_feishu_card_structure():
+    from gaze.notify.feishu import build_card
+
+    card = build_card(
+        date="2026-12-06",
+        stats={"video_count": 14, "total_minutes": 60.4, "completion_rate": 0.36,
+               "by_domain": [{"label": "科学科普", "share": 0.36}]},
+        analysis={"insights": [{"type": "收获", "text": "AAA"}],
+                  "themes": [{"name": "主题X", "insight": "BBB"}]},
+        report_url="http://127.0.0.1:8787/api/report?date=2026-12-06",
+    )
+    assert card["msg_type"] == "interactive"
+    body = card["card"]
+    assert "2026-12-06" in body["header"]["title"]["content"]
+    text = json.dumps(body, ensure_ascii=False)
+    assert "14 条" in text and "科学科普" in text
+    assert "AAA" in text and "主题X" in text
+    # 报表按钮
+    assert "查看完整日报" in text
+
+
+def test_feishu_extract_token():
+    from gaze.notify.feishu import extract_token
+
+    url = "https://open.feishu.cn/open-apis/bot/v2/hook/abc-123"
+    assert extract_token(url) == "abc-123"
+    assert extract_token("abc-123") == "abc-123"
+
+
+@pytest.mark.asyncio
+async def test_send_feishu_uses_card(monkeypatch):
+    """飞书分支应发 interactive 卡片，且 token 会被补全成完整地址。"""
+    import gaze.notify.webhook as wh
+    from gaze.config import WebhookSettings
+
+    captured = {}
+
+    class FakeResp:
+        status_code = 200
+        text = '{"code":0,"msg":"success"}'
+
+        def json(self):
+            return {"code": 0, "msg": "success"}
+
+    class FakeClient:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, json=None, **k):
+            captured["url"] = url
+            captured["payload"] = json
+            return FakeResp()
+
+    monkeypatch.setattr(wh.httpx, "AsyncClient", FakeClient)
+    hook = WebhookSettings(enabled=True, url="abc-123", format="feishu", secret="",
+                           mode="summary", timeout=5, report_url="")
+    result = await wh.send(hook, title="t", text="x",
+                           stats={"date": "2026-12-06", "video_count": 3})
+    assert result.ok is True
+    assert captured["url"] == "https://open.feishu.cn/open-apis/bot/v2/hook/abc-123"
+    assert captured["payload"]["msg_type"] == "interactive"
+
+
 def test_webhook_message_contains_core_parts():
     from gaze.notify.webhook import build_message
 

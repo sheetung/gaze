@@ -240,6 +240,26 @@ analyze_frames()    看图：回答「画面在展示什么 / 与字幕是否一
 | `slack` | Slack Incoming Webhook | `{"text": "*标题*\n正文"}` |
 | `generic` | 你自己的接收端 | `{"title","text","stats","items"}` |
 
+#### 推送失败怎么查
+
+1. 面板「发送测试消息」——现在会显示 HTTP 状态与平台错误码，不再一律说“失败”。
+2. **绕开面板，在容器里直接发**（用来区分「配置没存进去」还是「容器发不出去 / 鉴权不对」）：
+
+   ```bash
+   docker compose exec gaze python -m gaze.cli webhook-test \
+     --url "https://open.feishu.cn/open-apis/bot/v2/hook/xxxx" --format feishu
+   ```
+
+   成功会打印 `结果：成功` 和原始响应；失败会带 `detail`（如 `code=19001 ...`）。
+3. 常见错误码对照：
+
+   | 现象 | 含义 |
+   | --- | --- |
+   | `code=19001` / `errcode=93000` | token 无效或地址抄错 |
+   | `code=19021` | 机器人开了「签名校验」，需要把密钥填进「加签密钥」 |
+   | `Timeout` / `ConnectError` / 域名解析失败 | 容器出网问题（DNS / 代理 / 网络策略），与配置无关 |
+   | `未启用或未配置 url` | 还没保存，或地址为空 |
+
 推送内容默认只发**摘要**（条数、时长、完播、主要领域、收获与提醒、今日主题）；选「摘要 + 单条标题」才带每条的一句话概括。钉钉/飞书的 `timestamp` 与 `sign` 由程序算，不用手拼。也可以用环境变量注入：`GAZE_WEBHOOK_URL` / `_FORMAT` / `_SECRET`。
 
 ### 日报长什么样

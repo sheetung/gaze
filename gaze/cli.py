@@ -145,6 +145,38 @@ async def _cmd_demo(config: Config, out_dir: str | None) -> int:
     return 0
 
 
+async def _cmd_webhook_test(config: Config, args) -> int:
+    """在终端/容器内直接发一条测试消息，绕开面板，便于判断是配置问题还是网络问题。"""
+    from .config import WebhookSettings
+    from .notify.webhook import build_message, send
+
+    hook = WebhookSettings(
+        enabled=True,
+        url=args.url or config.webhook.url,
+        format=(args.format or config.webhook.format or "generic").lower(),
+        secret=args.secret if args.secret is not None else config.webhook.secret,
+        mode="summary",
+        timeout=config.webhook.timeout,
+    )
+    if not hook.url:
+        print("没有 Webhook 地址：请在参数里给 --url，或先在面板里配置并保存")
+        return 2
+
+    title, text = build_message(
+        date="示例日期",
+        stats={"video_count": 0, "total_minutes": 0},
+        analysis={"insights": [{"type": "测试", "text": "来自 gaze 的测试消息"}]},
+    )
+    print(f"发送到：{hook.url.split('?')[0]}（format={hook.format}）")
+    result = await send(hook, title=title, text=text)
+    print("结果：", "成功" if result.ok else "失败")
+    print("  status:", result.status)
+    print("  detail:", result.detail)
+    if result.raw:
+        print("  raw  :", result.raw)
+    return 0 if result.ok else 1
+
+
 class _ServiceCtx:
     def __init__(self, config: Config):
         from .service import DigestService
@@ -192,6 +224,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--force", action="store_true", help="忽略缓存重新生成")
     p_run.add_argument("--no-ingest", action="store_true", help="不抓取，只用库里已有数据")
 
+    p_hook = sub.add_parser("webhook-test", help="发一条测试消息到 Webhook（用于排查）")
+    p_hook.add_argument("--url", help="临时指定地址；不填则用配置里的")
+    p_hook.add_argument("--format", help="generic/wecom/dingtalk/feishu/slack")
+    p_hook.add_argument("--secret", help="加签密钥（可选）")
+
     p_demo = sub.add_parser("demo", help="离线生成样例日报")
     p_demo.add_argument("--out", help="输出数据目录")
 
@@ -223,6 +260,8 @@ def main(argv: list[str] | None = None) -> int:
             return asyncio.run(_cmd_report(config, args.date, args.force))
         if args.command == "run":
             return asyncio.run(_cmd_run(config, args.date, args.force, args.no_ingest))
+        if args.command == "webhook-test":
+            return asyncio.run(_cmd_webhook_test(config, args))
         if args.command == "demo":
             return asyncio.run(_cmd_demo(config, args.out))
         if args.command == "serve":

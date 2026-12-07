@@ -810,6 +810,72 @@ def test_webhook_message_domain_fallback_uses_counts():
     assert "今天主要在看：技术 67% / 生活 33%" in text
 
 
+@pytest.mark.asyncio
+async def test_webhook_detects_feishu_business_error(monkeypatch):
+    """飞书失败时 HTTP 仍是 200，只有 code!=0——不能当成功。"""
+    import gaze.notify.webhook as wh
+    from gaze.config import WebhookSettings
+
+    class FakeResp:
+        status_code = 200
+        text = '{"code":19001,"msg":"param invalid: incoming webhook access token invalid"}'
+
+        def json(self):
+            return {"code": 19001, "msg": "param invalid: incoming webhook access token invalid"}
+
+    class FakeClient:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, *a, **k):
+            return FakeResp()
+
+    monkeypatch.setattr(wh.httpx, "AsyncClient", FakeClient)
+    hook = WebhookSettings(enabled=True, url="https://x/hook", format="feishu",
+                           secret="", mode="summary", timeout=5)
+    result = await wh.send(hook, title="t", text="x")
+    assert result.ok is False
+    assert "19001" in result.detail
+
+
+@pytest.mark.asyncio
+async def test_webhook_success_with_zero_codes(monkeypatch):
+    import gaze.notify.webhook as wh
+    from gaze.config import WebhookSettings
+
+    class FakeResp:
+        status_code = 200
+        text = '{"StatusCode":0,"code":0,"msg":"success"}'
+
+        def json(self):
+            return {"StatusCode": 0, "code": 0, "msg": "success"}
+
+    class FakeClient:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, *a, **k):
+            return FakeResp()
+
+    monkeypatch.setattr(wh.httpx, "AsyncClient", FakeClient)
+    hook = WebhookSettings(enabled=True, url="https://x/hook", format="feishu",
+                           secret="", mode="summary", timeout=5)
+    result = await wh.send(hook, title="t", text="x")
+    assert result.ok is True
+
+
 def test_webhook_config_parse_and_env(tmp_path, monkeypatch):
     cfg_file = tmp_path / "config.toml"
     cfg_file.write_text(

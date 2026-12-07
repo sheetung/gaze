@@ -33,10 +33,12 @@ class PushResult:
     status: int = 0
     detail: str = ""
     format: str = ""
+    raw: str = ""
 
     def as_dict(self) -> dict[str, Any]:
         return {"ok": self.ok, "status": self.status,
-                "detail": self.detail, "format": self.format}
+                "detail": self.detail, "format": self.format,
+                "raw": self.raw}
 
 
 # ------------------------------------------------------------------ 内容
@@ -172,21 +174,31 @@ async def send(
     except httpx.HTTPError as exc:
         return PushResult(False, 0, f"网络错误：{exc}", settings.format)
 
+    raw = resp.text[:400]
     if resp.status_code >= 400:
-        return PushResult(False, resp.status_code, resp.text[:300], settings.format)
+        return PushResult(False, resp.status_code, raw, settings.format, raw)
 
-    # 企业微信/钉钉用 errcode 表示业务错误
-    body = {}
+    body: dict[str, Any] = {}
     try:
-        body = resp.json()
+        parsed = resp.json()
+        body = parsed if isinstance(parsed, dict) else {}
     except ValueError:
         body = {}
-    errcode = body.get("errcode") if isinstance(body, dict) else None
-    if isinstance(errcode, int) and errcode != 0:
-        return PushResult(False, resp.status_code,
-                          f"errcode={errcode} {body.get('errmsg', '')}", settings.format)
 
-    return PushResult(True, resp.status_code, "ok", settings.format)
+    # 各平台的业务错误码：企业微信/钉钉 errcode、飞书 code/StatusCode
+    for key in ("errcode", "code", "StatusCode"):
+        value = body.get(key)
+        if isinstance(value, int) and value != 0:
+            msg = body.get("errmsg") or body.get("msg") or body.get("StatusMessage") or ""
+            return PushResult(False, resp.status_code,
+                              f"{key}={value} {msg}".strip(), settings.format, raw)
+
+    # 200 但没有 JSON（比如被网关拦截返回 HTML），多半也不是成功
+    if not body:
+        return PushResult(False, resp.status_code,
+                          "响应不是 JSON，可能被代理/网关拦截", settings.format, raw)
+
+    return PushResult(True, resp.status_code, "ok", settings.format, raw)
 
 
 async def push_daily(settings: WebhookSettings, *, date: str,

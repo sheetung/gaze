@@ -794,6 +794,21 @@ def test_config_defaults_without_file(tmp_path: Path, monkeypatch):
     assert cfg.llm.api_key == ""
 
 
+def test_config_web_allow_lan(tmp_path: Path):
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text("[web]\nallow_lan = true\nport = 9000\n", encoding="utf-8")
+    cfg = load_config(cfg_file)
+    assert cfg.allow_lan is True
+    assert cfg.web_port == 9000
+
+
+def test_config_web_defaults_to_localhost(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    cfg = load_config()
+    assert cfg.allow_lan is False
+    assert cfg.web_port == 8787
+
+
 def test_config_env_override(tmp_path: Path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("GAZE_LLM_API_KEY", "sk-test")

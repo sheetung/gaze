@@ -192,8 +192,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_demo.add_argument("--out", help="输出数据目录")
 
     p_serve = sub.add_parser("serve", help="启动本地 Web 面板（设置 + 查看总结）")
-    p_serve.add_argument("--host", default="127.0.0.1", help="监听地址（默认仅本机）")
-    p_serve.add_argument("--port", type=int, default=8787, help="端口（默认 8787）")
+    p_serve.add_argument("--host", default=None,
+                         help="监听地址；不填则按设置里的「允许局域网访问」决定")
+    p_serve.add_argument("--port", type=int, default=None, help="端口（默认取设置，否则 8787）")
 
     return parser
 
@@ -223,7 +224,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "serve":
             from .web import serve
 
-            serve(args.host, args.port, args.data_dir)
+            host = args.host or ("0.0.0.0" if config.allow_lan else "127.0.0.1")
+            port = args.port or config.web_port
+            serve(host, port, args.data_dir)
             return 0
     except ConfigError as exc:
         print(f"配置错误：{exc}", file=sys.stderr)

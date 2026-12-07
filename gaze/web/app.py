@@ -47,6 +47,38 @@ _CONFIG_HEADER = """gaze 配置
 
 
 _DATA_DIR_OVERRIDE: str | None = None
+_BOUND_HOST: str = "127.0.0.1"
+_BOUND_PORT: int = 8787
+
+
+def _local_ipv4() -> list[str]:
+    """列出本机非回环 IPv4，用于提示「局域网该用哪个地址访问」。"""
+    import socket
+
+    ips: set[str] = set()
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.connect(("8.8.8.8", 80))
+            ips.add(sock.getsockname()[0])
+        finally:
+            sock.close()
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ips.add(info[4][0])
+    except OSError:
+        pass
+    def usable(ip: str) -> bool:
+        if ip.startswith("127.") or ip.startswith("169.254."):
+            return False
+        # 198.18.0.0/15 是基准测试保留段，常见于虚拟网卡，没有实际访问意义
+        if ip.startswith("198.18.") or ip.startswith("198.19."):
+            return False
+        return True
+
+    return sorted(ip for ip in ips if usable(ip))
 
 
 def _load_cfg() -> Config:
@@ -128,6 +160,15 @@ def _config_payload(cfg: Config) -> dict[str, Any]:
             "merge_repeats": cfg.digest.merge_repeats,
         },
         "render": {"formats": cfg.render.formats, "filename": cfg.render.filename},
+        "web": {
+            "allow_lan": cfg.allow_lan,
+            "port": cfg.web_port,
+            # 当前进程实际监听的地址；与 allow_lan 不一致说明「改了还没重启」
+            "listening_lan": _BOUND_HOST not in ("127.0.0.1", "localhost"),
+            "bound_host": _BOUND_HOST,
+            "bound_port": _BOUND_PORT,
+            "urls": [f"http://{ip}:{cfg.web_port}" for ip in _local_ipv4()],
+        },
     }
 
 
@@ -184,7 +225,13 @@ def _apply_settings(body: dict[str, Any]) -> dict[str, Any]:
     if digest.get("include_trend") is not None:
         put("digest", "include_trend", bool(digest["include_trend"]))
 
-    GENERAL_KEYS = ("general", "transcript", "privacy")
+    web = body.get("web") or {}
+    if "allow_lan" in web:
+        put("web", "allow_lan", bool(web["allow_lan"]))
+    if web.get("port"):
+        put("web", "port", int(web["port"]))
+
+    GENERAL_KEYS = ("general", "transcript", "privacy", "web")
     if "general" in raw and "data_dir" in raw.get("general", {}):
         pass  # 数据目录不从 Web 改，避免中途迁移
     for section in GENERAL_KEYS:
@@ -565,13 +612,18 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve(host: str = "127.0.0.1", port: int = 8787, data_dir: str | None = None) -> None:
-    global _DATA_DIR_OVERRIDE
+    global _DATA_DIR_OVERRIDE, _BOUND_HOST, _BOUND_PORT
     if data_dir:
         _DATA_DIR_OVERRIDE = str(Path(data_dir).resolve())
+    _BOUND_HOST, _BOUND_PORT = host, port
     httpd = ThreadingHTTPServer((host, port), Handler)
-    url = f"http://{host}:{port}"
-    print(f"gaze 面板已启动：{url}")
-    print("提示：面板只监听本机，含 Cookie 与 API Key，请勿暴露到公网。")
+    print(f"gaze 面板已启动：http://{host}:{port}", flush=True)
+    if host in ("127.0.0.1", "localhost"):
+        print("监听范围：仅本机。若需同网段设备访问，在设置里开启「允许局域网访问」后重启。", flush=True)
+    else:
+        for ip in _local_ipv4():
+            print(f"  局域网访问： http://{ip}:{port}", flush=True)
+        print("警告：面板没有登录鉴权，且含 Cookie / API Key 配置，请只在可信网络下开启。", flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

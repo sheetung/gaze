@@ -99,6 +99,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "privacy": {
         "mask_creators": False,
     },
+    # 网页面板：allow_lan=True 时监听 0.0.0.0（同网段可访问，需重启生效）
+    "web": {
+        "allow_lan": False,
+        "port": 8787,
+    },
 }
 
 # 环境变量 → 配置路径。环境变量永远覆盖文件。
@@ -240,6 +245,8 @@ class Config:
     digest: DigestSettings
     render: RenderSettings
     mask_creators: bool
+    allow_lan: bool = False
+    web_port: int = 8787
     raw: dict[str, Any] = field(default_factory=dict)
 
     # 目录
@@ -423,8 +430,12 @@ def load_config(path: str | Path | None = None, *, overrides: Mapping[str, Any] 
     if isinstance(prefer, str):
         prefer = [prefer]
 
+    web_raw = data.get("web") or {}
+
     return Config(
         data_dir=data_dir,
+        allow_lan=_as_bool(web_raw.get("allow_lan"), False),
+        web_port=_as_int(web_raw.get("port"), 8787),
         timezone=str(general.get("timezone") or "Asia/Shanghai"),
         bilibili=bi,
         llm=llm,

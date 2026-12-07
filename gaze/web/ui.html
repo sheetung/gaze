@@ -550,6 +550,22 @@
           </div>
         </div>
 
+        <div class="set-sec">
+          <h2>网页面板</h2>
+          <div class="desc">默认只监听本机。开启局域网后，同网段的手机/平板也能访问——
+            但面板没有登录鉴权，且能看到你的 Cookie 与 API Key 配置，请只在可信网络下开启。</div>
+          <div class="fields">
+            <div class="f"><label>允许局域网访问</label><div class="ctl">
+              <label class="switch"><input type="checkbox" id="allowLan">
+                <span class="track"></span><span>监听 0.0.0.0（改完需重启）</span></label></div></div>
+            <div class="f"><label>端口</label><div class="ctl">
+              <input type="number" id="webPort" min="1024" max="65535" style="max-width:130px">
+              <div class="hint">改端口同样需要重启面板</div></div></div>
+            <div class="f"><label>访问地址</label><div class="ctl" id="lanUrls"></div></div>
+          </div>
+          <div id="lanNote"></div>
+        </div>
+
         <div style="display:flex;gap:10px;align-items:center;margin-top:4px">
           <button class="primary" id="btnSave">保存设置</button>
           <span id="saveMsg" class="muted" style="font-size:12.5px"></span>
@@ -1081,6 +1097,26 @@ function fillSettings(c){
   $("window").value=c.digest.window;
   $("maxVideos").value=c.digest.max_videos_per_day;
   $("includeTrend").checked=!!c.digest.include_trend;
+  var w=c.web||{};
+  $("allowLan").checked=!!w.allow_lan;
+  $("webPort").value=w.port||8787;
+  (function(){
+    var urls=(w.urls||[]);
+    var list = urls.length
+      ? urls.map(function(u){return '<a href="'+esc(u)+'" target="_blank" style="color:var(--accent)">'+esc(u)+'</a>';}).join(' · ')
+      : '<span class="muted">未检测到局域网地址</span>';
+    $("lanUrls").innerHTML = (w.allow_lan ? "" : '<span class="muted">（开启后可用）</span> ') + list;
+    var note="";
+    if(w.allow_lan && !w.listening_lan){
+      note='<div class="warn">已开启，但当前进程仍在监听 '+esc(w.bound_host||"127.0.0.1")+
+        '，<b>需要重启面板才生效</b>：关闭窗口后重新运行 <code>python -m gaze.cli serve</code>。</div>';
+    }else if(w.allow_lan){
+      note='<div class="warn okbox">已在监听 '+esc(w.bound_host)+'，同网段设备可用上面的地址访问。</div>';
+    }else{
+      note='<div class="hint">当前仅本机可访问：http://127.0.0.1:'+(w.bound_port||8787)+'</div>';
+    }
+    $("lanNote").innerHTML=note;
+  })();
 }
 function saveSettings(){
   var body={

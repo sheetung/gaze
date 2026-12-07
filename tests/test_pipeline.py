@@ -761,6 +761,16 @@ def test_webhook_payload_formats():
     assert generic["items"][0]["title"] == "a"
 
 
+def test_detect_webhook_format_by_host():
+    from gaze.notify.webhook import detect_format
+
+    assert detect_format("https://open.feishu.cn/open-apis/bot/v2/hook/x") == "feishu"
+    assert detect_format("https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=x") == "wecom"
+    assert detect_format("https://oapi.dingtalk.com/robot/send?access_token=x") == "dingtalk"
+    assert detect_format("https://hooks.slack.com/services/x") == "slack"
+    assert detect_format("https://my-own-receiver.example.com/hook") is None
+
+
 def test_dingtalk_sign_deterministic_and_optional():
     from gaze.notify.webhook import sign_dingtalk
 

@@ -303,6 +303,13 @@ def _apply_settings(body: dict[str, Any]) -> dict[str, Any]:
 
     hook = body.get("webhook") or {}
     if hook:
+        # 按 URL 校正格式：飞书地址配成「自定义/企业微信」会 200 但报 19002，
+        # 看起来成功其实发不出去，这里直接按域名纠正。
+        from ..notify.webhook import detect_format
+
+        detected = detect_format(str(hook.get("url") or ""))
+        if detected:
+            hook = {**hook, "format": detected}
         if "enabled" in hook:
             put("webhook", "enabled", bool(hook["enabled"]))
         if hook.get("url") is not None:

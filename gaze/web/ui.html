@@ -1336,6 +1336,25 @@ $("btnForce").addEventListener("click",function(){
   if(ok) runJob(true);
 });
 $("btnSave").addEventListener("click",saveSettings);
+/* 按地址自动选格式，避免选错导致 19002 */
+function autoPickHookFormat(){
+  var u=($("hookUrl").value||"").toLowerCase();
+  var map=[["open.feishu.cn","feishu"],["open.larksuite.com","feishu"],
+           ["qyapi.weixin.qq.com","wecom"],["oapi.dingtalk.com","dingtalk"],
+           ["hooks.slack.com","slack"]];
+  for(var i=0;i<map.length;i++){
+    if(u.indexOf(map[i][0])>=0){
+      if($("hookFormat").value!==map[i][1]){
+        $("hookFormat").value=map[i][1];
+        $("hookTestMsg").textContent="已根据地址自动选择格式："+$("hookFormat").selectedOptions[0].textContent;
+      }
+      return;
+    }
+  }
+}
+$("hookUrl").addEventListener("input",autoPickHookFormat);
+$("hookUrl").addEventListener("blur",autoPickHookFormat);
+
 $("btnHookTest").addEventListener("click",function(){
   var url=$("hookUrl").value.trim();
   if(!url){ $("hookTestMsg").textContent="请先填写 Webhook 地址"; return; }

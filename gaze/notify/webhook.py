@@ -41,6 +41,25 @@ class PushResult:
                 "raw": self.raw}
 
 
+# ------------------------------------------------------------------ 平台识别
+_PLATFORM_HOSTS = (
+    ("open.feishu.cn", "feishu"),
+    ("open.larksuite.com", "feishu"),
+    ("qyapi.weixin.qq.com", "wecom"),
+    ("oapi.dingtalk.com", "dingtalk"),
+    ("hooks.slack.com", "slack"),
+)
+
+
+def detect_format(url: str) -> str | None:
+    """按域名猜平台；认不出返回 None（说明可能是自定义接收端）。"""
+    text = (url or "").lower()
+    for host, fmt in _PLATFORM_HOSTS:
+        if host in text:
+            return fmt
+    return None
+
+
 # ------------------------------------------------------------------ 内容
 def build_message(
     *,

@@ -875,6 +875,30 @@ def test_dump_toml_roundtrip():
     assert parsed["general"]["timezone"] == "Asia/Shanghai"
 
 
+def test_dump_toml_supports_deep_nesting():
+    """三层表不能被吞掉——曾导致面板保存一次就丢失 ASR 配置。"""
+    import tomllib
+
+    from gaze.web.tomlwrite import dump_toml
+
+    data = {
+        "transcript": {
+            "prefer": ["cc", "ai"],
+            "asr": {
+                "backend": "local",
+                "local": {"model": "small", "device": "auto"},
+                "cloud": {"model": "whisper-1"},
+            },
+        },
+        "webhook": {"enabled": True, "url": "https://x/y"},
+    }
+    parsed = tomllib.loads(dump_toml(data))
+    assert parsed["transcript"]["asr"]["local"]["model"] == "small"
+    assert parsed["transcript"]["asr"]["cloud"]["model"] == "whisper-1"
+    assert parsed["transcript"]["asr"]["backend"] == "local"
+    assert parsed["webhook"]["enabled"] is True
+
+
 def test_dump_toml_escapes_quotes_and_backslashes():
     import tomllib
 

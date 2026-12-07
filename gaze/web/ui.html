@@ -1313,7 +1313,8 @@ $("btnHookTest").addEventListener("click",function(){
     body:JSON.stringify({url:url, format:$("hookFormat").value, secret:$("hookSecret").value})})
     .then(function(r){
       var res=r.result||{};
-      $("hookTestMsg").textContent = res.ok ? "✓ 发送成功" : ("✗ 失败："+(res.detail||"未知"));
+      var code = res.status ? ("（HTTP "+res.status+"）") : "";
+      $("hookTestMsg").textContent = res.ok ? "✓ 发送成功" : ("✗ 失败"+code+"："+(res.detail||"未知"));
     })
     .catch(function(e){ $("hookTestMsg").textContent="✗ 失败："+e.message; });
 });

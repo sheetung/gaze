@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import mimetypes
 import threading
 import time
@@ -39,7 +40,16 @@ from .tomlwrite import dump_toml
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = PACKAGE_DIR.parent.parent
-CONFIG_PATH = PROJECT_DIR / "config.toml"
+def _config_path() -> Path:
+    """配置文件位置：优先 GAZE_CONFIG_PATH（容器里挂目录更稳），否则用项目根。
+
+    注意不要在模块加载时把路径定死——Docker 单文件挂载一旦出问题，
+    改环境变量是唯一的补救手段。
+    """
+    env = os.environ.get("GAZE_CONFIG_PATH")
+    if env:
+        return Path(env).expanduser().resolve()
+    return PROJECT_DIR / "config.toml"
 
 _CONFIG_HEADER = """gaze 配置
 由 Web 面板保存。此文件含敏感信息（Cookie / API Key），已在 .gitignore 中排除。
@@ -102,7 +112,10 @@ def _load_cfg() -> Config:
     overrides = None
     if _DATA_DIR_OVERRIDE:
         overrides = {"general": {"data_dir": _DATA_DIR_OVERRIDE}}
-    return load_config(CONFIG_PATH if CONFIG_PATH.exists() else None, overrides=overrides)
+    path = _config_path()
+    # 文件不存在或是目录时用内置默认值，不要把面板打死
+    use = path if (path.exists() and path.is_file()) else None
+    return load_config(use, overrides=overrides)
 
 
 def _mask(value: str) -> dict[str, Any]:
@@ -193,15 +206,52 @@ def _config_payload(cfg: Config) -> dict[str, Any]:
 
 def _read_raw_config() -> dict[str, Any]:
     """读回已有 config.toml 的原始结构，保存时只覆盖用户改动的字段。"""
-    if not CONFIG_PATH.exists():
-        return {}
+    path = _config_path()
+    if not path.exists():
+        # 首次：以完整默认值为底，这样第一次保存就得到一份齐全、可读的配置
+        import copy
+
+        from ..config import DEFAULT_CONFIG
+
+        return copy.deepcopy(DEFAULT_CONFIG)
+    if path.is_dir():
+        # docker 单文件挂载时宿主机文件不存在 → docker 会建成同名目录
+        raise ConfigError(
+            f"{path} 是个目录而不是文件：多半是 docker 挂载时宿主机没有 config.toml。"
+            "请先创建该文件，或改用 GAZE_CONFIG_PATH 挂载一个目录。"
+        )
     try:
         import tomllib
 
-        with CONFIG_PATH.open("rb") as fh:
+        with path.open("rb") as fh:
             return tomllib.load(fh)
     except Exception:
         return {}
+
+
+def _write_config(raw: dict[str, Any]) -> None:
+    """写配置：先写临时文件再替换；挂载文件不支持 rename 时退回就地写。"""
+    path = _config_path()
+    if path.is_dir():
+        raise ConfigError(
+            f"{path} 是个目录而不是文件：docker 单文件挂载前请先在宿主机创建 config.toml。"
+        )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = dump_toml(raw, header=_CONFIG_HEADER)
+
+    temp = path.with_name(path.name + ".tmp")
+    try:
+        temp.write_text(text, encoding="utf-8")
+        os.replace(temp, path)
+        return
+    except OSError:
+        # bind mount 的文件不能被 rename 覆盖（EBUSY），退回就地写
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
+    with path.open("w", encoding="utf-8") as fh:
+        fh.write(text)
 
 
 def _apply_settings(body: dict[str, Any]) -> dict[str, Any]:
@@ -268,7 +318,7 @@ def _apply_settings(body: dict[str, Any]) -> dict[str, Any]:
     for section in GENERAL_KEYS:
         raw.setdefault(section, {})
 
-    CONFIG_PATH.write_text(dump_toml(raw, header=_CONFIG_HEADER), encoding="utf-8")
+    _write_config(raw)
     return raw
 
 
@@ -665,8 +715,14 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 import asyncio as _asyncio
 
-                result = _asyncio.run(send(hook, title=title, text=text))
-                self._json({"ok": True, "result": result.as_dict()})
+                try:
+                    result = _asyncio.run(send(hook, title=title, text=text))
+                    payload_out = result.as_dict()
+                except Exception as exc:  # 包括 URL 非法、DNS 失败、证书问题
+                    payload_out = {"ok": False, "status": 0,
+                                   "detail": f"{type(exc).__name__}: {exc}",
+                                   "format": hook.format}
+                self._json({"ok": True, "result": payload_out})
                 return
             if path == "/api/run":
                 with STATE.lock:

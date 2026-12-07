@@ -67,8 +67,9 @@ docker compose up -d --build
 | --- | --- |
 | **端口映射** | `"8787:8787"`，改左边即可换宿主机端口 |
 | **局域网访问** | 容器内默认 `GAZE_ALLOW_LAN=1`，监听 `0.0.0.0` —— 否则端口映射进来也访问不到 |
-| **数据持久化** | `./data` → `/app/data`（数据库/字幕/日报）；`./config.toml` → `/app/config.toml`（面板保存直接写回宿主机） |
+| **数据持久化** | `./data` → `/app/data`（数据库/字幕/日报）；`./config` → `/app/config`（配置，面板保存直接写回宿主机） |
 
+- 配置路径由 `GAZE_CONFIG_PATH=/app/config/config.toml` 指定；不设时用项目根的 `config.toml`；
 - 启动后 `docker compose logs gaze` 可以看到面板打印的局域网地址；
 - 密钥也可以只走环境变量（`BILI_SESSDATA`、`GAZE_LLM_API_KEY`），不落进 `config.toml`；
 - 镜像自带 `ffmpeg`；不需要画面采样/转写的话删掉 Dockerfile 里那行 `apt-get`，镜像会小很多；
@@ -76,7 +77,7 @@ docker compose up -d --build
 
 ### 更新与重建
 
-代码更新后，**数据不会丢**——数据库和配置都在宿主机的 `./data` 与 `./config.toml` 里，容器只是被替换。
+代码更新后，**数据不会丢**——数据库和配置都在宿主机的 `./data` 与 `./config` 目录里，容器只是被替换。
 
 ```bash
 # 1) 拉取新代码
@@ -308,7 +309,7 @@ tests/               79 个离线测试
 只有一天数据时画曲线会失真，页面会提示先积累 3 天。每天跑一次即可。
 
 **Q：Docker 启动后打不开页面？**
-先看 `docker compose logs gaze`；再确认宿主机端口没被占用、`config.toml` 是**文件**而不是 Docker 帮你建出来的同名目录（首次启动前请先 `cp config.example.toml config.toml`）。
+先看 `docker compose logs gaze`；再确认宿主机端口没被占用。配置文件挂在 `./config/config.toml`（目录挂载，避免单文件挂载的坑），首次启动会自动创建。
 
 ---
 

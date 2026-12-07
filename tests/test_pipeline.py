@@ -741,6 +741,105 @@ async def test_tag_video_reuses_vocabulary(tmp_path: Path):
         store.close()
 
 
+# ----------------------------------------------------------------- 推送
+def test_webhook_payload_formats():
+    from gaze.notify.webhook import build_payload
+
+    wecom = build_payload("wecom", title="T", text="正文")
+    assert wecom["msgtype"] == "markdown"
+    assert "正文" in wecom["markdown"]["content"]
+
+    ding = build_payload("dingtalk", title="标题", text="正文")
+    assert ding["markdown"]["title"] == "标题"
+
+    slack = build_payload("slack", title="T", text="正文")
+    assert slack["text"].startswith("*T*")
+
+    generic = build_payload("generic", title="T", text="正文",
+                            stats={"video_count": 3}, items=[{"title": "a"}])
+    assert generic["stats"]["video_count"] == 3
+    assert generic["items"][0]["title"] == "a"
+
+
+def test_dingtalk_sign_deterministic_and_optional():
+    from gaze.notify.webhook import sign_dingtalk
+
+    u1 = sign_dingtalk("https://example.com/hook?k=1", "secret", timestamp_ms=1700000000000)
+    u2 = sign_dingtalk("https://example.com/hook?k=1", "secret", timestamp_ms=1700000000000)
+    assert u1 == u2
+    assert "timestamp=1700000000000" in u1 and "sign=" in u1
+    # 没配密钥就原样返回
+    assert sign_dingtalk("https://example.com/hook", "") == "https://example.com/hook"
+
+
+def test_feishu_sign_fields():
+    from gaze.notify.webhook import sign_feishu
+
+    signed = sign_feishu("secret", timestamp_s=1700000000)
+    assert signed["timestamp"] == "1700000000"
+    assert len(signed["sign"]) > 8
+    assert sign_feishu("") == {}
+
+
+def test_webhook_message_contains_core_parts():
+    from gaze.notify.webhook import build_message
+
+    title, text = build_message(
+        date="2026-12-06",
+        stats={"video_count": 14, "total_minutes": 60.4, "completion_rate": 0.36,
+               "by_domain": [{"label": "科学科普", "share": 0.36}]},
+        analysis={"insights": [{"type": "收获", "text": "AAA"}],
+                  "themes": [{"name": "主题X", "insight": "BBB"}]},
+    )
+    assert "2026-12-06" in title
+    assert "14 条" in text
+    assert "科学科普" in text
+    assert "AAA" in text and "主题X" in text
+
+
+def test_webhook_message_domain_fallback_uses_counts():
+    """只有 categories（计数）时，也要算出真实占比，不能显示 0%。"""
+    from gaze.notify.webhook import build_message
+
+    _, text = build_message(
+        date="2026-12-06",
+        stats={"video_count": 3, "total_minutes": 10,
+               "categories": {"技术": 2, "生活": 1}},
+        analysis={},
+    )
+    assert "今天主要在看：技术 67% / 生活 33%" in text
+
+
+def test_webhook_config_parse_and_env(tmp_path, monkeypatch):
+    cfg_file = tmp_path / "config.toml"
+    cfg_file.write_text(
+        '[webhook]\nenabled = true\nurl = "https://example.com/h"\n'
+        'format = "wecom"\nmode = "full"\nsecret = "s"\n',
+        encoding="utf-8",
+    )
+    cfg = load_config(cfg_file)
+    assert cfg.webhook.enabled is True
+    assert cfg.webhook.format == "wecom"
+    assert cfg.webhook.mode == "full"
+    assert cfg.webhook.configured is True
+
+    monkeypatch.setenv("GAZE_WEBHOOK_URL", "https://env.example.com/h")
+    cfg2 = load_config(cfg_file)
+    assert cfg2.webhook.url == "https://env.example.com/h"
+
+
+@pytest.mark.asyncio
+async def test_webhook_send_reports_failure_without_url():
+    from gaze.config import WebhookSettings
+    from gaze.notify.webhook import send
+
+    hook = WebhookSettings(enabled=True, url="", format="generic", secret="",
+                           mode="summary", timeout=5)
+    result = await send(hook, title="t", text="x")
+    assert result.ok is False
+    assert "url" in result.detail.lower() or "未配置" in result.detail
+
+
 def test_vocab_is_complete():
     vocab = all_vocab()
     assert len(vocab["domains"]) >= 10

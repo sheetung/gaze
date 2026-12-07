@@ -9,7 +9,7 @@
 ![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![Deps](https://img.shields.io/badge/运行时依赖-httpx%20%2B%20tzdata-fb5c8d?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-0f9d76?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-70%20passed-0f9d76?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-78%20passed-0f9d76?style=flat-square)
 
 </div>
 
@@ -23,6 +23,8 @@
 - [主题标签与个人画像](#主题标签与个人画像)
 - [快速开始](#快速开始)
 - [网页控制台](#网页控制台)
+- [Webhook 推送](#webhook-推送)
+- [Docker 部署](#docker-部署)
 - [日报里有什么](#日报里有什么)
 - [项目结构](#项目结构)
 - [成本与性能](#成本与性能)
@@ -191,6 +193,7 @@ python -m gaze.cli serve
 | | 单条总结 / 整日汇总 / 多模态模型 | 多模态用于画面采样，留空则跳过 |
 | **采样与日报** | 画面采样开关、每视频最多帧数 | 需要同时满足：多模态模型 + 本机 ffmpeg + 可用视频文件 |
 | | 日报范围、单日最多处理、跨日趋势 | 默认「昨日」 |
+| **Webhook** | 启用 / 地址 / 格式 / 加签密钥 / 内容量 | 日报生成后自动推送到群机器人，支持企业微信、钉钉、飞书、Slack 与自定义 JSON，可先发测试消息 |
 | **网页面板** | 允许局域网访问 / 端口 | 默认只监听 `127.0.0.1`；开启后同网段设备可访问，**需重启面板生效**（面板没有登录鉴权，请只在可信网络下开启） |
 
 密钥类字段**留空表示不修改**，页面只显示「已配置（末 4 位 xxxx）」，不会把真实值回显。
@@ -203,6 +206,57 @@ python -m gaze.cli serve
 | **全部重做** | **忽略已有结果**：重新抓字幕、重新总结每一条、重新生成汇总 | 换了模型 / 改了提示词 / 想修正之前的错判。更慢也更费 token，点击会先弹确认 |
 
 两者都会重新抓一次观看历史（增量很小）；区别只在「已完成的总结要不要重算」。
+
+---
+
+## Webhook 推送
+
+设置 → **Webhook 推送**：填地址、选格式、需要就填加签密钥，点「发送测试消息」先验证，再打开「启用推送」。
+
+每次日报生成后（面板的「抓取并生成」或 CLI 的 `gaze run`）会自动推一条**摘要**过去。
+
+| 格式 | 发给谁 | 载荷 |
+| --- | --- | --- |
+| `wecom` | 企业微信群机器人 | `{"msgtype":"markdown","markdown":{"content":...}}` |
+| `dingtalk` | 钉钉群机器人 | `{"msgtype":"markdown","markdown":{"title","text"}}`，支持加签 |
+| `feishu` | 飞书自定义机器人 | `{"msg_type":"text","content":{"text"}}`，支持加签 |
+| `slack` | Slack Incoming Webhook | `{"text": "*标题*\n正文"}` |
+| `generic` | 你自己的接收端 | `{"title","text","stats","items"}` 结构化 JSON |
+
+- **推送内容**默认只发摘要（条数、时长、完播、主要领域、收获与提醒、今日主题）；选「摘要 + 单条标题」才会带上每条的一句话概括。
+- 钉钉/飞书的加签由程序自动算，不需要你手动拼 `timestamp` 和 `sign`。
+- 密钥字段和别处一致：留空表示不修改，页面只显示末 4 位。
+- 也可以用环境变量注入：`GAZE_WEBHOOK_URL` / `GAZE_WEBHOOK_FORMAT` / `GAZE_WEBHOOK_SECRET`。
+
+---
+
+## Docker 部署
+
+```bash
+# 1) 首次：准备配置文件（面板里也能改，改完直接落盘）
+cp config.example.toml config.toml
+
+# 2) 启动
+docker compose up -d --build
+
+# 3) 打开
+# http://localhost:8787
+```
+
+`docker-compose.yml` 里已经处理好三件事：
+
+| 项 | 说明 |
+| --- | --- |
+| **端口映射** | `"8787:8787"`，改左边即可换宿主机端口 |
+| **局域网访问** | 容器内默认 `GAZE_ALLOW_LAN=1`，监听 `0.0.0.0` —— 否则端口映射进来也访问不到 |
+| **数据持久化** | `./data` → `/app/data`（数据库/字幕/日报）；`./config.toml` → `/app/config.toml`（面板保存直接写回宿主机） |
+
+几点提醒：
+
+- 启动后可以用 `docker compose logs gaze` 看面板打印的局域网地址；
+- 密钥也可以只走环境变量（`BILI_SESSDATA`、`GAZE_LLM_API_KEY`），不落进 `config.toml`；
+- 镜像自带 `ffmpeg`；不需要画面采样/转写的话可以删掉 Dockerfile 里那行 `apt-get`，镜像会小很多；
+- 面板没有登录鉴权，**放到公网前请自己加一层反代认证**。
 
 ---
 
@@ -263,11 +317,15 @@ gaze/
 │   ├── app.py       本地控制台（标准库 http.server）
 │   ├── ui.html      单页前端（原生 JS，无框架）
 │   └── tomlwrite.py 极简 TOML 写入器
-├── service.py       编排：抓取 → 正文 → 采样 → 总结 → 打标 → 汇总 → 渲染
+├── notify/
+│   └── webhook.py   日报推送（企业微信/钉钉/飞书/Slack/自定义，含加签）
+├── service.py       编排：抓取 → 正文 → 采样 → 总结 → 打标 → 汇总 → 渲染 → 推送
 ├── demo.py          离线演示数据（全部虚构）
 └── cli.py           命令行入口
+Dockerfile           容器镜像（含 ffmpeg）
+docker-compose.yml   端口映射 / 数据挂载 / 默认开放局域网
 scripts/             推送前自检等小工具
-tests/               70 个离线测试
+tests/               78 个离线测试
 ```
 
 ---
@@ -301,7 +359,7 @@ tests/               70 个离线测试
 
 ```bash
 python -m pip install pytest pytest-asyncio
-python -m pytest tests -q        # 70 个用例，全部离线
+python -m pytest tests -q        # 78 个用例，全部离线
 ```
 
 测试不联网、不调用真实模型（用假客户端与假 LLM 覆盖端到端链路），涵盖 WBI 签名、字幕选轨与错轨拦截、历史字段语义、时长统计、词表生长与复用、画像加权、SQLite 幂等、Markdown/HTML 渲染、配置读写。
@@ -313,7 +371,6 @@ python -m pytest tests -q        # 70 个用例，全部离线
 - 感谢 [**xiaoyaya191/bilibili_learning_bot**](https://github.com/xiaoyaya191/bilibili_learning_bot)：它在字幕轨优先级、`player/wbi/v2` 与 `player/v2` 的取舍、观看时长字段口径上的实战经验，直接影响了本项目字幕层的可靠性设计。
 - 感谢 [**minsixhao/bilibil_summarize**](https://github.com/minsixhao/bilibil_summarize)：它把「视频 → 文字 → 摘要 → 深研」这条链路讲得很清楚，本项目的分块 map→reduce 与结构化 Markdown 输出受它启发。
 - 感谢 [httpx](https://www.python-httpx.org/)、[faster-whisper](https://github.com/SYSTRAN/faster-whisper)、[FFmpeg](https://ffmpeg.org/)、[tzdata](https://github.com/python/tzdata)、[pytest](https://pytest.org/) 这些开源项目。
-- 感谢 Python 标准库的 `sqlite3`、`http.server`、`tomllib`——它们让整个项目只需要一个第三方运行时依赖。
 
 ---
 

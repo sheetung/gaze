@@ -381,6 +381,12 @@ class DigestService:
             "files": {k: str(v) for k, v in written.items()},
             "stats": stats.as_dict(),
             "items": len(bundle.items),
+            # 供 Webhook 推送复用，避免再算一遍
+            "analysis": analysis,
+            "push_items": [
+                {"title": it["title"], "one_liner": it["one_liner"]}
+                for it in bundle.items
+            ],
         }
 
     async def _write_cache_cover(
@@ -443,6 +449,18 @@ class DigestService:
                 target, force=force or run_summary.processed > 0
             )
             result.update(report)
+            if self.config.webhook.configured:
+                from .notify.webhook import push_daily
+
+                push = await push_daily(
+                    self.config.webhook, date=target, stats=report.get("stats") or {},
+                    analysis=report.get("analysis") or {},
+                    items=report.get("push_items") or [],
+                )
+                result["webhook"] = push.as_dict()
+                self._log(
+                    "Webhook 推送" + ("成功" if push.ok else f"失败：{push.detail}")
+                )
         return result
 
     def default_date(self) -> str:

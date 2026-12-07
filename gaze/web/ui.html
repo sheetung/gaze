@@ -566,6 +566,39 @@
           <div id="lanNote"></div>
         </div>
 
+        <div class="set-sec">
+          <h2>Webhook 推送</h2>
+          <div class="desc">日报生成后自动把摘要推到群机器人。支持企业微信、钉钉、飞书、Slack，以及自定义 JSON 接收端。</div>
+          <div class="fields">
+            <div class="f"><label>启用推送</label><div class="ctl">
+              <label class="switch"><input type="checkbox" id="hookEnabled">
+                <span class="track"></span><span>生成日报后自动推送</span></label></div></div>
+            <div class="f"><label>Webhook 地址</label><div class="ctl">
+              <input type="text" id="hookUrl" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...">
+              <div class="hint">群机器人里复制来的完整 URL</div></div></div>
+            <div class="f"><label>消息格式</label><div class="ctl">
+              <select id="hookFormat">
+                <option value="wecom">企业微信 · markdown</option>
+                <option value="dingtalk">钉钉 · markdown</option>
+                <option value="feishu">飞书 · text</option>
+                <option value="slack">Slack · text</option>
+                <option value="generic">自定义 · 结构化 JSON</option>
+              </select></div></div>
+            <div class="f"><label>加签密钥</label><div class="ctl">
+              <input type="password" id="hookSecret" placeholder="留空表示不修改">
+              <div class="hint" id="hookSecretHint">钉钉/飞书机器人开了「加签」才需要填</div></div></div>
+            <div class="f"><label>推送内容</label><div class="ctl">
+              <select id="hookMode">
+                <option value="summary">摘要（推荐）</option>
+                <option value="full">摘要 + 单条标题</option>
+              </select></div></div>
+          </div>
+          <div style="display:flex;gap:10px;align-items:center;margin-top:12px">
+            <button id="btnHookTest">发送测试消息</button>
+            <span id="hookTestMsg" class="muted" style="font-size:12.5px"></span>
+          </div>
+        </div>
+
         <div style="display:flex;gap:10px;align-items:center;margin-top:4px">
           <button class="primary" id="btnSave">保存设置</button>
           <span id="saveMsg" class="muted" style="font-size:12.5px"></span>
@@ -1097,6 +1130,14 @@ function fillSettings(c){
   $("window").value=c.digest.window;
   $("maxVideos").value=c.digest.max_videos_per_day;
   $("includeTrend").checked=!!c.digest.include_trend;
+  var h=c.webhook||{};
+  $("hookEnabled").checked=!!h.enabled;
+  $("hookUrl").value=h.url||"";
+  $("hookFormat").value=h.format||"generic";
+  $("hookMode").value=h.mode||"summary";
+  $("hookSecretHint").textContent = (h.secret&&h.secret.configured)
+    ? "已配置（末 4 位 "+h.secret.tail+"），留空不修改"
+    : "钉钉/飞书机器人开了「加签」才需要填";
   var w=c.web||{};
   $("allowLan").checked=!!w.allow_lan;
   $("webPort").value=w.port||8787;
@@ -1134,7 +1175,7 @@ function saveSettings(){
     .then(function(r){
       $("saveMsg").textContent="已保存";
       fillSettings(r.config);
-      $("sessdata").value="";$("bilijct").value="";$("apiKey").value="";
+      $("sessdata").value="";$("bilijct").value="";$("apiKey").value="";$("hookSecret").value="";
       toast("设置已保存");
     })
     .catch(function(e){$("saveMsg").textContent="保存失败："+e.message;});
@@ -1227,6 +1268,18 @@ $("btnForce").addEventListener("click",function(){
   if(ok) runJob(true);
 });
 $("btnSave").addEventListener("click",saveSettings);
+$("btnHookTest").addEventListener("click",function(){
+  var url=$("hookUrl").value.trim();
+  if(!url){ $("hookTestMsg").textContent="请先填写 Webhook 地址"; return; }
+  $("hookTestMsg").textContent="发送中…";
+  api("/api/webhook/test",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({url:url, format:$("hookFormat").value, secret:$("hookSecret").value})})
+    .then(function(r){
+      var res=r.result||{};
+      $("hookTestMsg").textContent = res.ok ? "✓ 发送成功" : ("✗ 失败："+(res.detail||"未知"));
+    })
+    .catch(function(e){ $("hookTestMsg").textContent="✗ 失败："+e.message; });
+});
 $("report").addEventListener("click",function(e){
   var b=e.target.closest&&e.target.closest("button[data-tr]");
   if(b){openTranscript(b.getAttribute("data-tr"));return;}

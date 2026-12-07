@@ -104,6 +104,15 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "allow_lan": False,
         "port": 8787,
     },
+    # 日报生成后推送到 Webhook
+    "webhook": {
+        "enabled": False,
+        "url": "",
+        "format": "generic",   # generic / wecom / dingtalk / feishu / slack
+        "secret": "",          # 钉钉、飞书机器人加签密钥（可选）
+        "mode": "summary",     # summary（摘要）/ full（含单条）
+        "timeout": 15.0,
+    },
 }
 
 # 环境变量 → 配置路径。环境变量永远覆盖文件。
@@ -118,6 +127,11 @@ _ENV_OVERRIDES: dict[str, tuple[str, ...]] = {
     "GAZE_VISION_MODEL": ("llm", "vision_model"),
     "GAZE_DATA_DIR": ("general", "data_dir"),
     "GAZE_TIMEZONE": ("general", "timezone"),
+    "GAZE_ALLOW_LAN": ("web", "allow_lan"),
+    "GAZE_PORT": ("web", "port"),
+    "GAZE_WEBHOOK_URL": ("webhook", "url"),
+    "GAZE_WEBHOOK_FORMAT": ("webhook", "format"),
+    "GAZE_WEBHOOK_SECRET": ("webhook", "secret"),
 }
 
 
@@ -227,6 +241,20 @@ class DigestSettings:
 
 
 @dataclass
+class WebhookSettings:
+    enabled: bool
+    url: str
+    format: str
+    secret: str
+    mode: str
+    timeout: float
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.enabled and self.url)
+
+
+@dataclass
 class RenderSettings:
     formats: list[str]
     inline_thumbnails: bool
@@ -247,6 +275,7 @@ class Config:
     mask_creators: bool
     allow_lan: bool = False
     web_port: int = 8787
+    webhook: WebhookSettings = None  # type: ignore[assignment]
     raw: dict[str, Any] = field(default_factory=dict)
 
     # 目录
@@ -431,11 +460,20 @@ def load_config(path: str | Path | None = None, *, overrides: Mapping[str, Any] 
         prefer = [prefer]
 
     web_raw = data.get("web") or {}
+    hook_raw = data.get("webhook") or {}
 
     return Config(
         data_dir=data_dir,
         allow_lan=_as_bool(web_raw.get("allow_lan"), False),
         web_port=_as_int(web_raw.get("port"), 8787),
+        webhook=WebhookSettings(
+            enabled=_as_bool(hook_raw.get("enabled"), False),
+            url=str(hook_raw.get("url") or ""),
+            format=str(hook_raw.get("format") or "generic").lower(),
+            secret=str(hook_raw.get("secret") or ""),
+            mode=str(hook_raw.get("mode") or "summary").lower(),
+            timeout=_as_float(hook_raw.get("timeout"), 15.0),
+        ),
         timezone=str(general.get("timezone") or "Asia/Shanghai"),
         bilibili=bi,
         llm=llm,

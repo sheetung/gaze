@@ -169,6 +169,13 @@ def _config_payload(cfg: Config) -> dict[str, Any]:
             "bound_port": _BOUND_PORT,
             "urls": [f"http://{ip}:{cfg.web_port}" for ip in _local_ipv4()],
         },
+        "webhook": {
+            "enabled": cfg.webhook.enabled,
+            "url": cfg.webhook.url,
+            "format": cfg.webhook.format,
+            "mode": cfg.webhook.mode,
+            "secret": _mask(cfg.webhook.secret),
+        },
     }
 
 
@@ -231,7 +238,19 @@ def _apply_settings(body: dict[str, Any]) -> dict[str, Any]:
     if web.get("port"):
         put("web", "port", int(web["port"]))
 
-    GENERAL_KEYS = ("general", "transcript", "privacy", "web")
+    hook = body.get("webhook") or {}
+    if hook:
+        if "enabled" in hook:
+            put("webhook", "enabled", bool(hook["enabled"]))
+        if hook.get("url") is not None:
+            put("webhook", "url", str(hook.get("url") or ""))
+        for key in ("format", "mode"):
+            if hook.get(key):
+                put("webhook", key, str(hook[key]).lower())
+        # secret 与其它密钥一致：留空表示不修改
+        put("webhook", "secret", hook.get("secret"), secret=True)
+
+    GENERAL_KEYS = ("general", "transcript", "privacy", "web", "webhook")
     if "general" in raw and "data_dir" in raw.get("general", {}):
         pass  # 数据目录不从 Web 改，避免中途迁移
     for section in GENERAL_KEYS:
@@ -437,6 +456,15 @@ def _run_job(date: str | None, do_ingest: bool, do_summarize: bool, force: bool)
                         STATE.log(f"× {item['title'][:30]}：{item['reason']}")
             # 有新总结时强制重算当日汇总，避免结论与数据脱节
             result = asyncio.run(service.build_report(target, force=force or processed > 0))
+            if cfg.webhook.configured:
+                from ..notify.webhook import push_daily
+
+                push = asyncio.run(push_daily(
+                    cfg.webhook, date=target, stats=result.get("stats") or {},
+                    analysis=result.get("analysis") or {},
+                    items=result.get("push_items") or [],
+                ))
+                STATE.log("Webhook 推送" + ("成功" if push.ok else f"失败：{push.detail}"))
             STATE.log(f"日报已生成：{result.get('files', {}).get('html', '')}")
             with STATE.lock:
                 STATE.last_result = {"date": target, "files": result.get("files", {})}
@@ -585,6 +613,33 @@ class Handler(BaseHTTPRequestHandler):
                     self._json({"ok": True, "config": _config_payload(cfg)})
                 finally:
                     store.close()
+                return
+            if path == "/api/webhook/test":
+                cfg, store = _store_and_config()
+                store.close()
+                from ..config import WebhookSettings
+                from ..notify.webhook import build_message, send
+
+                payload = body or {}
+                hook = WebhookSettings(
+                    enabled=True,
+                    url=str(payload.get("url") or cfg.webhook.url or ""),
+                    format=str(payload.get("format") or cfg.webhook.format or "generic").lower(),
+                    secret=str(payload.get("secret") or ""),
+                    mode="summary",
+                    timeout=cfg.webhook.timeout,
+                )
+                if not hook.url:
+                    self._error("请先填写 Webhook 地址")
+                    return
+                title, text = build_message(
+                    date="示例日期", stats={"video_count": 0, "total_minutes": 0},
+                    analysis={"insights": [{"type": "测试", "text": "这是一条来自 gaze 的测试消息，收到即说明配置正确。"}]},
+                )
+                import asyncio as _asyncio
+
+                result = _asyncio.run(send(hook, title=title, text=text))
+                self._json({"ok": True, "result": result.as_dict()})
                 return
             if path == "/api/run":
                 with STATE.lock:

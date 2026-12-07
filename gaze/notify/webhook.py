@@ -1,0 +1,201 @@
+"""把日报推送到 Webhook。
+
+支持五种格式，覆盖常见机器人：
+
+* ``generic``  自己写的接收端，收到结构化 JSON
+* ``wecom``    企业微信群机器人（markdown）
+* ``dingtalk`` 钉钉群机器人（markdown，可选加签）
+* ``feishu``   飞书自定义机器人（text，可选加签）
+* ``slack``    Slack Incoming Webhook（text）
+
+设计取舍：只发**摘要**（默认），不发全文——群消息里塞几千字没人看。
+需要全文就把 ``mode`` 设成 ``full``，或在推送里附带本地报表路径。
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import time
+import urllib.parse
+from dataclasses import dataclass
+from typing import Any, Sequence
+
+import httpx
+
+from ..config import WebhookSettings
+
+
+@dataclass
+class PushResult:
+    ok: bool
+    status: int = 0
+    detail: str = ""
+    format: str = ""
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"ok": self.ok, "status": self.status,
+                "detail": self.detail, "format": self.format}
+
+
+# ------------------------------------------------------------------ 内容
+def build_message(
+    *,
+    date: str,
+    stats: dict[str, Any],
+    analysis: dict[str, Any],
+    items: Sequence[dict[str, Any]] | None = None,
+    mode: str = "summary",
+) -> tuple[str, str]:
+    """返回 (标题, Markdown 正文)。"""
+    title = f"B站观看日报 · {date}"
+    lines: list[str] = [f"## {title}"]
+
+    minutes = stats.get("total_minutes") or 0
+    videos = stats.get("video_count") or 0
+    completion = round((stats.get("completion_rate") or 0) * 100)
+    lines.append(f"**{videos} 条 · {round(minutes)} 分钟 · 完播 {completion}%**")
+
+    domains = (stats.get("by_domain") or []) if isinstance(stats.get("by_domain"), list) else []
+    if not domains:
+        # 画像口径用 by_domain（含 share），普通的日报统计只有 categories（计数），
+        # 这里按计数换算成占比，避免推送里出现一排 0%
+        cats = stats.get("categories") or {}
+        total = sum(cats.values()) or 1
+        domains = [{"label": k, "share": v / total} for k, v in list(cats.items())[:3]]
+    if domains:
+        top = " / ".join(
+            f"{d.get('label', '')} {round((d.get('share') or 0) * 100)}%"
+            for d in domains[:3] if d.get("label")
+        )
+        if top:
+            lines.append(f"今天主要在看：{top}")
+
+    insights = analysis.get("insights") or []
+    if insights:
+        lines.append("")
+        lines.append("**收获与提醒**")
+        for ins in insights[:4]:
+            tag = ins.get("type") or "记录"
+            lines.append(f"- [{tag}] {ins.get('text') or ''}")
+
+    themes = analysis.get("themes") or []
+    if themes:
+        lines.append("")
+        lines.append("**今日主题**")
+        for theme in themes[:4]:
+            name = theme.get("name") or ""
+            insight = theme.get("insight") or ""
+            lines.append(f"- **{name}**：{insight}")
+
+    if mode == "full" and items:
+        lines.append("")
+        lines.append("**单条总结**")
+        for idx, item in enumerate(items[:20], 1):
+            one = item.get("one_liner") or item.get("title") or ""
+            lines.append(f"{idx}. {one}")
+
+    return title, "\n".join(lines).strip()
+
+
+# ------------------------------------------------------------------ 签名
+def sign_dingtalk(url: str, secret: str, *, timestamp_ms: int | None = None) -> str:
+    if not secret:
+        return url
+    ts = timestamp_ms if timestamp_ms is not None else int(time.time() * 1000)
+    to_sign = f"{ts}\n{secret}".encode()
+    digest = hmac.new(secret.encode(), to_sign, hashlib.sha256).digest()
+    sign = urllib.parse.quote_plus(base64.b64encode(digest))
+    joiner = "&" if "?" in url else "?"
+    return f"{url}{joiner}timestamp={ts}&sign={sign}"
+
+
+def sign_feishu(secret: str, *, timestamp_s: int | None = None) -> dict[str, Any]:
+    if not secret:
+        return {}
+    ts = timestamp_s if timestamp_s is not None else int(time.time())
+    to_sign = f"{ts}\n{secret}".encode()
+    digest = hmac.new(to_sign, b"", hashlib.sha256).digest()
+    return {"timestamp": str(ts), "sign": base64.b64encode(digest).decode()}
+
+
+# ------------------------------------------------------------------ 载荷
+def build_payload(fmt: str, *, title: str, text: str,
+                  stats: dict[str, Any] | None = None,
+                  items: Sequence[dict[str, Any]] | None = None,
+                  secret: str = "") -> tuple[str, dict[str, Any]]:
+    """返回 (可能被加签的 url 由调用方处理, payload)。这里只产出 payload。"""
+    fmt = (fmt or "generic").lower()
+    if fmt == "wecom":
+        return {"msgtype": "markdown", "markdown": {"content": text}}
+    if fmt == "dingtalk":
+        return {"msgtype": "markdown", "markdown": {"title": title, "text": text}}
+    if fmt == "feishu":
+        payload: dict[str, Any] = {"msg_type": "text", "content": {"text": f"{title}\n{text}"}}
+        payload.update(sign_feishu(secret))
+        return payload
+    if fmt == "slack":
+        return {"text": f"*{title}*\n{text}"}
+    return {
+        "title": title,
+        "text": text,
+        "stats": stats or {},
+        "items": list(items or [])[:20],
+    }
+
+
+# ------------------------------------------------------------------ 发送
+async def send(
+    settings: WebhookSettings,
+    *,
+    title: str,
+    text: str,
+    stats: dict[str, Any] | None = None,
+    items: Sequence[dict[str, Any]] | None = None,
+) -> PushResult:
+    if not settings.url:
+        return PushResult(False, 0, "未配置 webhook url", settings.format)
+
+    url = settings.url
+    if settings.format == "dingtalk":
+        url = sign_dingtalk(url, settings.secret)
+
+    payload = build_payload(
+        settings.format, title=title, text=text, stats=stats, items=items,
+        secret=settings.secret,
+    )
+
+    try:
+        async with httpx.AsyncClient(timeout=settings.timeout) as client:
+            resp = await client.post(url, json=payload)
+    except httpx.HTTPError as exc:
+        return PushResult(False, 0, f"网络错误：{exc}", settings.format)
+
+    if resp.status_code >= 400:
+        return PushResult(False, resp.status_code, resp.text[:300], settings.format)
+
+    # 企业微信/钉钉用 errcode 表示业务错误
+    body = {}
+    try:
+        body = resp.json()
+    except ValueError:
+        body = {}
+    errcode = body.get("errcode") if isinstance(body, dict) else None
+    if isinstance(errcode, int) and errcode != 0:
+        return PushResult(False, resp.status_code,
+                          f"errcode={errcode} {body.get('errmsg', '')}", settings.format)
+
+    return PushResult(True, resp.status_code, "ok", settings.format)
+
+
+async def push_daily(settings: WebhookSettings, *, date: str,
+                     stats: dict[str, Any], analysis: dict[str, Any],
+                     items: Sequence[dict[str, Any]] | None = None) -> PushResult:
+    """把某天的日报推出去（内容按 mode 决定摘要还是全文）。"""
+    if not settings.configured:
+        return PushResult(False, 0, "未启用或未配置 url", settings.format)
+    title, text = build_message(
+        date=date, stats=stats, analysis=analysis, items=items, mode=settings.mode
+    )
+    return await send(settings, title=title, text=text, stats=stats, items=items)

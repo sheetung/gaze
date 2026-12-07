@@ -1,0 +1,21 @@
+# 构建时排除：本地数据、配置、缓存、调试产物
+.git
+.gitignore
+.github
+__pycache__
+*.py[cod]
+*.egg-info
+.pytest_cache
+.venv
+venv
+
+data
+.demo-data
+.demo-shots
+.work
+
+config.toml
+*.env
+
+docs/images
+tests

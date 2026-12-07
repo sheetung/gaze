@@ -104,15 +104,6 @@ docker compose logs -f --tail=100 gaze
 
 几个要注意的点：
 
-- **从旧版本升级**（以前是 `./config.toml:/app/config.toml` 单文件挂载）：配置位置变了，先搬过去再重建——
-  ```bash
-  # 如果 config.toml 已被 docker 建成了目录，先删掉
-  [ -d config.toml ] && rm -rf config.toml
-  mkdir -p config
-  [ -f config.toml ] && mv config.toml config/config.toml || cp config.example.toml config/config.toml
-  docker compose up -d --build
-  ```
-  不搬也能跑（首次会自动生成），只是原来的 Cookie / 模型配置会丢，需要重新填一次。
 - **别加 `-v`**：`docker compose down -v` 会删掉声明过的数据卷，如果你的数据放在具名 volume 里就等于清库。本项目数据直接挂在宿主机目录，`down` 本身是安全的。
 - **升级前备份一下更稳**：`cp -r data data.bak-$(date +%Y%m%d)`。
 - **镜像旧了占空间**：`docker image prune -f` 清掉悬空镜像（不会动正在用的）。

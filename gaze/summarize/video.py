@@ -71,7 +71,7 @@ UP主：{up_name}
   "one_liner": "一句话说清这个视频讲了什么（40字内，不用“该视频”开头）",
   "summary": "详细摘要，Markdown，{target_chars}字左右，用小标题或分点组织，保留具体的数据、方法、结论",
   "key_points": ["最重要的3-6条结论，每条不超过50字"],
-  "chapters": [{{"t": "mm:ss", "title": "这一段的主题（20字内）"}}],
+  "chapters": [{{"t": "mm:ss", "title": "这一段的主题（20字内）"}}],   // 3-8 条，必须覆盖全片：第一条接近开头、最后一条接近结尾（视频共 {duration}）
   "tags": ["3-6个主题标签，尽量具体（如 大模型微调、前端工程化）"],
   "category": "归类：技术/知识/财经/生活/娱乐/游戏/其他",
   "quality_score": 0-10 的浮点数，表示信息密度与实用价值,
@@ -175,6 +175,12 @@ def build_timeline(transcript: Transcript, *, bin_sec: int = 90,
     if len(lines) > max_lines:
         step = len(lines) / max_lines
         lines = [lines[int(i * step)] for i in range(max_lines)]
+    if segments:
+        try:
+            last = max(float(s.get("start") or 0) for s in segments)
+            lines.append(f"[{_mmss(last)}] （视频结束）")
+        except (TypeError, ValueError):
+            pass
     return "\n".join(lines)
 
 

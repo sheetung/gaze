@@ -417,6 +417,26 @@
     pointer-events:none;transition:all .25s ease;z-index:99;box-shadow:var(--shadow-lg)
   }
   .toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
+  /* ---- 模型选择下拉 ---- */
+  .modelwrap{display:flex;align-items:center;gap:6px}
+  .modelwrap input{flex:1}
+  .modelbtn{border:1px solid var(--line);background:var(--surface);color:var(--muted);
+    border-radius:8px;cursor:pointer;padding:6px 9px;font-size:12px;line-height:1}
+  .modelbtn:hover{border-color:var(--accent);color:var(--accent)}
+  .modelpop{position:fixed;z-index:80;width:420px;max-width:92vw;
+    background:var(--surface);border:1px solid var(--line);border-radius:14px;
+    box-shadow:var(--shadow-lg);padding:10px}
+  .modelpop input{width:100%;box-sizing:border-box;padding:8px 10px;border-radius:9px;
+    border:1px solid var(--line);background:var(--bg);color:var(--text);font-size:13px}
+  .modelmeta{font-size:11.5px;color:var(--muted);margin:8px 2px 6px}
+  .modellist{max-height:280px;overflow:auto;margin:0 -4px}
+  .modelitem{display:block;width:100%;text-align:left;border:none;background:transparent;
+    color:var(--text);padding:8px 10px;border-radius:9px;cursor:pointer}
+  .modelitem:hover,.modelitem.active{background:var(--accent-soft)}
+  .modelitem b{display:block;font-size:13px;font-weight:600}
+  .modelitem span{display:block;font-size:11.5px;color:var(--muted);margin-top:2px}
+  .modelempty{padding:14px;text-align:center;color:var(--muted);font-size:12.5px}
+
   /* ---- 日期区间选择器 ---- */
   .rangewrap{position:relative}
   .rangesel{min-width:260px;text-align:left;padding:9px 12px;border-radius:10px;
@@ -565,14 +585,14 @@
               <input type="password" id="apiKey" placeholder="留空表示不修改">
               <div class="hint" id="apiKeyHint"></div></div></div>
             <div class="f"><label>单条总结模型</label><div class="ctl">
-              <input type="text" id="itemModel" list="llmModels" autocomplete="off"></div></div>
+              <div class="modelwrap"><input type="text" id="itemModel" autocomplete="off"><button type="button" class="modelbtn" data-for="itemModel">▾</button></div></div></div>
             <div class="f"><label>整日汇总模型</label><div class="ctl">
-              <input type="text" id="digestModel" list="llmModels" autocomplete="off"></div></div>
+              <div class="modelwrap"><input type="text" id="digestModel" autocomplete="off"><button type="button" class="modelbtn" data-for="digestModel">▾</button></div></div></div>
             <div class="f"><label>多模态模型</label><div class="ctl">
-              <input type="text" id="visionModel" list="llmModels" autocomplete="off"
-                     placeholder="留空则不启用画面采样">
+              <div class="modelwrap"><input type="text" id="visionModel" autocomplete="off"
+                       placeholder="留空则不启用画面采样">
+                <button type="button" class="modelbtn" data-for="visionModel">▾</button></div>
               <div class="hint">需要支持图像输入；扫描结果无法区分，请自行判断</div></div></div>
-            <datalist id="llmModels"></datalist>
             <div class="f"><label>temperature</label><div class="ctl">
               <input type="number" id="temperature" step="0.05" min="0" max="2" style="max-width:110px"></div></div>
           </div>
@@ -691,6 +711,12 @@
   </div>
 </div>
 
+<div id="modelPop" class="modelpop" hidden>
+  <input type="text" id="modelSearch" placeholder="搜索模型，支持包含匹配">
+  <div class="modelmeta" id="modelMeta"></div>
+  <div class="modellist" id="modelList"></div>
+</div>
+
 <div class="modal" id="batchModal"><div class="body">
   <h3>批量生成</h3>
   <div class="muted" style="font-size:12.5px;margin-bottom:14px">
@@ -714,7 +740,9 @@
         </div>
         <input type="hidden" id="batchFrom"><input type="hidden" id="batchTo">
       </div>
-      <div class="hint">点一下选<b>开始</b>，点第二下选<b>结束</b>；再点会顶掉最早那次（只保留最近两次点击）。跨月可用 ← → 翻页。</div>
+      <div class="hint" id="rpPreview">还没有选择日期</div>
+      <div class="hint">按 <b>左闭右开</b> 理解：选 6 号 → 7 号表示「6 号 00:00 到 7 号 00:00」，即只生成 6 号一天。<br>
+        点一下选开始，点第二下选结束；再点会顶掉最早那次（只保留最近两次点击）。跨月可用 ← → 翻页。</div>
     </div></div>
     <div class="f"><label>覆盖已生成</label><div class="ctl">
       <label class="switch"><input type="checkbox" id="batchForce">
@@ -738,7 +766,7 @@
 <script>
 (function(){
 "use strict";
-var S={state:null,digest:null,filter:{domain:"",topic:""},profile:null};
+var S={state:null,digest:null,filter:{domain:"",topic:""},profile:null,models:[],modelField:"itemModel"};
 
 /* 当前选中的日期：以日期输入框为准 */
 function currentDate(){ return ($("dateInput")&&$("dateInput").value)||""; }
@@ -1506,12 +1534,36 @@ function rpRange() {
   return a <= b ? [a, b] : [b, a];
 }
 
+function rpDayCount() {
+  var r = rpRange(), a = r[0], b = r[1];
+  if (!a) return 0;
+  if (!b || b === a) return 1;
+  return Math.max(1, Math.round((new Date(b) - new Date(a)) / 86400000));
+}
+
 function rpLabel() {
   var r = rpRange(), a = r[0], b = r[1];
   if (!a) return "选择日期区间";
-  if (!b) return a + " → 请选择结束";
-  var days = Math.round((new Date(b) - new Date(a)) / 86400000) + 1;
-  return a + " → " + b + "（" + days + " 天）";
+  if (!b || b === a) return a + "（单日）";
+  return a + " 00:00 → " + b + " 00:00（" + rpDayCount() + " 天）";
+}
+
+/* 实际会生成的日期列表预览 */
+function rpPreview() {
+  var r = rpRange(), a = r[0], b = r[1];
+  if (!a) return "还没有选择日期";
+  var days = rpDayCount();
+  var first = a;
+  var last;
+  if (!b || b === a) {
+    last = a;
+  } else {
+    var d = new Date(b); d.setDate(d.getDate() - 1);
+    last = d.toISOString().slice(0, 10);
+  }
+  var tip = "将生成 " + days + " 天：" + (days > 1 ? first + " … " + last : first);
+  if (days >= 60) tip += "（上限 60 天，超出部分会被截断）";
+  return tip;
 }
 
 function rpRender() {
@@ -1534,6 +1586,7 @@ function rpRender() {
   }
   $("rpGrid").innerHTML = html;
   $("rangeTrigger").textContent = rpLabel();
+  $("rpPreview").textContent = rpPreview();
   $("batchFrom").value = a || "";
   $("batchTo").value = a ? (b || a) : "";
 }
@@ -1578,14 +1631,21 @@ $("rpClear").addEventListener("click", function () {
 });
 $("rpToday").addEventListener("click", function () {
   var n = new Date();
-  RP.clicks = [rpKey(n.getFullYear(), n.getMonth(), n.getDate())];
+  var t = new Date(n.getFullYear(), n.getMonth(), n.getDate());
+  var tm = new Date(t); tm.setDate(tm.getDate() + 1);
+  RP.clicks = [rpKey(t.getFullYear(), t.getMonth(), t.getDate()),
+               rpKey(tm.getFullYear(), tm.getMonth(), tm.getDate())];
   RP.y = n.getFullYear(); RP.m = n.getMonth(); rpRender();
 });
 
 $("btnBatch").addEventListener("click", function (e) {
   if (e && e.stopPropagation) e.stopPropagation();   // 别让 document 的关闭逻辑立刻收起日历
   var base = currentDate() || new Date().toISOString().slice(0, 10);
-  if (!RP.clicks.length) RP.clicks = [base, base];   // 默认：当前选中日 → 单日
+  if (!RP.clicks.length) {
+    var d0 = new Date(base), d1 = new Date(base);
+    d1.setDate(d1.getDate() + 1);
+    RP.clicks = [base, rpKey(d1.getFullYear(), d1.getMonth(), d1.getDate())];  // 默认：当天一整天
+  }
   $("batchHint").textContent = "";
   $("batchModal").classList.add("on");
   rpOpen();                                          // 打开弹窗就把日历展开
@@ -1631,20 +1691,97 @@ $("btnScanModels").addEventListener("click",function(){
   api("/api/llm/models",{method:"POST",headers:{"Content-Type":"application/json"},
     body:JSON.stringify({base_url:base, api_key:$("apiKey").value})})
     .then(function(r){
-      var dl=$("llmModels");
-      dl.innerHTML=(r.models||[]).map(function(m){
-        return '<option value="'+esc(m)+'"></option>';
-      }).join("");
-      var msg="找到 "+r.count+" 个模型，点模型框即可选择";
-      if(r.vision_candidates&&r.vision_candidates.length){
-        msg+="；疑似支持图像："+r.vision_candidates.slice(0,3).join("、");
+      S.models = r.models || [];
+      var msg = "找到 " + r.count + " 个模型，点模型框右侧 ▾ 选择";
+      if (r.vision_candidates && r.vision_candidates.length) {
+        msg += "；疑似支持图像：" + r.vision_candidates.slice(0, 3).join("、");
       }
-      $("scanMsg").textContent=msg;
-      toast("已获取 "+r.count+" 个模型");
+      $("scanMsg").textContent = msg;
+      renderModelList("");
+      openModelPick("itemModel", document.querySelector('.modelbtn[data-for="itemModel"]'));
+      toast("已获取 " + r.count + " 个模型");
     })
     .catch(function(e){ $("scanMsg").textContent="扫描失败："+e.message; })
     .then(function(){ $("btnScanModels").disabled=false; });
 });
+/* ---------------- 模型下拉（上筛选 + 下列表） ---------------- */
+function modelLabel(id) {
+  var parts = String(id).split("/");
+  return parts[parts.length - 1] || id;
+}
+
+function renderModelList(filter) {
+  var f = (filter || "").trim().toLowerCase();
+  var models = S.models || [];
+  var list = models.filter(function (m) { return !f || String(m).toLowerCase().indexOf(f) >= 0; });
+  $("modelMeta").textContent = f
+    ? "匹配 " + list.length + " / 共 " + models.length + " 个"
+    : "共 " + models.length + " 个模型，点选即可";
+  $("modelList").innerHTML = list.length
+    ? list.map(function (m) {
+        return '<button type="button" class="modelitem" data-model="' + esc(String(m)) + '">' +
+          "<b>" + esc(modelLabel(m)) + "</b><span>" + esc(String(m)) + "</span></button>";
+      }).join("")
+    : '<div class="modelempty">' + (models.length ? "没有匹配的模型" : "还没有扫描结果，先点「扫描模型」") + "</div>";
+}
+
+function openModelPick(field, anchorEl) {
+  S.modelField = field;
+  var pop = $("modelPop");
+  pop.hidden = false;
+  var width = Math.min(420, window.innerWidth - 24);
+  pop.style.width = width + "px";
+  if (anchorEl && anchorEl.getBoundingClientRect) {
+    var r = anchorEl.getBoundingClientRect();
+    var left = Math.min(r.left, window.innerWidth - width - 12);
+    var top = r.bottom + 6;
+    var height = Math.min(320, (S.models || []).length ? 320 : 160);
+    if (top + height + 40 > window.innerHeight) top = Math.max(12, r.top - height - 60);
+    pop.style.left = Math.max(12, left) + "px";
+    pop.style.top = top + "px";
+  }
+  $("modelSearch").value = "";
+  renderModelList("");
+  $("modelSearch").focus();
+}
+
+function closeModelPick() { $("modelPop").hidden = true; }
+
+function pickModel(value) {
+  var field = S.modelField || "itemModel";
+  var el = $(field);
+  if (el) { el.value = value; el.dispatchEvent(new Event("change", { bubbles: true })); }
+  closeModelPick();
+}
+
+document.addEventListener("click", function (e) {
+  var btn = e.target.closest && e.target.closest(".modelbtn");
+  if (btn) {
+    e.preventDefault(); e.stopPropagation();
+    openModelPick(btn.dataset.for, btn);
+    return;
+  }
+  var item = e.target.closest && e.target.closest(".modelitem[data-model]");
+  if (item) { pickModel(item.dataset.model); return; }
+  if (!e.target.closest || !e.target.closest("#modelPop")) closeModelPick();
+});
+
+$("modelSearch").addEventListener("input", function () { renderModelList(this.value); });
+$("modelSearch").addEventListener("keydown", function (e) {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    var first = $("modelList").querySelector(".modelitem[data-model]");
+    if (first) pickModel(first.dataset.model);
+  } else if (e.key === "Escape") {
+    closeModelPick();
+  }
+});
+["itemModel", "digestModel", "visionModel"].forEach(function (id) {
+  $(id).addEventListener("focus", function () {
+    if ((S.models || []).length && $("modelPop").hidden) openModelPick(id, this);
+  });
+});
+
 $("btnSave").addEventListener("click",saveSettings);
 /* 按地址自动选格式，避免选错导致 19002 */
 /* 飞书：只需要 token，且用消息卡片呈现 */

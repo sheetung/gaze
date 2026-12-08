@@ -75,7 +75,11 @@ def _extract_models(payload: object) -> list[str]:
 
 
 def _date_range(from_date: str, to_date: str, limit: int = 60) -> list[str]:
-    """把起止日期展开成列表（含两端），超过上限截断。"""
+    """把区间展开成日期列表，采用**左闭右开**语义。
+
+    2026-12-06 → 2026-12-07 表示「6 号 00:00 到 7 号 00:00」，即只有 6 号一天。
+    起止同一天时按单日处理。
+    """
     try:
         start = datetime.strptime(from_date, "%Y-%m-%d")
         end = datetime.strptime(to_date, "%Y-%m-%d")
@@ -83,9 +87,12 @@ def _date_range(from_date: str, to_date: str, limit: int = 60) -> list[str]:
         return []
     if end < start:
         start, end = end, start
+    if end == start:
+        return [start.strftime("%Y-%m-%d")]
+
     out: list[str] = []
     cursor = start
-    while cursor <= end and len(out) < limit:
+    while cursor < end and len(out) < limit:
         out.append(cursor.strftime("%Y-%m-%d"))
         cursor += timedelta(days=1)
     return out

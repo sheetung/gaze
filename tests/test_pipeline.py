@@ -1142,19 +1142,21 @@ def test_extract_models_handles_shapes():
     assert _extract_models(None) == []
 
 
-def test_date_range_expands_inclusive():
+def test_date_range_is_half_open():
+    """左闭右开：6 号 -> 7 号 = 只有 6 号（6 号 00:00 到 7 号 00:00）。"""
     from gaze.web.app import _date_range
 
-    assert _date_range("2026-12-05", "2026-12-07") == [
+    assert _date_range("2026-12-06", "2026-12-07") == ["2026-12-06"]
+    assert _date_range("2026-12-05", "2026-12-08") == [
         "2026-12-05", "2026-12-06", "2026-12-07"
     ]
-    # 起止颠倒也能处理
-    assert _date_range("2026-12-07", "2026-12-05")[0] == "2026-12-05"
-    # 单日
+    # 起止相同 = 单日
     assert _date_range("2026-12-06", "2026-12-06") == ["2026-12-06"]
+    # 倒序自动交换
+    assert _date_range("2026-12-07", "2026-12-05") == ["2026-12-05", "2026-12-06"]
     # 非法日期
     assert _date_range("2026-13-01", "2026-12-06") == []
-    # 超长区间会被截断（防止误选几年）
+    # 超长区间截断
     assert len(_date_range("2020-01-01", "2026-12-31")) == 60
 
 

@@ -72,6 +72,21 @@ def sync_manifest_version(version: str) -> None:
     print(f"manifest version -> {version}")
 
 
+def strip_docs() -> None:
+    """保证 fnos-app 里没有文档，避免被打进 .fpk。"""
+    app_dir = Path(__file__).resolve().parent / "fnos-app"
+    removed = []
+    for pattern in ("*.md", "*.markdown", "*.txt"):
+        for f in app_dir.rglob(pattern):
+            f.unlink()
+            removed.append(str(f.relative_to(app_dir)))
+    if removed:
+        print("已移除 fnos-app 内的文档（不打进包）：", ", ".join(removed))
+    else:
+        print("fnos-app 内无文档，打包内容干净")
+    return
+
+
 def write_meta() -> None:
     version = read_version()
     (APP / "build-info.json").write_text(
@@ -92,6 +107,7 @@ def write_meta() -> None:
 if __name__ == "__main__":
     APP.mkdir(parents=True, exist_ok=True)
     copy_source()
+    strip_docs()
     install_deps()
     write_meta()
     sync_manifest_version(read_version())

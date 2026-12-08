@@ -1,6 +1,13 @@
 services:
   gaze:
-    build: .
+    build:
+      context: .
+      # 构建期代理（用于 apt / pip）；值来自同目录 .env
+      args:
+        HTTP_PROXY: ${HTTP_PROXY:-}
+        HTTPS_PROXY: ${HTTPS_PROXY:-}
+        http_proxy: ${http_proxy:-}
+        https_proxy: ${https_proxy:-}
     image: gaze:latest
     container_name: gaze
     restart: unless-stopped

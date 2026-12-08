@@ -10,7 +10,13 @@ ENV PYTHONUNBUFFERED=1 \
     GAZE_PORT=8787 \
     TZ=Asia/Shanghai
 
-# ffmpeg 用于抽帧/音频切片（不装也能跑，只是画面采样与转写不可用）
+# 构建期代理（可选）：在中国大陆拉 apt / pypi 时用 build-arg 传入即可
+ARG HTTP_PROXY=
+ARG HTTPS_PROXY=
+ARG http_proxy=
+ARG https_proxy=
+
+# ffmpeg 用于抽帧与音频切片；不需要画面采样/转写可删掉这一行
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg tzdata \
     && rm -rf /var/lib/apt/lists/*

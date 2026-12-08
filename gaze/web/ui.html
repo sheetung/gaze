@@ -1198,7 +1198,11 @@ function saveSettings(){
       vision_model:$("visionModel").value.trim(),temperature:parseFloat($("temperature").value)},
     vision:{enabled:$("visionEnabled").checked,max_frames:parseInt($("maxFrames").value,10)||12},
     digest:{window:$("window").value,max_videos_per_day:parseInt($("maxVideos").value,10)||60,
-      include_trend:$("includeTrend").checked}
+      include_trend:$("includeTrend").checked},
+    web:{allow_lan:$("allowLan").checked, port:parseInt($("webPort").value,10)||8787},
+    webhook:{enabled:$("hookEnabled").checked, url:$("hookUrl").value.trim(),
+      format:$("hookFormat").value, mode:$("hookMode").value,
+      secret:$("hookSecret").value, report_url:$("hookReportUrl").value.trim()}
   };
   $("saveMsg").textContent="保存中…";
   api("/api/config",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})

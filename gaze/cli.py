@@ -86,6 +86,17 @@ async def _cmd_report(config: Config, date: str | None, force: bool) -> int:
     with _service(config) as service:
         target = date or service.default_date()
         result = await service.build_report(target, force=force)
+        if config.webhook.configured:
+            from .notify.webhook import push_daily
+
+            push = await push_daily(
+                config.webhook,
+                date=target,
+                stats=result.get("stats") or {},
+                analysis=result.get("analysis") or {},
+                items=result.get("push_items") or [],
+            )
+            print("Webhook 推送" + ("成功" if push.ok else f"失败：{push.detail}"))
     print(f"报表已生成（{result['items']} 条视频）：")
     for kind, path in result["files"].items():
         print(f"  {kind}: {path}")

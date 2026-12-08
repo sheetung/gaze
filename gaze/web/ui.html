@@ -417,6 +417,14 @@
     pointer-events:none;transition:all .25s ease;z-index:99;box-shadow:var(--shadow-lg)
   }
   .toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
+  .datesel{display:inline-flex;align-items:center;gap:8px;padding:9px 14px;
+    border-radius:12px;border:1px solid var(--line);background:var(--surface);
+    color:var(--text);cursor:pointer;font-size:13.5px;font-weight:600}
+  .datesel:hover{border-color:var(--accent);color:var(--accent)}
+  .daypop{position:absolute;margin-left:14px;margin-top:6px}
+  .rangepop .rp-day.has-digest{background:var(--line-soft);font-weight:600}
+  .rangepop .rp-day.sel{outline:2px solid var(--accent);outline-offset:-2px}
+
   /* ---- 模型选择下拉 ---- */
   .modelwrap{display:flex;align-items:center;gap:6px}
   .modelwrap input{flex:1}
@@ -461,8 +469,7 @@
   .rangepop .rp-day.inrange{background:var(--accent-soft)!important}
   .rangepop .rp-day.edge{background:var(--accent)!important;color:#fff!important;font-weight:600}
   .rangepop .rp-day.today{outline:1px dashed var(--accent)}
-  .rangepop .rp-day.disabled{color:var(--muted);opacity:.3;cursor:not-allowed;
-    text-decoration:line-through}
+  .rangepop .rp-day.disabled{color:var(--muted);opacity:.28;cursor:not-allowed}
   /* 弹窗里的日历改为内联展开，避免被滚动区域裁切 */
   #batchModal .rangepop{position:static;width:100%;margin-top:10px;
     box-shadow:none;border-color:var(--line-soft);padding:10px 0 0}
@@ -511,20 +518,33 @@
   <!-- ============ 主区 ============ -->
   <div class="main">
     <div class="topbar">
-      <input type="date" id="dateInput" title="选择任意日期（没抓过的也能直接生成）"
-             style="min-width:150px">
-      <select id="dateSel" style="min-width:160px"
-              title="已有记录的日期，选中后自动填入左侧"></select>
-      <button id="btnBatch" class="ghost" title="一次生成一个日期区间">批量…</button>
-      <button id="btnRun" class="primary" title="抓取最新观看记录，只处理还没有总结的视频（跳过已完成的），然后重算当日汇总">
-        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg>
-        抓取并生成
+      <button id="dateBtn" class="datesel" title="切换查看的日期（点开有日历）">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 11h18"/></svg>
+        <span id="dateBtnText">—</span>
+        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
       </button>
-      <button id="btnForce" class="ghost" title="忽略已有结果：重新抓字幕、重新总结每一条、重新生成汇总。更慢、更费 token">全部重做</button>
+      <button id="btnBatch" class="primary" title="生成日报：可选单日或区间，也可忽略缓存重算">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg>
+        生成 / 批量…
+      </button>
       <button id="btnTheme" class="icon-btn ghost" title="切换主题">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
       </button>
       <a id="rawLink" href="#" target="_blank" class="muted" style="margin-left:auto;font-size:12.5px;text-decoration:none">完整 HTML 日报 ↗</a>
+    </div>
+
+    <div id="dayPop" class="rangepop daypop" hidden>
+      <div class="rp-head">
+        <button type="button" id="dpPrev" class="rp-nav">←</button>
+        <span id="dpTitle" class="rp-title"></span>
+        <button type="button" id="dpNext" class="rp-nav">→</button>
+      </div>
+      <div class="rp-week"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
+      <div class="rp-grid" id="dpGrid"></div>
+      <div class="rp-foot">
+        <span class="muted" style="font-size:11.5px">浅底 = 已生成</span>
+        <button type="button" id="dpToday" class="rp-link">今天</button>
+      </div>
     </div>
 
     <div class="content">
@@ -720,9 +740,9 @@
 </div>
 
 <div class="modal" id="batchModal"><div class="body">
-  <h3>批量生成</h3>
+  <h3>生成日报</h3>
   <div class="muted" style="font-size:12.5px;margin-bottom:14px">
-    逐日抓取观看记录并生成日报。没抓过的日期会自动补抓。</div>
+    选一天或一段区间，逐日抓取观看记录并生成日报；没抓过的日期会自动补抓。</div>
   <div class="fields">
     <div class="f"><label>日期区间</label><div class="ctl">
       <div class="rangewrap">
@@ -743,12 +763,13 @@
         <input type="hidden" id="batchFrom"><input type="hidden" id="batchTo">
       </div>
       <div class="hint" id="rpPreview">还没有选择日期</div>
+      <div class="hint">不勾「忽略缓存」= 只补没总结过的（增量）；勾上 = 重新抓字幕、重新总结（更慢更费 token）。</div>
       <div class="hint">按 <b>左闭右开</b> 理解：选 6 号 → 7 号表示「6 号 00:00 到 7 号 00:00」，即只生成 6 号一天。<br>
         点一下选开始，点第二下选结束；再点会顶掉最早那次（只保留最近两次点击）。跨月可用 ← → 翻页。</div>
     </div></div>
     <div class="f"><label>覆盖已生成</label><div class="ctl">
       <label class="switch"><input type="checkbox" id="batchForce">
-        <span class="track"></span><span>忽略缓存，重新总结</span></label></div></div>
+        <span class="track"></span><span>忽略缓存，重新总结（原「全部重做」）</span></label></div></div>
   </div>
   <div class="hint" id="batchHint"></div>
   <div class="row" style="margin-top:16px">
@@ -771,7 +792,7 @@
 var S={state:null,digest:null,filter:{domain:"",topic:""},profile:null,models:[],modelField:"itemModel"};
 
 /* 当前选中的日期：以日期输入框为准 */
-function currentDate(){ return ($("dateInput")&&$("dateInput").value)||""; }
+function currentDate(){ return S.currentDate || ""; }
 function $(id){return document.getElementById(id);}
 function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){
   return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];});}
@@ -954,7 +975,7 @@ function renderReport(d){
       '<div class="prose">'+md(a.overview_md)+'</div></div>';
   }else{
     html+='<div class="sec"><div class="prose muted">这一天还没有生成整体分析。'+
-      '点击右上角「抓取并生成」，或在设置里配置 LLM 后重跑。</div></div>';
+      '点右上角「生成 / 批量…」生成这一天的日报。</div></div>';
   }
 
   html+='<div class="sec">'+renderCharts(d)+'</div>';
@@ -1017,7 +1038,7 @@ function renderReport(d){
       html+='<div class="empty">没有符合筛选条件的视频。</div>';
     }else{
       html+='<div class="empty">这一天还没有记录。<br><br>'+
-        '<button id="btnFetchThis" class="primary">抓取 '+esc(d.date)+' 这一天</button>'+
+        '<button id="btnFetchThis" class="primary">生成 '+esc(d.date)+' 这一天</button>'+
         '<div class="muted" style="margin-top:10px;font-size:12px">'+
         '会去 B 站拉取该日期的观看记录，然后逐条总结</div></div>';
     }
@@ -1258,33 +1279,91 @@ function renderProfile(){
 
 /* ---------------- 加载 ---------------- */
 function renderDates(list, defaults){
-  var sel=$("dateSel");
-  sel.innerHTML='<option value="">（已有记录）</option>' + list.map(function(d){
-    return '<option value="'+d.date+'">'+d.date+' · '+d.videos+' 条 · '+d.minutes+' 分钟'+
-      (d.has_digest?'':' · 未生成')+'</option>';
-  }).join("");
-  // 默认日期：优先「昨天」，但昨天没记录就退到最近有记录的那天，
-  // 避免一打开就是空页面
-  var input=$("dateInput");
-  if(!input.value){
-    var yesterday=(defaults&&defaults.yesterday)||"";
-    var hasYesterday=list.some(function(d){return d.date===yesterday;});
-    if(!yesterday){
-      input.value=list.length?list[0].date:((defaults&&defaults.today)||"");
-    }else{
-      input.value=hasYesterday?yesterday:(list.length?list[0].date:yesterday);
-    }
+  S.dates = list || [];
+  S.today = (defaults && defaults.today) || new Date().toISOString().slice(0,10);
+  if (!S.currentDate) {
+    var yesterday = (defaults && defaults.yesterday) || "";
+    var hasYesterday = list.some(function(d){ return d.date === yesterday; });
+    S.currentDate = hasYesterday ? yesterday : (list.length ? list[0].date : (yesterday || S.today));
   }
-  var matched=list.some(function(d){return d.date===input.value;});
-  sel.value=matched?input.value:"";
+  $("dateBtnText").textContent = S.currentDate || "选择日期";
 }
+
+/* ---------------- 单日切换日历 ---------------- */
+var DP = { y: 0, m: 0 };
+
+function dpRender(){
+  $("dpTitle").textContent = DP.y + "年" + (DP.m + 1) + "月";
+  var first = new Date(DP.y, DP.m, 1);
+  var offset = (first.getDay() + 6) % 7;
+  var days = new Date(DP.y, DP.m + 1, 0).getDate();
+  var digest = {};
+  (S.dates || []).forEach(function(d){ if (d.has_digest) digest[d.date] = true; });
+  var html = "";
+  for (var i = 0; i < offset; i++) html += '<span class="rp-day muted"></span>';
+  for (var d = 1; d <= days; d++) {
+    var k = rpKey(DP.y, DP.m, d);
+    var cls = "rp-day";
+    if (digest[k]) cls += " has-digest";
+    if (k === S.currentDate) cls += " sel";
+    if (k === S.today) cls += " today";
+    var future = k > S.today;
+    if (future) cls += " disabled";
+    html += '<button type="button" class="' + cls + '" data-day="' + k + '"' +
+      (future ? " disabled" : "") + ">" + d + "</button>";
+  }
+  $("dpGrid").innerHTML = html;
+}
+
+function openDayPick(){
+  var base = rpParse(S.currentDate || S.today);
+  var now = new Date();
+  DP.y = base ? base.y : now.getFullYear();
+  DP.m = base ? base.m : now.getMonth();
+  var btn = $("dateBtn").getBoundingClientRect();
+  var pop = $("dayPop");
+  pop.hidden = false;
+  pop.style.left = Math.round(btn.left) + "px";
+  pop.style.top = Math.round(btn.bottom + window.scrollY) + "px";
+  dpRender();
+}
+
+$("dateBtn").addEventListener("click", function (e) {
+  e.stopPropagation();
+  if ($("dayPop").hidden) openDayPick(); else $("dayPop").hidden = true;
+});
+$("dayPop").addEventListener("click", function (e) { e.stopPropagation(); });
+document.addEventListener("click", function () {
+  if (!$("dayPop").hidden) $("dayPop").hidden = true;
+});
+$("dpPrev").addEventListener("click", function () {
+  DP.m--; if (DP.m < 0) { DP.m = 11; DP.y--; } dpRender();
+});
+$("dpNext").addEventListener("click", function () {
+  var cy = parseInt(S.today.slice(0,4)), cm = parseInt(S.today.slice(5,7)) - 1;
+  if (DP.y > cy || (DP.y === cy && DP.m >= cm)) return;
+  DP.m++; if (DP.m > 11) { DP.m = 0; DP.y++; } dpRender();
+});
+$("dpGrid").addEventListener("click", function (e) {
+  var b = e.target.closest("button[data-day]");
+  if (!b) return;
+  S.currentDate = b.dataset.day;
+  $("dateBtnText").textContent = S.currentDate;
+  $("dayPop").hidden = true;
+  S.filter.domain = ""; S.filter.topic = "";
+  loadDigest(S.currentDate);
+});
+$("dpToday").addEventListener("click", function () {
+  S.currentDate = S.today;
+  $("dateBtnText").textContent = S.currentDate;
+  $("dayPop").hidden = true;
+  loadDigest(S.currentDate);
+});
+
 function loadState(){
   return api("/api/state").then(function(st){
     S.state=st;
     renderDates(st.dates||[], {yesterday: st.yesterday, today: st.today});
-    // dateInputMaxSet：顶栏日期框不允许选未来
-    var _t = st.today || new Date().toISOString().slice(0,10);
-    $("dateInput").max = _t;
     fillSettings(st.config);
     renderAbout(st.app||{});
     pollJob();
@@ -1437,18 +1516,24 @@ function renderAbout(app){
 }
 
 /* ---------------- 任务 ---------------- */
+function setBusy(on){
+  ["btnBatch","dateBtn"].forEach(function(id){
+    var el=$(id); if(el){ el.disabled=!!on; el.style.opacity=on?0.6:""; }
+  });
+}
+
 function runJob(force){
   var date=currentDate();
   if(!date){ toast("请先选择日期"); return; }
   $("jobBar").textContent = force ? "全部重做中（忽略缓存）…" : "增量抓取中（跳过已完成）…";
-  $("btnRun").disabled=true;$("btnForce").disabled=true;
+  setBusy(true);
   $("logWrap").style.display="block";
   api("/api/run",{method:"POST",headers:{"Content-Type":"application/json"},
     body:JSON.stringify({date:date,ingest:true,summarize:true,force:!!force})})
     .then(function(){toast("任务已开始");pollJob(true);})
     .catch(function(e){
       $("jobBar").textContent="启动失败："+e.message;
-      $("btnRun").disabled=false;$("btnForce").disabled=false;});
+      setBusy(false);});
 }
 function pollJob(loop){
   function tick(){
@@ -1456,11 +1541,11 @@ function pollJob(loop){
       $("logBox").textContent=(j.logs||[]).join("\n");
       if(j.running){
         $("jobBar").textContent="任务运行中…";
-        $("btnRun").disabled=true;$("btnForce").disabled=true;
+        setBusy(true);
         setTimeout(tick,1200);
       }else{
         $("jobBar").textContent=j.last_result?("上次完成："+j.last_result.date):"";
-        $("btnRun").disabled=false;$("btnForce").disabled=false;
+        setBusy(false);
         if(loop){loadState();toast("已完成");}
       }
     }).catch(function(){if(loop)setTimeout(tick,2000);});
@@ -1507,16 +1592,6 @@ function switchView(name){
 }
 document.querySelectorAll(".nav-item").forEach(function(el){
   el.addEventListener("click",function(){switchView(el.getAttribute("data-view"));});
-});
-$("dateSel").addEventListener("change",function(){
-  if(!this.value) return;
-  $("dateInput").value=this.value;
-  S.filter.domain="";S.filter.topic="";
-  loadDigest(this.value);
-});
-$("dateInput").addEventListener("change",function(){
-  S.filter.domain="";S.filter.topic="";
-  if(this.value) loadDigest(this.value);
 });
 /* ---------------- 自绘日期区间日历 ----------------
    语义：只保留「最近两次点击」——
@@ -1686,201 +1761,6 @@ $("btnBatchStart").addEventListener("click",function(){
     })
     .catch(function(e){ $("batchHint").textContent="启动失败："+e.message; });
 });
-$("btnRun").addEventListener("click",function(){runJob(false);});
-$("btnForce").addEventListener("click",function(){
-  var ok=window.confirm(
-    "「全部重做」会忽略已有结果：\n"+
-    "· 重新抓取字幕\n"+
-    "· 重新总结这一天的每一条视频\n"+
-    "· 重新生成当日汇总\n\n"+
-    "比「抓取并生成」慢很多，也会重新消耗 token。确定继续吗？"
-  );
-  if(ok) runJob(true);
-});
-$("btnScanModels").addEventListener("click",function(){
-  var base=$("baseUrl").value.trim();
-  if(!base){ $("scanMsg").textContent="请先填写 Base URL"; return; }
-  $("scanMsg").textContent="扫描中…";
-  $("btnScanModels").disabled=true;
-  api("/api/llm/models",{method:"POST",headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({base_url:base, api_key:$("apiKey").value})})
-    .then(function(r){
-      S.models = r.models || [];
-      var msg = "找到 " + r.count + " 个模型，点模型框右侧 ▾ 选择";
-      if (r.vision_candidates && r.vision_candidates.length) {
-        msg += "；疑似支持图像：" + r.vision_candidates.slice(0, 3).join("、");
-      }
-      $("scanMsg").textContent = msg;
-      renderModelList("");
-      openModelPick("itemModel", document.querySelector('.modelbtn[data-for="itemModel"]'));
-      toast("已获取 " + r.count + " 个模型");
-    })
-    .catch(function(e){ $("scanMsg").textContent="扫描失败："+e.message; })
-    .then(function(){ $("btnScanModels").disabled=false; });
-});
-/* ---------------- 模型下拉（上筛选 + 下列表） ---------------- */
-function modelLabel(id) {
-  var parts = String(id).split("/");
-  return parts[parts.length - 1] || id;
-}
-
-function renderModelList(filter) {
-  var f = (filter || "").trim().toLowerCase();
-  var models = S.models || [];
-  var list = models.filter(function (m) { return !f || String(m).toLowerCase().indexOf(f) >= 0; });
-  $("modelMeta").textContent = f
-    ? "匹配 " + list.length + " / 共 " + models.length + " 个"
-    : "共 " + models.length + " 个模型，点选即可";
-  $("modelList").innerHTML = list.length
-    ? list.map(function (m) {
-        return '<button type="button" class="modelitem" data-model="' + esc(String(m)) + '">' +
-          "<b>" + esc(modelLabel(m)) + "</b><span>" + esc(String(m)) + "</span></button>";
-      }).join("")
-    : '<div class="modelempty">' + (models.length ? "没有匹配的模型" : "还没有扫描结果，先点「扫描模型」") + "</div>";
-}
-
-function openModelPick(field, anchorEl) {
-  S.modelField = field;
-  var pop = $("modelPop");
-  pop.hidden = false;
-  var width = Math.min(420, window.innerWidth - 24);
-  pop.style.width = width + "px";
-  if (anchorEl && anchorEl.getBoundingClientRect) {
-    var r = anchorEl.getBoundingClientRect();
-    var left = Math.min(r.left, window.innerWidth - width - 12);
-    var top = r.bottom + 6;
-    var height = Math.min(320, (S.models || []).length ? 320 : 160);
-    if (top + height + 40 > window.innerHeight) top = Math.max(12, r.top - height - 60);
-    pop.style.left = Math.max(12, left) + "px";
-    pop.style.top = top + "px";
-  }
-  $("modelSearch").value = "";
-  renderModelList("");
-  $("modelSearch").focus();
-}
-
-function closeModelPick() { $("modelPop").hidden = true; }
-
-function pickModel(value) {
-  var field = S.modelField || "itemModel";
-  var el = $(field);
-  if (el) { el.value = value; el.dispatchEvent(new Event("change", { bubbles: true })); }
-  closeModelPick();
-}
-
-document.addEventListener("click", function (e) {
-  var btn = e.target.closest && e.target.closest(".modelbtn");
-  if (btn) {
-    e.preventDefault(); e.stopPropagation();
-    openModelPick(btn.dataset.for, btn);
-    return;
-  }
-  var item = e.target.closest && e.target.closest(".modelitem[data-model]");
-  if (item) { pickModel(item.dataset.model); return; }
-  if (!e.target.closest || !e.target.closest("#modelPop")) closeModelPick();
-});
-
-$("modelSearch").addEventListener("input", function () { renderModelList(this.value); });
-$("modelSearch").addEventListener("keydown", function (e) {
-  if (e.key === "Enter") {
-    e.preventDefault();
-    var first = $("modelList").querySelector(".modelitem[data-model]");
-    if (first) pickModel(first.dataset.model);
-  } else if (e.key === "Escape") {
-    closeModelPick();
-  }
-});
-["itemModel", "digestModel", "visionModel"].forEach(function (id) {
-  $(id).addEventListener("focus", function () {
-    if ((S.models || []).length && $("modelPop").hidden) openModelPick(id, this);
-  });
-});
-
-$("btnSave").addEventListener("click",saveSettings);
-/* 按地址自动选格式，避免选错导致 19002 */
-/* 飞书：只需要 token，且用消息卡片呈现 */
-function syncHookFormatUI(){
-  var f=$("hookFormat").value;
-  var isFs=f==="feishu";
-  $("hookUrlLabel").textContent = isFs ? "飞书 Token / 地址" : "Webhook 地址";
-  $("hookUrl").placeholder = isFs
-    ? "a18aaede-7976-470e-bc27-287028bc0c1d（或整条 Webhook 地址）"
-    : "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...";
-  $("hookUrlHint").textContent = isFs
-    ? "只填 token 即可，程序会自动拼成 https://open.feishu.cn/open-apis/bot/v2/hook/<token>"
-    : "群机器人里复制来的完整 URL";
-  $("feishuHelp").style.display = isFs ? "" : "none";
-  $("hookReportRow").style.display = isFs ? "" : "none";
-  var secretHint = $("hookSecretHint");
-  if(isFs){
-    secretHint.textContent = "飞书机器人开了「签名校验」才需要填；没开就留空";
-  }else if(f==="dingtalk"){
-    secretHint.textContent = "钉钉机器人开了「加签」才需要填；没开就留空";
-  }else{
-    secretHint.textContent = "该平台一般不需要加签";
-  }
-}
-
-function autoPickHookFormat(){
-  var u=($("hookUrl").value||"").toLowerCase();
-  var map=[["open.feishu.cn","feishu"],["open.larksuite.com","feishu"],
-           ["qyapi.weixin.qq.com","wecom"],["oapi.dingtalk.com","dingtalk"],
-           ["hooks.slack.com","slack"]];
-  for(var i=0;i<map.length;i++){
-    if(u.indexOf(map[i][0])>=0){
-      if($("hookFormat").value!==map[i][1]){
-        $("hookFormat").value=map[i][1];
-        syncHookFormatUI();
-        $("hookTestMsg").textContent="已根据地址自动选择格式："+$("hookFormat").selectedOptions[0].textContent;
-      }
-      return;
-    }
-  }
-}
-$("hookFormat").addEventListener("change",syncHookFormatUI);
-$("hookUrl").addEventListener("input",autoPickHookFormat);
-$("hookUrl").addEventListener("blur",autoPickHookFormat);
-
-$("btnHookTest").addEventListener("click",function(){
-  var url=$("hookUrl").value.trim();
-  if(!url){ $("hookTestMsg").textContent="请先填写 Webhook 地址"; return; }
-  $("hookTestMsg").textContent="发送中…";
-  api("/api/webhook/test",{method:"POST",headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({url:url, format:$("hookFormat").value, secret:$("hookSecret").value})})
-    .then(function(r){
-      var res=r.result||{};
-      var code = res.status ? ("（HTTP "+res.status+"）") : "";
-      $("hookTestMsg").textContent = res.ok ? "✓ 发送成功" : ("✗ 失败"+code+"："+(res.detail||"未知"));
-    })
-    .catch(function(e){ $("hookTestMsg").textContent="✗ 失败："+e.message; });
-});
-$("report").addEventListener("click",function(e){
-  var fetchBtn=e.target.closest&&e.target.closest("#btnFetchThis");
-  if(fetchBtn){ runJob(false); return; }
-  var b=e.target.closest&&e.target.closest("button[data-tr]");
-  if(b){openTranscript(b.getAttribute("data-tr"));return;}
-  var fd=e.target.closest&&e.target.closest("[data-fd]");
-  if(fd){ S.filter.domain=fd.getAttribute("data-fd")||""; S.filter.topic="";
-    if(S.digest) renderReport(S.digest);
-    window.scrollTo({top:0,behavior:"smooth"}); return; }
-  var ft=e.target.closest&&e.target.closest("[data-ft]");
-  if(ft){ var t=ft.getAttribute("data-ft")||"";
-    S.filter.topic=(S.filter.topic===t?"":t);
-    if(S.digest) renderReport(S.digest);
-    window.scrollTo({top:0,behavior:"smooth"}); return; }
-});
-$("modalClose").addEventListener("click",function(){$("modal").classList.remove("on");});
-$("modal").addEventListener("click",function(e){if(e.target===this)this.classList.remove("on");});
-document.addEventListener("keydown",function(e){
-  if(e.key==="Escape")$("modal").classList.remove("on");
-});
-
-/* 主题 */
-function applyTheme(t){
-  if(t==="dark"||t==="light") document.documentElement.setAttribute("data-theme",t);
-  else document.documentElement.removeAttribute("data-theme");
-  try{localStorage.setItem("gaze-theme",t);}catch(e){}
-}
 $("btnTheme").addEventListener("click",function(){
   var cur=document.documentElement.getAttribute("data-theme");
   var sysDark=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches;

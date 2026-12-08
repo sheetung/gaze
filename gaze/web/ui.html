@@ -501,6 +501,23 @@
 #batchModal .row{margin-top:14px}
 #batchModal .row button{padding:9px 18px}
 
+/* --- 弹窗响应式 --- */
+.rangesel{min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap}
+#batchModal .rangepop{width:308px;max-width:100%}
+
+@media (max-width: 560px){
+  .modal{padding:12px}
+  #batchModal .body{max-width:100%;width:100%;padding:16px 14px;max-height:92vh}
+  #batchModal .fields .f{grid-template-columns:1fr;gap:4px;align-items:stretch}
+  #batchModal .fields .f > label{padding-top:0;font-size:12.5px}
+  #batchModal .rangepop{width:100%;padding:8px 4px 4px}
+  .rangepop .rp-day{height:34px;font-size:12.5px}
+  .rangepop .rp-week span{font-size:11px}
+  #batchModal .hint{font-size:11.5px}
+  #batchModal .row button{flex:1}
+}
+
 </style>
 </head>
 <body>

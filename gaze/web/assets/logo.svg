@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgA3" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#171c28"/>
+      <stop offset="100%" stop-color="#0b0d11"/>
+    </linearGradient>
+    <linearGradient id="playA3" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#ff6b9d"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+    <linearGradient id="refA3" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ff6b9d" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#818cf8" stop-opacity="0.02"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#bgA3)"/>
+  <line x1="112" y1="274" x2="400" y2="274" stroke="#ffffff" stroke-opacity="0.16" stroke-width="4" stroke-linecap="round"/>
+  <path d="M194 110 C194 95 211 86 224 94 L344 166 C357 174 357 192 344 200 L224 256 C211 262 194 253 194 238 Z" fill="url(#playA3)"/>
+  <path d="M194 438 C194 453 211 462 224 454 L344 382 C357 374 357 356 344 348 L224 292 C211 286 194 295 194 310 Z" fill="url(#refA3)"/>
+</svg>

@@ -35,3 +35,17 @@ def test_save_settings_reads_known_inputs():
     declared = set(re.findall(r'id="([^"]+)"', html))
     missing = ids - declared
     assert not missing, f"saveSettings 引用了不存在的元素: {sorted(missing)}"
+
+
+def test_ui_helper_functions_are_defined():
+    """被调用的辅助函数必须有定义——删代码时容易漏掉，导致整页白屏。"""
+    html = UI.read_text(encoding="utf-8")
+    required = [
+        "applyTheme", "syncHookFormatUI", "autoPickHookFormat",
+        "renderModelList", "openModelPick", "pickModel",
+        "setBusy", "renderDates", "currentDate",
+        "rpRender", "rpPick", "rpOpen", "rpRange",
+        "dpRender", "openDayPick",
+    ]
+    missing = [n for n in required if f"function {n}(" not in html]
+    assert not missing, f"以下函数被调用但没有定义: {missing}"

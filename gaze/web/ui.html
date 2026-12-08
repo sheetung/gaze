@@ -1515,6 +1515,178 @@ function renderAbout(app){
   }
 }
 
+/* ---------------- Webhook 格式联动（飞书只需要 token） ---------------- */
+function syncHookFormatUI() {
+  var sel = $("hookFormat");
+  if (!sel) return;
+  var f = sel.value || "generic";
+  var isFs = f === "feishu";
+  if ($("hookUrlLabel")) $("hookUrlLabel").textContent = isFs ? "飞书 Token / 地址" : "Webhook 地址";
+  if ($("hookUrl")) {
+    $("hookUrl").placeholder = isFs
+      ? "a18aaede-7976-470e-bc27-287028bc0c1d（或整条 Webhook 地址）"
+      : "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...";
+  }
+  if ($("hookUrlHint")) {
+    $("hookUrlHint").textContent = isFs
+      ? "只填 token 即可，程序会自动拼成 https://open.feishu.cn/open-apis/bot/v2/hook/<token>"
+      : "群机器人里复制来的完整 URL";
+  }
+  if ($("feishuHelp")) $("feishuHelp").style.display = isFs ? "" : "none";
+  if ($("hookReportRow")) $("hookReportRow").style.display = isFs ? "" : "none";
+  if ($("hookSecretHint")) {
+    if (isFs) $("hookSecretHint").textContent = "飞书机器人开了「签名校验」才需要填；没开就留空";
+    else if (f === "dingtalk") $("hookSecretHint").textContent = "钉钉机器人开了「加签」才需要填；没开就留空";
+    else $("hookSecretHint").textContent = "该平台一般不需要加签";
+  }
+}
+
+function autoPickHookFormat() {
+  var el = $("hookUrl");
+  if (!el) return;
+  var u = (el.value || "").toLowerCase();
+  var map = [["open.feishu.cn", "feishu"], ["open.larksuite.com", "feishu"],
+             ["qyapi.weixin.qq.com", "wecom"], ["oapi.dingtalk.com", "dingtalk"],
+             ["hooks.slack.com", "slack"]];
+  for (var i = 0; i < map.length; i++) {
+    if (u.indexOf(map[i][0]) >= 0) {
+      if ($("hookFormat") && $("hookFormat").value !== map[i][1]) {
+        $("hookFormat").value = map[i][1];
+        syncHookFormatUI();
+      }
+      return;
+    }
+  }
+}
+
+(function bindHookUI() {
+  if ($("hookFormat")) $("hookFormat").addEventListener("change", syncHookFormatUI);
+  if ($("hookUrl")) {
+    $("hookUrl").addEventListener("input", autoPickHookFormat);
+    $("hookUrl").addEventListener("blur", autoPickHookFormat);
+  }
+})();
+
+/* ---------------- 模型下拉（上筛选 + 下列表） ---------------- */
+function modelLabel(id) {
+  var parts = String(id).split("/");
+  return parts[parts.length - 1] || id;
+}
+
+function renderModelList(filter) {
+  var f = (filter || "").trim().toLowerCase();
+  var models = S.models || [];
+  var list = models.filter(function (m) { return !f || String(m).toLowerCase().indexOf(f) >= 0; });
+  if ($("modelMeta")) {
+    $("modelMeta").textContent = f
+      ? "匹配 " + list.length + " / 共 " + models.length + " 个"
+      : "共 " + models.length + " 个模型，点选即可";
+  }
+  if (!$("modelList")) return;
+  $("modelList").innerHTML = list.length
+    ? list.map(function (m) {
+        return '<button type="button" class="modelitem" data-model="' + esc(String(m)) + '">' +
+          "<b>" + esc(modelLabel(m)) + "</b><span>" + esc(String(m)) + "</span></button>";
+      }).join("")
+    : '<div class="modelempty">' + (models.length ? "没有匹配的模型" : "还没有扫描结果，先点「扫描模型」") + "</div>";
+}
+
+function openModelPick(field, anchorEl) {
+  S.modelField = field;
+  var pop = $("modelPop");
+  if (!pop) return;
+  pop.hidden = false;
+  var width = Math.min(420, window.innerWidth - 24);
+  pop.style.width = width + "px";
+  if (anchorEl && anchorEl.getBoundingClientRect) {
+    var r = anchorEl.getBoundingClientRect();
+    var left = Math.min(r.left, window.innerWidth - width - 12);
+    var top = r.bottom + 6;
+    if (top + 340 > window.innerHeight) top = Math.max(12, r.top - 330);
+    pop.style.left = Math.max(12, left) + "px";
+    pop.style.top = top + "px";
+  }
+  $("modelSearch").value = "";
+  renderModelList("");
+  $("modelSearch").focus();
+}
+
+function closeModelPick() { if ($("modelPop")) $("modelPop").hidden = true; }
+
+function pickModel(value) {
+  var el = $(S.modelField || "itemModel");
+  if (el) { el.value = value; el.dispatchEvent(new Event("change", { bubbles: true })); }
+  closeModelPick();
+}
+
+document.addEventListener("click", function (e) {
+  var btn = e.target.closest && e.target.closest(".modelbtn");
+  if (btn) { e.preventDefault(); e.stopPropagation(); openModelPick(btn.dataset.for, btn); return; }
+  var item = e.target.closest && e.target.closest(".modelitem[data-model]");
+  if (item) { pickModel(item.dataset.model); return; }
+  if (!e.target.closest || !e.target.closest("#modelPop")) closeModelPick();
+});
+
+if ($("modelSearch")) {
+  $("modelSearch").addEventListener("input", function () { renderModelList(this.value); });
+  $("modelSearch").addEventListener("keydown", function (e) {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      var first = $("modelList").querySelector(".modelitem[data-model]");
+      if (first) pickModel(first.dataset.model);
+    } else if (e.key === "Escape") { closeModelPick(); }
+  });
+}
+["itemModel", "digestModel", "visionModel"].forEach(function (id) {
+  var el = $(id);
+  if (el) el.addEventListener("focus", function () {
+    if ((S.models || []).length && $("modelPop").hidden) openModelPick(id, this);
+  });
+});
+
+$("btnSave").addEventListener("click", saveSettings);
+
+$("btnScanModels").addEventListener("click", function () {
+  var base = ($("baseUrl").value || "").trim();
+  if (!base) { $("scanMsg").textContent = "请先填写 Base URL"; return; }
+  $("scanMsg").textContent = "扫描中…";
+  $("btnScanModels").disabled = true;
+  api("/api/llm/models", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ base_url: base, api_key: $("apiKey").value })
+  }).then(function (r) {
+    S.models = r.models || [];
+    var msg = "找到 " + r.count + " 个模型，点模型框右侧 ▾ 选择";
+    if (r.vision_candidates && r.vision_candidates.length) {
+      msg += "；疑似支持图像：" + r.vision_candidates.slice(0, 3).join("、");
+    }
+    $("scanMsg").textContent = msg;
+    renderModelList("");
+    openModelPick("itemModel", document.querySelector('.modelbtn[data-for="itemModel"]'));
+    toast("已获取 " + r.count + " 个模型");
+  }).catch(function (e) {
+    $("scanMsg").textContent = "扫描失败：" + e.message;
+  }).then(function () {
+    $("btnScanModels").disabled = false;
+  });
+});
+
+$("btnHookTest").addEventListener("click", function () {
+  var url = ($("hookUrl").value || "").trim();
+  if (!url) { $("hookTestMsg").textContent = "请先填写 Webhook 地址"; return; }
+  $("hookTestMsg").textContent = "发送中…";
+  api("/api/webhook/test", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url: url, format: $("hookFormat").value, secret: $("hookSecret").value })
+  }).then(function (r) {
+    var res = r.result || {};
+    var code = res.status ? ("（HTTP " + res.status + "）") : "";
+    $("hookTestMsg").textContent = res.ok ? "✓ 发送成功" : ("✗ 失败" + code + "：" + (res.detail || "未知"));
+  }).catch(function (e) {
+    $("hookTestMsg").textContent = "✗ 失败：" + e.message;
+  });
+});
+
 /* ---------------- 任务 ---------------- */
 function setBusy(on){
   ["btnBatch","dateBtn"].forEach(function(id){
@@ -1761,6 +1933,12 @@ $("btnBatchStart").addEventListener("click",function(){
     })
     .catch(function(e){ $("batchHint").textContent="启动失败："+e.message; });
 });
+function applyTheme(mode){
+  if (mode === "dark") document.documentElement.setAttribute("data-theme", "dark");
+  else document.documentElement.removeAttribute("data-theme");
+  try { localStorage.setItem("gaze-theme", mode); } catch (e) {}
+}
+
 $("btnTheme").addEventListener("click",function(){
   var cur=document.documentElement.getAttribute("data-theme");
   var sysDark=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches;

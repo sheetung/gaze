@@ -348,8 +348,16 @@ def load_config(path: str | Path | None = None, *, overrides: Mapping[str, Any] 
         resolved = Path(path)
         if not resolved.exists():
             raise ConfigError(f"配置文件不存在：{resolved}")
-    elif Path("config.toml").exists():
-        resolved = Path("config.toml")
+    else:
+        # 与网页面板保持同一优先级：GAZE_CONFIG_PATH > ./config.toml > 默认值。
+        # 否则容器里会出现「面板保存了、CLI 读不到」的割裂。
+        env_path = os.environ.get("GAZE_CONFIG_PATH")
+        if env_path:
+            candidate = Path(env_path).expanduser()
+            if candidate.is_file():
+                resolved = candidate
+        if resolved is None and Path("config.toml").is_file():
+            resolved = Path("config.toml")
 
     if resolved is not None:
         if _toml is None:  # pragma: no cover

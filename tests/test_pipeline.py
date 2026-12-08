@@ -1086,6 +1086,22 @@ def test_config_defaults_without_file(tmp_path: Path, monkeypatch):
     assert cfg.llm.api_key == ""
 
 
+def test_config_respects_gaze_config_path(tmp_path, monkeypatch):
+    """CLI 必须和面板读同一个配置文件（容器里配置在挂载目录）。"""
+    env_cfg = tmp_path / "env_config.toml"
+    env_cfg.write_text('[llm]\nitem_model = "from-env-path"\n', encoding="utf-8")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GAZE_CONFIG_PATH", str(env_cfg))
+    cfg = load_config()
+    assert cfg.llm.item_model == "from-env-path"
+
+    # 环境变量指向不存在的文件时，退回默认值而不是报错
+    monkeypatch.setenv("GAZE_CONFIG_PATH", str(tmp_path / "missing.toml"))
+    cfg2 = load_config()
+    assert cfg2.llm.item_model != "from-env-path"
+
+
 def test_config_web_allow_lan(tmp_path: Path):
     cfg_file = tmp_path / "config.toml"
     cfg_file.write_text("[web]\nallow_lan = true\nport = 9000\n", encoding="utf-8")

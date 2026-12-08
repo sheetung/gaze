@@ -477,6 +477,20 @@
   .rp-link{border:none;background:transparent;color:var(--accent);cursor:pointer;
     font-size:12.5px;padding:4px 6px}
 
+/* --- 日历排版修正：数字居中、格子等高、等宽数字 --- */
+.rangepop{width:308px;padding:14px 12px 10px}
+.rangepop .rp-head{margin-bottom:10px;padding:0 2px}
+.rangepop .rp-week{gap:4px;margin-bottom:6px}
+.rangepop .rp-week span{display:block;text-align:center;line-height:1;
+  font-size:11.5px;font-weight:600;letter-spacing:0}
+.rangepop .rp-grid{gap:4px}
+.rangepop .rp-day{display:flex;align-items:center;justify-content:center;
+  width:100%;height:36px;padding:0;margin:0;box-sizing:border-box;
+  font-size:13px;line-height:1;border-radius:9px;
+  font-variant-numeric:tabular-nums;font-feature-settings:"tnum"}
+.rangepop .rp-day:disabled{cursor:not-allowed}
+.rangepop .rp-foot{margin-top:12px;padding:0 2px;align-items:center}
+
 </style>
 </head>
 <body>

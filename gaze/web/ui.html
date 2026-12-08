@@ -417,6 +417,37 @@
     pointer-events:none;transition:all .25s ease;z-index:99;box-shadow:var(--shadow-lg)
   }
   .toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
+  /* ---- 日期区间选择器 ---- */
+  .rangewrap{position:relative}
+  .rangesel{min-width:260px;text-align:left;padding:9px 12px;border-radius:10px;
+    border:1px solid var(--line);background:var(--surface);color:var(--text);
+    cursor:pointer;font-size:13.5px}
+  .rangesel:hover{border-color:var(--accent)}
+  .rangepop{position:absolute;z-index:60;top:calc(100% + 8px);left:0;width:292px;
+    background:var(--surface);border:1px solid var(--line);border-radius:14px;
+    box-shadow:var(--shadow-lg);padding:12px}
+  .rp-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+  .rp-title{font-weight:700;font-size:13.5px}
+  .rp-nav{border:none;background:transparent;color:var(--muted);cursor:pointer;
+    font-size:15px;padding:4px 8px;border-radius:8px}
+  .rp-nav:hover{background:var(--line-soft);color:var(--text)}
+  .rp-week{display:grid;grid-template-columns:repeat(7,1fr);font-size:11.5px;
+    color:var(--muted);text-align:center;margin-bottom:4px}
+  .rp-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:2px}
+  .rangepop .rp-day{border:none;background:transparent;color:var(--text);
+    font-size:12.5px;padding:7px 0;border-radius:8px;cursor:pointer;text-align:center}
+  .rangepop .rp-day:hover{background:var(--line-soft)}
+  .rangepop .rp-day.muted{color:var(--muted);opacity:.35}
+  .rangepop .rp-day.inrange{background:var(--accent-soft)!important}
+  .rangepop .rp-day.edge{background:var(--accent)!important;color:#fff!important;font-weight:600}
+  .rangepop .rp-day.today{outline:1px dashed var(--accent)}
+  /* 弹窗里的日历改为内联展开，避免被滚动区域裁切 */
+  #batchModal .rangepop{position:static;width:100%;margin-top:10px;
+    box-shadow:none;border-color:var(--line-soft);padding:10px 0 0}
+  .rp-foot{display:flex;justify-content:space-between;margin-top:10px}
+  .rp-link{border:none;background:transparent;color:var(--accent);cursor:pointer;
+    font-size:12.5px;padding:4px 6px}
+
 </style>
 </head>
 <body>
@@ -665,8 +696,26 @@
   <div class="muted" style="font-size:12.5px;margin-bottom:14px">
     逐日抓取观看记录并生成日报。没抓过的日期会自动补抓。</div>
   <div class="fields">
-    <div class="f"><label>起始日期</label><div class="ctl"><input type="date" id="batchFrom"></div></div>
-    <div class="f"><label>结束日期</label><div class="ctl"><input type="date" id="batchTo"></div></div>
+    <div class="f"><label>日期区间</label><div class="ctl">
+      <div class="rangewrap">
+        <button type="button" id="rangeTrigger" class="rangesel">选择日期区间</button>
+        <div id="rangePop" class="rangepop" hidden>
+          <div class="rp-head">
+            <button type="button" id="rpPrev" class="rp-nav">←</button>
+            <span id="rpTitle" class="rp-title"></span>
+            <button type="button" id="rpNext" class="rp-nav">→</button>
+          </div>
+          <div class="rp-week"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
+          <div class="rp-grid" id="rpGrid"></div>
+          <div class="rp-foot">
+            <button type="button" id="rpClear" class="rp-link">清除</button>
+            <button type="button" id="rpToday" class="rp-link">今天</button>
+          </div>
+        </div>
+        <input type="hidden" id="batchFrom"><input type="hidden" id="batchTo">
+      </div>
+      <div class="hint">点一下选<b>开始</b>，点第二下选<b>结束</b>；再点会顶掉最早那次（只保留最近两次点击）。跨月可用 ← → 翻页。</div>
+    </div></div>
     <div class="f"><label>覆盖已生成</label><div class="ctl">
       <label class="switch"><input type="checkbox" id="batchForce">
         <span class="track"></span><span>忽略缓存，重新总结</span></label></div></div>
@@ -1436,15 +1485,112 @@ $("dateInput").addEventListener("change",function(){
   S.filter.domain="";S.filter.topic="";
   if(this.value) loadDigest(this.value);
 });
-$("btnBatch").addEventListener("click",function(){
-  var base=currentDate()||new Date().toISOString().slice(0,10);
-  if(!$("batchTo").value){
-    $("batchFrom").value=base;
-    $("batchTo").value=base;
+/* ---------------- 自绘日期区间日历 ----------------
+   语义：只保留「最近两次点击」——
+   点1 = 开始；点2 = 结束（自动按大小排序）；
+   点3 顶掉点1（点2 变开始，点3 变结束），依此类推。 */
+var RP = { y: 0, m: 0, clicks: [] };
+
+function rpPad(n) { return (n < 10 ? "0" : "") + n; }
+function rpKey(y, m, d) { return y + "-" + rpPad(m + 1) + "-" + rpPad(d); }
+function rpParse(s) {
+  var p = (s || "").split("-");
+  return p.length === 3 ? { y: +p[0], m: +p[1] - 1, d: +p[2] } : null;
+}
+
+/* 返回 [开始, 结束]（按日期先后排序，未选完时结束为空） */
+function rpRange() {
+  if (!RP.clicks.length) return ["", ""];
+  if (RP.clicks.length === 1) return [RP.clicks[0], ""];
+  var a = RP.clicks[0], b = RP.clicks[1];
+  return a <= b ? [a, b] : [b, a];
+}
+
+function rpLabel() {
+  var r = rpRange(), a = r[0], b = r[1];
+  if (!a) return "选择日期区间";
+  if (!b) return a + " → 请选择结束";
+  var days = Math.round((new Date(b) - new Date(a)) / 86400000) + 1;
+  return a + " → " + b + "（" + days + " 天）";
+}
+
+function rpRender() {
+  $("rpTitle").textContent = RP.y + "年" + (RP.m + 1) + "月";
+  var first = new Date(RP.y, RP.m, 1);
+  var offset = (first.getDay() + 6) % 7;            // 周一为第一列
+  var days = new Date(RP.y, RP.m + 1, 0).getDate();
+  var r = rpRange(), a = r[0], b = r[1];
+  var now = new Date();
+  var tk = rpKey(now.getFullYear(), now.getMonth(), now.getDate());
+  var html = "";
+  for (var i = 0; i < offset; i++) html += '<span class="rp-day muted"></span>';
+  for (var d = 1; d <= days; d++) {
+    var k = rpKey(RP.y, RP.m, d);
+    var cls = "rp-day";
+    if (a && b && k > a && k < b) cls += " inrange";
+    if (k === a || k === b) cls += " edge";
+    if (k === tk) cls += " today";
+    html += '<button type="button" class="' + cls + '" data-day="' + k + '">' + d + "</button>";
   }
-  $("batchHint").textContent="";
-  $("batchModal").classList.add("on");
+  $("rpGrid").innerHTML = html;
+  $("rangeTrigger").textContent = rpLabel();
+  $("batchFrom").value = a || "";
+  $("batchTo").value = a ? (b || a) : "";
+}
+
+/* 关键：只保留最近两次点击 */
+function rpPick(k) {
+  RP.clicks.push(k);
+  if (RP.clicks.length > 2) RP.clicks.shift();
+  rpRender();
+}
+
+function rpOpen() {
+  var last = RP.clicks.length ? RP.clicks[RP.clicks.length - 1] : "";
+  var base = last ? rpParse(last) : null;
+  var now = new Date();
+  RP.y = base ? base.y : now.getFullYear();
+  RP.m = base ? base.m : now.getMonth();
+  $("rangePop").hidden = false;
+  rpRender();
+}
+
+$("rangeTrigger").addEventListener("click", function (e) {
+  e.stopPropagation();
+  if ($("rangePop").hidden) rpOpen(); else $("rangePop").hidden = true;
 });
+$("rangePop").addEventListener("click", function (e) { e.stopPropagation(); });
+document.addEventListener("click", function () {
+  if (!$("rangePop").hidden) $("rangePop").hidden = true;
+});
+$("rpPrev").addEventListener("click", function () {
+  RP.m--; if (RP.m < 0) { RP.m = 11; RP.y--; } rpRender();
+});
+$("rpNext").addEventListener("click", function () {
+  RP.m++; if (RP.m > 11) { RP.m = 0; RP.y++; } rpRender();
+});
+$("rpGrid").addEventListener("click", function (e) {
+  var b = e.target.closest("button[data-day]");
+  if (b) rpPick(b.dataset.day);
+});
+$("rpClear").addEventListener("click", function () {
+  RP.clicks = []; rpRender();
+});
+$("rpToday").addEventListener("click", function () {
+  var n = new Date();
+  RP.clicks = [rpKey(n.getFullYear(), n.getMonth(), n.getDate())];
+  RP.y = n.getFullYear(); RP.m = n.getMonth(); rpRender();
+});
+
+$("btnBatch").addEventListener("click", function (e) {
+  if (e && e.stopPropagation) e.stopPropagation();   // 别让 document 的关闭逻辑立刻收起日历
+  var base = currentDate() || new Date().toISOString().slice(0, 10);
+  if (!RP.clicks.length) RP.clicks = [base, base];   // 默认：当前选中日 → 单日
+  $("batchHint").textContent = "";
+  $("batchModal").classList.add("on");
+  rpOpen();                                          // 打开弹窗就把日历展开
+});
+
 $("batchClose").addEventListener("click",function(){
   $("batchModal").classList.remove("on");
 });

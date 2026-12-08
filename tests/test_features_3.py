@@ -127,3 +127,16 @@ def test_plan_timestamps_uses_scene_points_within_budget():
     for scene in (60, 180, 360, 540):
         assert any(abs(p - scene) < 0.01 for p in points)
     assert points == sorted(points)
+
+
+def test_batch_range_keeps_last_two_clicks():
+    """区间选择只保留最近两次点击（第 3 下顶掉第 1 下）。"""
+    from pathlib import Path
+
+    html = (Path(__file__).resolve().parent.parent / "gaze" / "web" / "ui.html").read_text(
+        encoding="utf-8")
+    assert "RP.clicks.push(k)" in html
+    assert "RP.clicks.length > 2" in html
+    assert "RP.clicks.shift()" in html
+    # 区间按大小排序后再展示
+    assert "a <= b ? [a, b] : [b, a]" in html

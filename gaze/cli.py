@@ -123,6 +123,29 @@ async def _cmd_run(config: Config, date: str | None, force: bool, no_ingest: boo
     return 0
 
 
+def _demo_target_has_real_data(config: Config) -> int:
+    """返回目标库里「非演示」观看记录的数量。"""
+    try:
+        from .store import Store
+
+        if not config.db_path.exists():
+            return 0
+        store = Store(config.db_path)
+        try:
+            from .demo import DEMO_BVID_PREFIX
+
+            with store._lock:
+                row = store._conn.execute(
+                    "SELECT COUNT(*) AS n FROM watch_events WHERE bvid NOT LIKE ?",
+                    (DEMO_BVID_PREFIX + "%",),
+                ).fetchone()
+            return int(row["n"] or 0)
+        finally:
+            store.close()
+    except Exception:
+        return 0
+
+
 async def _cmd_demo(config: Config, out_dir: str | None) -> int:
     """离线跑通全链路：预置历史 + 预置单条总结 → 生成真实排版的日报。
 
@@ -136,6 +159,19 @@ async def _cmd_demo(config: Config, out_dir: str | None) -> int:
         config.data_dir = Path(out_dir).resolve()
         config.data_dir.mkdir(parents=True, exist_ok=True)
     config.ensure_dirs()
+
+    # 护栏：演示数据是虚构的，绝不能混进真实库
+    protected = _demo_target_has_real_data(config)
+    if protected:
+        print(
+            "拒绝写入：这个数据目录里已经有真实观看记录（"
+            f"{protected} 条）。\n"
+            "演示数据是虚构的，混进去会污染画像（会出现「示例XX」的 UP 主）。\n"
+            "请换一个空目录，例如：\n"
+            "  python -m gaze.cli demo --out ./demo-data\n"
+            f"（当前目录：{config.data_dir}）"
+        )
+        return 2
 
     fixtures = build_demo_fixtures(config.timezone)
     with _service(config) as service:

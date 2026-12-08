@@ -14,6 +14,9 @@ from zoneinfo import ZoneInfo
 
 DEMO_DATE_OFFSET = 1  # 昨天
 
+# 演示数据的 bvid 统一前缀：既便于识别，也用于「不许污染真实库」的护栏
+DEMO_BVID_PREFIX = "BV1" + "demo"
+
 
 def _ts(tz: ZoneInfo, day: int, hour: int, minute: int) -> int:
     base = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0)

@@ -51,6 +51,14 @@ fnpack build --directory fnos/fnos-app
 
 产物是当前目录下的 `Gaze.fpk`。
 
+Windows 上 `fnpack cert import` 会往 `%APPDATA%\fnpack` 写证书，遇到权限问题时可直接在打包时指定密钥：
+
+```powershell
+fnpack build --key .\developer.key --cert .\developer.crt --directory fnos/fnos-app
+```
+
+签好名的包会多出 `META-INF/`（`developer.crt` + `signature.json`），可用于正常安装。
+
 > Windows 上如果报 `Create tmp dir ... Access is denied`，把 `TEMP`/`TMP` 指到一个可写目录再执行。
 
 ## 签名证书

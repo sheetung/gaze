@@ -18,7 +18,9 @@ import mimetypes
 import threading
 import time
 import traceback
+import urllib.error
 import urllib.parse
+import urllib.request
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -56,6 +58,20 @@ _CONFIG_HEADER = """gaze 配置
 由 Web 面板保存。此文件含敏感信息（Cookie / API Key），已在 .gitignore 中排除。
 如需把密钥放到环境变量，删掉对应行并设置 BILI_SESSDATA / GAZE_LLM_API_KEY 即可。
 """
+
+
+def _extract_models(payload: object) -> list[str]:
+    """从 OpenAI 兼容的 /models 响应里取出模型 id 列表。"""
+    raw = payload.get("data") if isinstance(payload, dict) else payload
+    models: list[str] = []
+    for item in raw or []:
+        if isinstance(item, dict):
+            mid = item.get("id") or item.get("model")
+            if mid:
+                models.append(str(mid))
+        elif isinstance(item, str):
+            models.append(item)
+    return sorted(set(models))
 
 
 def _date_range(from_date: str, to_date: str, limit: int = 60) -> list[str]:
@@ -607,6 +623,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        # 每个请求用独立连接：避免 keep-alive 下请求体/响应错位导致卡死
+        self.send_header("Connection", "close")
+        self.close_connection = True
         self.end_headers()
         self.wfile.write(body)
 
@@ -721,6 +740,8 @@ class Handler(BaseHTTPRequestHandler):
         except ConfigError as exc:
             self._error(str(exc), 400)
         except Exception as exc:  # pragma: no cover - 兜底
+            # 把真实原因打到 stderr，方便在容器日志/终端里定位
+            print("[ERROR] " + traceback.format_exc(limit=6), flush=True)
             self._error(f"服务端错误：{exc}", 500)
 
     def do_POST(self) -> None:  # noqa: N802
@@ -749,6 +770,66 @@ class Handler(BaseHTTPRequestHandler):
                     self._json(payload)
                 finally:
                     store.close()
+                return
+            if path == "/api/llm/models":
+                # 注意：body 已在 do_POST 开头读过，这里直接复用；
+                # 再调一次 _read_json() 会因无字节可读而永久阻塞。
+
+                cfg = _load_cfg()
+                base = str(body.get("base_url") or cfg.llm.base_url or "").rstrip("/")
+                key = str(body.get("api_key") or "") or cfg.llm.api_key
+                if not base:
+                    self._error("请先填写 Base URL")
+                    return
+                if not key:
+                    self._error("请先填写 API Key（或先在设置里保存）")
+                    return
+
+                url = base + "/models"
+                request = urllib.request.Request(
+                    url, headers={"Authorization": f"Bearer {key}"}
+                )
+                # 本地/回环地址必须绕开系统代理，否则会把 127.0.0.1 交给代理去解析
+                host = (urllib.parse.urlparse(url).hostname or "").lower()
+                try:
+                    if host in ("127.0.0.1", "localhost", "::1"):
+                        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                        with opener.open(request, timeout=15) as resp:
+                            raw_bytes = resp.read()
+                    else:
+                        with urllib.request.urlopen(request, timeout=15) as resp:
+                            raw_bytes = resp.read()
+                except urllib.error.HTTPError as exc:
+                    if exc.code == 401:
+                        self._error("鉴权失败（HTTP 401）：API Key 不对")
+                    else:
+                        detail = ""
+                        try:
+                            detail = exc.read()[:200].decode("utf-8", "replace")
+                        except Exception:
+                            pass
+                        self._error(f"上游返回 HTTP {exc.code}: {detail}")
+                    return
+                except Exception as exc:
+                    self._error(f"连接失败：{type(exc).__name__}: {exc}")
+                    return
+
+                try:
+                    payload = json.loads(raw_bytes.decode("utf-8"))
+                except (ValueError, UnicodeDecodeError):
+                    self._error("返回不是 JSON，可能不是 OpenAI 兼容端点")
+                    return
+
+                models = _extract_models(payload)
+                if not models:
+                    self._error("端点没有返回任何模型")
+                    return
+
+                vision_hints = [m for m in models if any(
+                    k in m.lower() for k in ("vl", "vision", "4o", "omni", "gemini", "glm-4v")
+                )]
+                self._json({"ok": True, "models": models, "count": len(models),
+                            "vision_candidates": vision_hints})
                 return
             if path == "/api/webhook/test":
                 cfg, store = _store_and_config()
@@ -819,6 +900,7 @@ class Handler(BaseHTTPRequestHandler):
         except ConfigError as exc:
             self._error(str(exc), 400)
         except Exception as exc:  # pragma: no cover
+            print("[ERROR] " + traceback.format_exc(limit=6), flush=True)
             self._error(f"服务端错误：{exc}", 500)
 
 

@@ -1102,6 +1102,16 @@ def test_config_respects_gaze_config_path(tmp_path, monkeypatch):
     assert cfg2.llm.item_model != "from-env-path"
 
 
+def test_extract_models_handles_shapes():
+    from gaze.web.app import _extract_models
+
+    assert _extract_models({"data": [{"id": "b"}, {"id": "a"}]}) == ["a", "b"]
+    assert _extract_models([{"model": "x"}]) == ["x"]
+    assert _extract_models({"data": ["m1", "m1", "m2"]}) == ["m1", "m2"]
+    assert _extract_models({}) == []
+    assert _extract_models(None) == []
+
+
 def test_date_range_expands_inclusive():
     from gaze.web.app import _date_range
 

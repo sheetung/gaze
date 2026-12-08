@@ -524,14 +524,24 @@
           <h2>大模型</h2>
           <div class="desc">任何 OpenAI 兼容端点都可以：DeepSeek / 硅基流动 / 通义 / 本地 Ollama。</div>
           <div class="fields">
-            <div class="f"><label>Base URL</label><div class="ctl"><input type="text" id="baseUrl"></div></div>
+            <div class="f"><label>Base URL</label><div class="ctl">
+              <div style="display:flex;gap:8px;align-items:center">
+                <input type="text" id="baseUrl" style="flex:1">
+                <button id="btnScanModels" class="ghost" style="white-space:nowrap">扫描模型</button>
+              </div>
+              <div class="hint" id="scanMsg">填好 Key 后点「扫描模型」，下面的模型框就能直接选</div></div></div>
             <div class="f"><label>API Key</label><div class="ctl">
               <input type="password" id="apiKey" placeholder="留空表示不修改">
               <div class="hint" id="apiKeyHint"></div></div></div>
-            <div class="f"><label>单条总结模型</label><div class="ctl"><input type="text" id="itemModel"></div></div>
-            <div class="f"><label>整日汇总模型</label><div class="ctl"><input type="text" id="digestModel"></div></div>
+            <div class="f"><label>单条总结模型</label><div class="ctl">
+              <input type="text" id="itemModel" list="llmModels" autocomplete="off"></div></div>
+            <div class="f"><label>整日汇总模型</label><div class="ctl">
+              <input type="text" id="digestModel" list="llmModels" autocomplete="off"></div></div>
             <div class="f"><label>多模态模型</label><div class="ctl">
-              <input type="text" id="visionModel" placeholder="留空则不启用画面采样"></div></div>
+              <input type="text" id="visionModel" list="llmModels" autocomplete="off"
+                     placeholder="留空则不启用画面采样">
+              <div class="hint">需要支持图像输入；扫描结果无法区分，请自行判断</div></div></div>
+            <datalist id="llmModels"></datalist>
             <div class="f"><label>temperature</label><div class="ctl">
               <input type="number" id="temperature" step="0.05" min="0" max="2" style="max-width:110px"></div></div>
           </div>
@@ -1435,6 +1445,28 @@ $("btnForce").addEventListener("click",function(){
     "比「抓取并生成」慢很多，也会重新消耗 token。确定继续吗？"
   );
   if(ok) runJob(true);
+});
+$("btnScanModels").addEventListener("click",function(){
+  var base=$("baseUrl").value.trim();
+  if(!base){ $("scanMsg").textContent="请先填写 Base URL"; return; }
+  $("scanMsg").textContent="扫描中…";
+  $("btnScanModels").disabled=true;
+  api("/api/llm/models",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({base_url:base, api_key:$("apiKey").value})})
+    .then(function(r){
+      var dl=$("llmModels");
+      dl.innerHTML=(r.models||[]).map(function(m){
+        return '<option value="'+esc(m)+'"></option>';
+      }).join("");
+      var msg="找到 "+r.count+" 个模型，点模型框即可选择";
+      if(r.vision_candidates&&r.vision_candidates.length){
+        msg+="；疑似支持图像："+r.vision_candidates.slice(0,3).join("、");
+      }
+      $("scanMsg").textContent=msg;
+      toast("已获取 "+r.count+" 个模型");
+    })
+    .catch(function(e){ $("scanMsg").textContent="扫描失败："+e.message; })
+    .then(function(){ $("btnScanModels").disabled=false; });
 });
 $("btnSave").addEventListener("click",saveSettings);
 /* 按地址自动选格式，避免选错导致 19002 */

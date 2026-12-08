@@ -75,8 +75,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "vision": {
         "enabled": True,
-        "max_frames": 12,
-        "min_interval_sec": 20,
+        # 采样间隔（秒）：0.1 表示每 0.1 秒一张，2 表示每 2 秒一张
+        "sample_interval_sec": 2.0,
+        # 兜底上限：长视频按间隔会算出成千上万张，必须截断
+        "max_frames": 300,
         "scene_detect": True,
         "frame_long_edge": 720,
         "frames_per_request": 4,
@@ -225,7 +227,7 @@ class ASRSettings:
 class VisionSettings:
     enabled: bool
     max_frames: int
-    min_interval_sec: int
+    sample_interval_sec: float
     scene_detect: bool
     frame_long_edge: int
     frames_per_request: int
@@ -342,6 +344,7 @@ def load_config(path: str | Path | None = None, *, overrides: Mapping[str, Any] 
         调用方直接覆盖的字典（测试/CLI 参数用），优先级最高。
     """
     data = copy.deepcopy(DEFAULT_CONFIG)
+    file_vision: dict = {}      # 配置文件里 [vision] 的原始内容（未合并默认值）
 
     resolved: Path | None = None
     if path is not None:
@@ -363,7 +366,9 @@ def load_config(path: str | Path | None = None, *, overrides: Mapping[str, Any] 
         if _toml is None:  # pragma: no cover
             raise ConfigError("当前 Python 缺少 tomllib/tomli，无法读取 TOML 配置")
         with resolved.open("rb") as fh:
-            data = _deep_merge(data, _toml.load(fh))
+            loaded = _toml.load(fh)
+        file_vision = (loaded.get("vision") or {}) if isinstance(loaded, dict) else {}
+        data = _deep_merge(data, loaded)
         # 相对 data_dir 以配置文件所在目录为基准
         base = resolved.parent
     else:
@@ -436,10 +441,15 @@ def load_config(path: str | Path | None = None, *, overrides: Mapping[str, Any] 
     )
 
     v_raw = data["vision"]
+    # 旧配置里 max_frames 的语义是「整片总张数」（常见 10~12），
+    # 换成按间隔采样后会变成严重瓶颈。没有新字段就视为旧配置，用新的默认上限。
+    legacy_vision = "sample_interval_sec" not in file_vision
+    cap_value = 300 if legacy_vision else _as_int(v_raw.get("max_frames"), 300)
+
     vision = VisionSettings(
         enabled=_as_bool(v_raw.get("enabled"), True),
-        max_frames=max(1, min(48, _as_int(v_raw.get("max_frames"), 12))),
-        min_interval_sec=max(1, _as_int(v_raw.get("min_interval_sec"), 20)),
+        max_frames=max(1, min(2000, cap_value)),
+        sample_interval_sec=max(0.1, _as_float(v_raw.get("sample_interval_sec"), 2.0)),
         scene_detect=_as_bool(v_raw.get("scene_detect"), True),
         frame_long_edge=max(256, _as_int(v_raw.get("frame_long_edge"), 720)),
         frames_per_request=max(1, _as_int(v_raw.get("frames_per_request"), 4)),

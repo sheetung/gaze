@@ -160,36 +160,42 @@ def plan_timestamps(
     *,
     watched_seconds: int = 0,
 ) -> list[float]:
-    """决定在哪些时间点取帧。
+    """按「采样间隔」选点：每 sample_interval_sec 秒取一帧。
 
-    * 跳过片头 5% 与片尾 5%（通常是片头和结尾卡），除非视频很短；
-    * 均匀分布受 ``max_frames`` 与 ``min_interval_sec`` 双重约束；
-    * 若用户实际只看了前 X 秒，则前半段加密采样，后半段保留少量覆盖。
+    跳过片头 3% 与片尾 3%（通常是片头动画和结尾卡），
+    再用 ``max_frames`` 兜底——否则 30 分钟视频按 0.1s 采样会算出上万张，
+    既跑不动也会把 token 烧穿。
     """
     if duration <= 0:
         return []
+
+    step = max(0.1, float(settings.sample_interval_sec or 2.0))
     start = duration * 0.03
     end = duration * 0.97
     span = max(1.0, end - start)
-    interval = max(settings.min_interval_sec, span / settings.max_frames)
+
     points: list[float] = []
     cursor = start
-    while cursor < end and len(points) < settings.max_frames:
-        points.append(round(cursor, 1))
-        cursor += interval
-    if not points:
-        points = [duration * 0.5]
+    # 浮点累加容易漂移，用序号乘步长更稳
+    index = 0
+    while True:
+        cursor = start + index * step
+        if cursor >= end or len(points) >= settings.max_frames:
+            break
+        points.append(round(cursor, 2))
+        index += 1
 
-    effective = watched_seconds or duration
-    if 0 < effective < duration * 0.9:
-        # 用户实际看到的部分补两个点（中段 + 末尾），让总结更贴近真实观看
-        extra = [effective * 0.5, max(1.0, effective - 5)]
-        merged = sorted({*points, *(round(p, 1) for p in extra)})
-        # 超限时优先保留靠近“实际观看段”的点
-        if len(merged) > settings.max_frames:
-            merged.sort(key=lambda p: (abs(p - effective / 2), p))
-            merged = sorted(merged[: settings.max_frames])
-        points = merged
+    if not points:
+        points = [round(span / 2 + start, 2)]
+
+    # 用户只看了前一段时，在实际看过的地方补几个点（当作“重点区域”）
+    if 0 < watched_seconds < duration * 0.9 and len(points) < settings.max_frames:
+        extra = [watched_seconds * 0.4, watched_seconds * 0.8]
+        for ts in extra:
+            if ts >= start and all(abs(ts - p) > step for p in points):
+                points.append(round(ts, 2))
+        points = sorted(set(points))[: settings.max_frames]
+
     return points
 
 

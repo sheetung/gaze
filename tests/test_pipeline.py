@@ -341,7 +341,7 @@ def test_split_chunks_short_text_returns_single_chunk():
 def test_plan_timestamps_respects_limits():
     from gaze.config import VisionSettings
 
-    cfg = VisionSettings(enabled=True, max_frames=8, min_interval_sec=20, scene_detect=True,
+    cfg = VisionSettings(enabled=True, max_frames=8, sample_interval_sec=2.0, scene_detect=True,
                          frame_long_edge=720, frames_per_request=4,
                          run_when_transcript_chars_below=1500,
                          run_when_subtitle_coverage_below=0.45)
@@ -354,12 +354,38 @@ def test_plan_timestamps_respects_limits():
 def test_plan_timestamps_samples_partially_watched_region():
     from gaze.config import VisionSettings
 
-    cfg = VisionSettings(enabled=True, max_frames=6, min_interval_sec=60, scene_detect=True,
+    cfg = VisionSettings(enabled=True, max_frames=6, sample_interval_sec=60.0, scene_detect=True,
                          frame_long_edge=720, frames_per_request=4,
                          run_when_transcript_chars_below=1500,
                          run_when_subtitle_coverage_below=0.45)
     points = plan_timestamps(3600, cfg, watched_seconds=300)
     assert any(p <= 300 for p in points)
+
+
+def test_plan_timestamps_uses_seconds_interval():
+    """间隔语义：2s 表示每 2 秒一张，数量随片长增长（不超上限）。"""
+    from gaze.config import VisionSettings
+
+    def make(cap: int, step: float) -> VisionSettings:
+        return VisionSettings(
+            enabled=True, max_frames=cap, sample_interval_sec=step,
+            scene_detect=True, frame_long_edge=720, frames_per_request=4,
+            run_when_transcript_chars_below=1500,
+            run_when_subtitle_coverage_below=0.45,
+        )
+
+    # 60 秒视频按 2s → 约 28 张（有效区间 94%）
+    pts = plan_timestamps(60, make(600, 2.0))
+    assert 26 <= len(pts) <= 30
+
+    # 同样 60 秒按 0.5s → 约 113 张
+    pts2 = plan_timestamps(60, make(600, 0.5))
+    assert 100 <= len(pts2) <= 120
+
+    # 上限截断：20 分钟按 0.1s 理论上万张，必须截到 60
+    pts3 = plan_timestamps(1200, make(60, 0.1))
+    assert len(pts3) == 60
+    assert pts3 == sorted(pts3)
 
 
 def test_align_transcript_picks_nearest_segment():
@@ -1166,7 +1192,7 @@ def test_config_file_overrides_and_relative_data_dir(tmp_path: Path):
     assert cfg.llm.item_model == "m1"
     assert cfg.digest.max_videos_per_day == 5
     # 未写的段落仍取默认值
-    assert cfg.vision.max_frames == 12
+    assert cfg.vision.max_frames == 300
 
 
 # ----------------------------------------------------------------- 端到端

@@ -553,13 +553,16 @@
           <div class="fields">
             <div class="f"><label>画面采样</label><div class="ctl">
               <label class="switch"><input type="checkbox" id="visionEnabled"><span class="track"></span><span>正文不足时抽帧理解</span></label></div></div>
-            <div class="f"><label>每视频最多帧数</label><div class="ctl">
-              <input type="number" id="maxFrames" min="1" max="48" style="max-width:110px">
-              <div class="hint"><b>整片最多抽几张</b>，不是每秒；10 表示整片均匀抽 10 张。
-                实际张数还受下面「最小间隔」限制。</div></div></div>
-            <div class="f"><label>最小采样间隔（秒）</label><div class="ctl">
-              <input type="number" id="minInterval" min="1" max="600" style="max-width:110px">
-              <div class="hint">两张帧之间至少隔这么久；短视频靠它兜底，避免密集抽帧白烧 token</div></div></div>
+            <div class="f"><label>采样间隔（秒）</label><div class="ctl">
+              <input type="number" id="sampleInterval" min="0.1" max="600" step="0.1"
+                     style="max-width:120px">
+              <div class="hint"><b>每隔这么多秒抽一张</b>。填 <code>2</code> = 每 2 秒一张；
+                填 <code>0.1</code> = 每 0.1 秒一张（非常密，慎用）。</div></div></div>
+            <div class="f"><label>上限张数</label><div class="ctl">
+              <input type="number" id="maxFrames" min="1" max="2000" style="max-width:110px">
+              <div class="hint">硬性上限，防止长视频按间隔算出成千上万张把 token 烧穿</div></div></div>
+            <div class="f"><label>预计张数</label><div class="ctl">
+              <div class="hint" id="frameEstimate" style="font-size:13px">—</div></div></div>
             <div class="f"><label>帧长边（像素）</label><div class="ctl">
               <input type="number" id="frameEdge" min="256" max="2048" step="64" style="max-width:110px">
               <div class="hint">送模型前缩到这个尺寸；越小越省 token，但细节会丢</div></div></div>
@@ -1220,8 +1223,9 @@ function fillSettings(c){
   $("temperature").value=c.llm.temperature;
   $("visionEnabled").checked=!!c.vision.enabled;
   $("maxFrames").value=c.vision.max_frames;
-  $("minInterval").value=c.vision.min_interval_sec||20;
+  $("sampleInterval").value=c.vision.sample_interval_sec||2;
   $("frameEdge").value=c.vision.frame_long_edge||720;
+  updateFrameEstimate();
   $("window").value=c.digest.window;
   $("maxVideos").value=c.digest.max_videos_per_day;
   $("includeTrend").checked=!!c.digest.include_trend;
@@ -1265,7 +1269,7 @@ function saveSettings(){
       vision_model:$("visionModel").value.trim(),temperature:parseFloat($("temperature").value)},
     vision:{enabled:$("visionEnabled").checked,
       max_frames:parseInt($("maxFrames").value,10)||12,
-      min_interval_sec:parseInt($("minInterval").value,10)||20,
+      sample_interval_sec:parseFloat($("sampleInterval").value)||2,
       frame_long_edge:parseInt($("frameEdge").value,10)||720},
     digest:{window:$("window").value,max_videos_per_day:parseInt($("maxVideos").value,10)||60,
       include_trend:$("includeTrend").checked},
@@ -1459,6 +1463,23 @@ $("btnForce").addEventListener("click",function(){
   );
   if(ok) runJob(true);
 });
+/* 按 10 分钟视频估算会抽多少张 */
+function updateFrameEstimate(){
+  var step=parseFloat($("sampleInterval").value)||2;
+  var cap=parseInt($("maxFrames").value,10)||60;
+  var dur=600;                       // 示例：10 分钟
+  var effective=dur*0.94;            // 去掉片头片尾
+  var raw=Math.floor(effective/step);
+  var real=Math.min(raw,cap);
+  var txt="以 10 分钟视频为例：按 " + step + "s 采样 ≈ " + raw + " 张";
+  if(raw>cap){
+    txt += "，超过上限会被截到 <b>" + cap + "</b> 张";
+  }
+  txt += "。";
+  $("frameEstimate").innerHTML=txt;
+}
+$("sampleInterval").addEventListener("input",updateFrameEstimate);
+$("maxFrames").addEventListener("input",updateFrameEstimate);
 $("btnScanModels").addEventListener("click",function(){
   var base=$("baseUrl").value.trim();
   if(!base){ $("scanMsg").textContent="请先填写 Base URL"; return; }

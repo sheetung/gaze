@@ -72,9 +72,9 @@ chunk_sec = 600
 # 当正文过短 / 字幕稀疏 / 无字幕时，抽帧交给多模态模型理解
 enabled = true
 # 每个视频最多抽多少帧
-max_frames = 12
+max_frames = 300
 # 均匀采样的最小间隔（秒）
-min_interval_sec = 20
+sample_interval_sec = 2.0
 # 关键帧缺失时是否执行画面变化检测（需要 ffmpeg）
 scene_detect = true
 # 帧图像长边分辨率（裁剪后再送模型，节省 token）

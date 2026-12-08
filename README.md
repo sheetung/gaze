@@ -125,9 +125,6 @@ python -m pip install httpx "tzdata; sys.platform == 'win32'"
 # 可选：本地语音转写
 python -m pip install faster-whisper
 
-# 先离线看效果（不联网、不需要 Key）
-python -m gaze.cli demo --out ./demo-data
-
 # 启动面板
 python -m gaze.cli serve
 ```
@@ -324,7 +321,6 @@ gaze/
 ├── web/             本地控制台（标准库 http.server + 原生 JS）
 ├── notify/          Webhook 推送（企业微信/钉钉/飞书/Slack/自定义，含加签）
 ├── service.py       编排：抓取 → 正文 → 采样 → 总结 → 打标 → 汇总 → 渲染 → 推送
-├── demo.py          离线演示数据（全部虚构）
 └── cli.py           命令行入口
 Dockerfile / docker-compose.yml
 scripts/             推送前自检等小工具

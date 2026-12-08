@@ -699,7 +699,7 @@ def history_item_to_event(raw: dict[str, Any], tz: ZoneInfo) -> dict[str, Any] |
 class ScriptedBilibiliClient(BilibiliClient):
     """离线演示/测试用：不联网，返回预置数据。
 
-    通过 ``GAZE_OFFLINE=1`` 或 CLI ``--offline`` 启用，配合 ``gaze demo`` 生成样例日报。
+    通过 ``GAZE_OFFLINE=1`` 或 CLI ``--offline`` 启用，用于离线读取本地缓存的场景。
     """
 
     def __init__(self, settings: BilibiliSettings, fixtures: dict[str, Any]):

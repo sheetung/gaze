@@ -15,6 +15,7 @@ data
 .work
 
 config.toml
+gaze/demo.py
 *.env
 
 docs/images

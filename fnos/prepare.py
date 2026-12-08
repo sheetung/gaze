@@ -26,30 +26,14 @@ VENDOR = ["httpx", "tzdata"]
 
 
 def strip_demo() -> None:
-    """发布包不携带演示数据：删除 demo.py 并移除对应 CLI 命令。"""
-    import re as _re
-
+    """最后一道保险：发布包里绝不允许出现演示数据。"""
     demo = GAZE_DST / "demo.py"
     if demo.exists():
         demo.unlink()
-    cli = GAZE_DST / "cli.py"
-    if not cli.exists():
-        return
-    text = cli.read_text(encoding="utf-8")
-    text = text.replace("from .demo import build_demo_fixtures\n", "")
-    start = text.find("\ndef _demo_target_has_real_data(")
-    end = text.find("\nasync def _cmd_webhook_test(")
-    if start != -1 and end != -1 and start < end:
-        text = text[:start] + "\n" + text[end + 1:]
-    text = text.replace(
-        '    p_demo = sub.add_parser("demo", help="离线生成样例日报")\n'
-        '    p_demo.add_argument("--out", help="输出数据目录")\n\n', "")
-    text = text.replace(
-        '        if args.command == "demo":\n'
-        '            return asyncio.run(_cmd_demo(config, args.out))\n', "")
-    text = _re.sub(r"^.*gaze demo.*\n", "", text, flags=_re.M)
-    cli.write_text(text, encoding="utf-8")
-    print("strip_demo: 已移除演示数据与 demo 命令")
+        print("strip_demo: 已删除意外残留的 demo.py")
+    else:
+        print("strip_demo: 源码不含演示数据")
+
 
 def copy_source() -> None:
     if GAZE_DST.exists():

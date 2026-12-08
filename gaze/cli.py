@@ -5,7 +5,6 @@
     gaze summarize --date ...       只做单条总结（跳过已完成的）
     gaze report  --date ...         只重算当日汇总并渲染
     gaze run                        抓取 + 总结 + 汇总 + 输出（默认昨天）
-    gaze demo                       用内置样例数据生成一份完整日报（不联网）
 """
 
 from __future__ import annotations
@@ -17,7 +16,6 @@ import sys
 from pathlib import Path
 
 from .config import Config, ConfigError, load_config
-from .demo import build_demo_fixtures
 
 
 def _progress(msg: str) -> None:
@@ -123,75 +121,6 @@ async def _cmd_run(config: Config, date: str | None, force: bool, no_ingest: boo
     return 0
 
 
-def _demo_target_has_real_data(config: Config) -> int:
-    """返回目标库里「非演示」观看记录的数量。"""
-    try:
-        from .store import Store
-
-        if not config.db_path.exists():
-            return 0
-        store = Store(config.db_path)
-        try:
-            from .demo import DEMO_BVID_PREFIX
-
-            with store._lock:
-                row = store._conn.execute(
-                    "SELECT COUNT(*) AS n FROM watch_events WHERE bvid NOT LIKE ?",
-                    (DEMO_BVID_PREFIX + "%",),
-                ).fetchone()
-            return int(row["n"] or 0)
-        finally:
-            store.close()
-    except Exception:
-        return 0
-
-
-async def _cmd_demo(config: Config, out_dir: str | None) -> int:
-    """离线跑通全链路：预置历史 + 预置单条总结 → 生成真实排版的日报。
-
-    不调用任何网络接口，用于验证渲染、统计与 CLI 是否正常。
-    """
-    from .store import WatchEvent
-    from .service import DigestService
-
-    if out_dir:
-        config.raw.setdefault("general", {})["data_dir"] = out_dir
-        config.data_dir = Path(out_dir).resolve()
-        config.data_dir.mkdir(parents=True, exist_ok=True)
-    config.ensure_dirs()
-
-    # 护栏：演示数据是虚构的，绝不能混进真实库
-    protected = _demo_target_has_real_data(config)
-    if protected:
-        print(
-            "拒绝写入：这个数据目录里已经有真实观看记录（"
-            f"{protected} 条）。\n"
-            "演示数据是虚构的，混进去会污染画像（会出现「示例XX」的 UP 主）。\n"
-            "请换一个空目录，例如：\n"
-            "  python -m gaze.cli demo --out ./demo-data\n"
-            f"（当前目录：{config.data_dir}）"
-        )
-        return 2
-
-    fixtures = build_demo_fixtures(config.timezone)
-    with _service(config) as service:
-        service.store.upsert_events([WatchEvent(**ev) for ev in fixtures["events"]])
-        for bvid, meta in fixtures["metas"].items():
-            service.store.save_video_meta(bvid, meta)
-        for bvid, payload in fixtures["digests"].items():
-            service.store.save_video_digest(bvid, payload)
-        for bvid, payload in (fixtures.get("tags") or {}).items():
-            service.store.save_video_tags(bvid, payload)
-        service.store.save_daily_digest(fixtures["date"], fixtures["daily"])
-        # 演示模式使用样例里的“整体分析”文本：这份分析是针对样例数据写好的，
-        # 重算会退化成统计版，反而看不出完整效果。
-        result = await service.build_report(fixtures["date"], force=False)
-    print(f"演示日报已生成（{result['items']} 条视频）：")
-    for kind, path in result["files"].items():
-        print(f"  {kind}: {path}")
-    return 0
-
-
 async def _cmd_webhook_test(config: Config, args) -> int:
     """在终端/容器内直接发一条测试消息，绕开面板，便于判断是配置问题还是网络问题。"""
     from .config import WebhookSettings
@@ -276,9 +205,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_hook.add_argument("--format", help="generic/wecom/dingtalk/feishu/slack")
     p_hook.add_argument("--secret", help="加签密钥（可选）")
 
-    p_demo = sub.add_parser("demo", help="离线生成样例日报")
-    p_demo.add_argument("--out", help="输出数据目录")
-
     p_serve = sub.add_parser("serve", help="启动本地 Web 面板（设置 + 查看总结）")
     p_serve.add_argument("--host", default=None,
                          help="监听地址；不填则按设置里的「允许局域网访问」决定")
@@ -309,8 +235,6 @@ def main(argv: list[str] | None = None) -> int:
             return asyncio.run(_cmd_run(config, args.date, args.force, args.no_ingest))
         if args.command == "webhook-test":
             return asyncio.run(_cmd_webhook_test(config, args))
-        if args.command == "demo":
-            return asyncio.run(_cmd_demo(config, args.out))
         if args.command == "serve":
             from .web import serve
 

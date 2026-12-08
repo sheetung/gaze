@@ -58,6 +58,23 @@ _CONFIG_HEADER = """gaze 配置
 """
 
 
+def _date_range(from_date: str, to_date: str, limit: int = 60) -> list[str]:
+    """把起止日期展开成列表（含两端），超过上限截断。"""
+    try:
+        start = datetime.strptime(from_date, "%Y-%m-%d")
+        end = datetime.strptime(to_date, "%Y-%m-%d")
+    except ValueError:
+        return []
+    if end < start:
+        start, end = end, start
+    out: list[str] = []
+    cursor = start
+    while cursor <= end and len(out) < limit:
+        out.append(cursor.strftime("%Y-%m-%d"))
+        cursor += timedelta(days=1)
+    return out
+
+
 _DATA_DIR_OVERRIDE: str | None = None
 _BOUND_HOST: str = "127.0.0.1"
 _BOUND_PORT: int = 8787
@@ -511,7 +528,9 @@ def _transcript_payload(store: Store, bvid: str) -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------- 任务
-def _run_job(date: str | None, do_ingest: bool, do_summarize: bool, force: bool) -> None:
+def _run_job(dates: list[str], do_ingest: bool, do_summarize: bool, force: bool,
+             notify: bool = True) -> None:
+    """后台任务：可逐日跑一个日期区间。"""
     from ..service import DigestService
 
     def progress(message: str) -> None:
@@ -521,37 +540,49 @@ def _run_job(date: str | None, do_ingest: bool, do_summarize: bool, force: bool)
         cfg = _load_cfg()
         cfg.ensure_dirs()
         service = DigestService(cfg, progress=progress)
-        target = date or service.default_date()
+        targets = list(dates) or [service.default_date()]
+        multi = len(targets) > 1
         try:
-            if do_ingest:
-                asyncio.run(service.ingest(target))
-            processed = 0
-            if do_summarize:
-                if not cfg.llm.has_key:
-                    STATE.log("未配置 LLM API Key：跳过 AI 总结，只做统计版日报")
-                else:
-                    summary = asyncio.run(service.process_day(target, force=force))
-                    processed = summary.processed
-                    STATE.log(
-                        f"总结完成 {summary.processed} 条，跳过 {summary.skipped} 条，"
-                        f"失败 {len(summary.failed)} 条"
-                    )
-                    for item in summary.failed:
-                        STATE.log(f"× {item['title'][:30]}：{item['reason']}")
-            # 有新总结时强制重算当日汇总，避免结论与数据脱节
-            result = asyncio.run(service.build_report(target, force=force or processed > 0))
-            if cfg.webhook.configured:
-                from ..notify.webhook import push_daily
+            for index, target in enumerate(targets, 1):
+                if multi:
+                    progress(f"—— [{index}/{len(targets)}] {target} ——")
+                if do_ingest:
+                    asyncio.run(service.ingest(target))
 
-                push = asyncio.run(push_daily(
-                    cfg.webhook, date=target, stats=result.get("stats") or {},
-                    analysis=result.get("analysis") or {},
-                    items=result.get("push_items") or [],
+                processed = 0
+                if do_summarize:
+                    if not cfg.llm.has_key:
+                        STATE.log("未配置 LLM API Key：跳过 AI 总结，只做统计版日报")
+                    else:
+                        summary = asyncio.run(service.process_day(target, force=force))
+                        processed = summary.processed
+                        STATE.log(
+                            f"总结完成 {summary.processed} 条，跳过 {summary.skipped} 条，"
+                            f"失败 {len(summary.failed)} 条"
+                        )
+                        for item in summary.failed:
+                            STATE.log(f"× {item['title'][:30]}：{item['reason']}")
+
+                # 有新总结时强制重算当日汇总，避免结论与数据脱节
+                result = asyncio.run(service.build_report(
+                    target, force=force or processed > 0
                 ))
-                STATE.log("Webhook 推送" + ("成功" if push.ok else f"失败：{push.detail}"))
-            STATE.log(f"日报已生成：{result.get('files', {}).get('html', '')}")
-            with STATE.lock:
-                STATE.last_result = {"date": target, "files": result.get("files", {})}
+
+                if cfg.webhook.configured and notify:
+                    from ..notify.webhook import push_daily
+
+                    push = asyncio.run(push_daily(
+                        cfg.webhook, date=target,
+                        stats=result.get("stats") or {},
+                        analysis=result.get("analysis") or {},
+                        items=result.get("push_items") or [],
+                    ))
+                    STATE.log("Webhook 推送" + ("成功" if push.ok else f"失败：{push.detail}"))
+
+                STATE.log(f"日报已生成：{result.get('files', {}).get('html', '')}")
+                with STATE.lock:
+                    STATE.last_result = {"date": target,
+                                         "files": result.get("files", {})}
         finally:
             service.store.close()
     except Exception as exc:
@@ -760,15 +791,29 @@ class Handler(BaseHTTPRequestHandler):
                     STATE.running = True
                     STATE.logs = []
                     STATE.last_result = None
-                date = body.get("date") or None
+                single = body.get("date") or None
+                from_date = body.get("from") or None
+                to_date = body.get("to") or None
+                dates: list[str] = []
+                if from_date and to_date:
+                    dates = _date_range(str(from_date), str(to_date))
+                    if not dates:
+                        self._error("日期区间不合法")
+                        return
+                elif single:
+                    dates = [str(single)]
+
                 do_ingest = bool(body.get("ingest", True))
                 do_summarize = bool(body.get("summarize", True))
                 force = bool(body.get("force", False))
+                # 多日批量默认不逐条推送，避免刷屏；单日或无区间时照常推
+                notify = bool(body.get("notify", len(dates) <= 1))
                 threading.Thread(
-                    target=_run_job, args=(date, do_ingest, do_summarize, force),
+                    target=_run_job,
+                    args=(dates, do_ingest, do_summarize, force, notify),
                     daemon=True,
                 ).start()
-                self._json({"ok": True, "started": True})
+                self._json({"ok": True, "started": True, "dates": dates})
                 return
             self._error("未找到", 404)
         except ConfigError as exc:

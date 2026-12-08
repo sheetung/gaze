@@ -1102,6 +1102,22 @@ def test_config_respects_gaze_config_path(tmp_path, monkeypatch):
     assert cfg2.llm.item_model != "from-env-path"
 
 
+def test_date_range_expands_inclusive():
+    from gaze.web.app import _date_range
+
+    assert _date_range("2026-12-05", "2026-12-07") == [
+        "2026-12-05", "2026-12-06", "2026-12-07"
+    ]
+    # 起止颠倒也能处理
+    assert _date_range("2026-12-07", "2026-12-05")[0] == "2026-12-05"
+    # 单日
+    assert _date_range("2026-12-06", "2026-12-06") == ["2026-12-06"]
+    # 非法日期
+    assert _date_range("2026-13-01", "2026-12-06") == []
+    # 超长区间会被截断（防止误选几年）
+    assert len(_date_range("2020-01-01", "2026-12-31")) == 60
+
+
 def test_config_web_allow_lan(tmp_path: Path):
     cfg_file = tmp_path / "config.toml"
     cfg_file.write_text("[web]\nallow_lan = true\nport = 9000\n", encoding="utf-8")

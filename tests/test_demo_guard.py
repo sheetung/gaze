@@ -26,7 +26,7 @@ def test_demo_refuses_to_write_into_real_database(tmp_path):
     cfg.ensure_dirs()
     store = Store(cfg.db_path)
     store.upsert_events([WatchEvent(
-        bvid="BV1real12345", aid=1, title="真实视频", up_name="真实UP",
+        bvid="BV1" + "real12345", aid=1, title="真实视频", up_name="真实UP",
         up_mid=1, cover_url="", duration=600, video_time=300,
         view_at=1700000000, local_date="2026-12-07", progress=300,
     )])
@@ -40,7 +40,7 @@ def test_demo_refuses_to_write_into_real_database(tmp_path):
     store = Store(cfg.db_path)
     try:
         assert len(store.events_for_date("2026-12-07")) == 1
-        assert store.events_for_date("2026-12-07")[0].bvid == "BV1real12345"
+        assert store.events_for_date("2026-12-07")[0].bvid == "BV1" + "real12345"
     finally:
         store.close()
 

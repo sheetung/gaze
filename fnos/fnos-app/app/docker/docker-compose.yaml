@@ -1,0 +1,16 @@
+services:
+  gaze:
+    image: ghcr.io/sheetung/gaze:latest
+    container_name: gaze-fnos
+    restart: unless-stopped
+    ports:
+      - "${GAZE_PORT:-8787}:8787"
+    environment:
+      TZ: Asia/Shanghai
+      GAZE_ALLOW_LAN: "1"
+      GAZE_PORT: "8787"
+      GAZE_DATA_DIR: /app/data
+      GAZE_CONFIG_PATH: /app/config/config.toml
+    volumes:
+      - "${GAZE_DATA_DIR_HOST:-./data}:/app/data"
+      - "${GAZE_CONFIG_DIR_HOST:-./config}:/app/config"

@@ -1,0 +1,13 @@
+{
+  ".url": {
+    "Gaze.Application": {
+      "title": "观己 Gaze",
+      "icon": "images/icon_{0}.png",
+      "type": "url",
+      "protocol": "http",
+      "port": "${wizard_port}",
+      "url": "http://localhost:${wizard_port}",
+      "allUsers": true
+    }
+  }
+}

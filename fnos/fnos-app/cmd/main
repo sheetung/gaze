@@ -1,0 +1,52 @@
+#!/bin/bash
+# 启停与状态：用 docker compose 管理单个容器
+set -u
+
+APP_DIR="$TRIM_APPDEST/docker"
+ENV_FILE="$TRIM_PKGETC/compose.env"
+PID_TAG="gaze-fnos"
+
+compose() {
+  if docker compose version >/dev/null 2>&1; then
+    docker compose --env-file "$ENV_FILE" -f "$APP_DIR/docker-compose.yaml" -p gaze "$@"
+  else
+    docker-compose --env-file "$ENV_FILE" -f "$APP_DIR/docker-compose.yaml" -p gaze "$@"
+  fi
+}
+
+status_app() {
+  docker inspect -f '{{.State.Running}}' "$PID_TAG" 2>/dev/null | grep -q true
+}
+
+start_app() {
+  if status_app; then
+    exit 0
+  fi
+  if [ ! -f "$ENV_FILE" ]; then
+    echo "缺少安装配置，请重新安装应用。" > "$TRIM_TEMP_LOGFILE"
+    exit 1
+  fi
+  compose up -d >>"$TRIM_PKGVAR/compose.log" 2>&1 || {
+    echo "容器启动失败，请查看 $TRIM_PKGVAR/compose.log" > "$TRIM_TEMP_LOGFILE"
+    exit 1
+  }
+  exit 0
+}
+
+stop_app() {
+  compose down >>"$TRIM_PKGVAR/compose.log" 2>&1 || true
+  exit 0
+}
+
+case "$1" in
+  start) start_app ;;
+  stop) stop_app ;;
+  status)
+    if status_app; then exit 0; fi
+    exit 3
+    ;;
+  *)
+    echo "Unknown command: $1" > "$TRIM_TEMP_LOGFILE"
+    exit 1
+    ;;
+esac

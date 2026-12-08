@@ -1,0 +1,10 @@
+#!/bin/bash
+# 升级后：重新生成 compose 环境文件并尝试拉起
+set -u
+PORT="$(cat "$TRIM_PKGETC/port.conf" 2>/dev/null || echo 8787)"
+cat > "$TRIM_PKGETC/compose.env" <<EOF
+GAZE_PORT=$PORT
+GAZE_DATA_DIR_HOST=$TRIM_PKGVAR/data
+GAZE_CONFIG_DIR_HOST=$TRIM_PKGETC/config
+EOF
+exit 0

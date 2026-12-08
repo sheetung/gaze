@@ -1,0 +1,5 @@
+#!/bin/bash
+# 卸载前：停止并移除容器（保留数据目录）
+set -u
+docker rm -f gaze-fnos >/dev/null 2>&1 || true
+exit 0

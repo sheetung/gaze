@@ -1,0 +1,17 @@
+#!/bin/bash
+# 安装后：准备数据/配置目录，尝试预拉镜像（失败不阻断安装）
+set -u
+
+PORT="$(cat "$TRIM_PKGETC/port.conf" 2>/dev/null || echo 8787)"
+mkdir -p "$TRIM_PKGVAR/data" "$TRIM_PKGETC/config"
+
+cat > "$TRIM_PKGETC/compose.env" <<EOF
+GAZE_PORT=$PORT
+GAZE_DATA_DIR_HOST=$TRIM_PKGVAR/data
+GAZE_CONFIG_DIR_HOST=$TRIM_PKGETC/config
+EOF
+
+if command -v docker >/dev/null 2>&1; then
+  docker pull ghcr.io/sheetung/gaze:latest >/dev/null 2>&1 || true
+fi
+exit 0

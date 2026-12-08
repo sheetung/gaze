@@ -1,0 +1,19 @@
+#!/bin/bash
+# 安装前：校验向导传入的端口
+set -u
+
+PORT="${wizard_port:-8787}"
+case "$PORT" in
+  ''|*[!0-9]*)
+    echo "端口必须是数字：$PORT" > "$TRIM_TEMP_LOGFILE"
+    exit 1
+    ;;
+esac
+if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
+  echo "端口范围 1-65535：$PORT" > "$TRIM_TEMP_LOGFILE"
+  exit 1
+fi
+
+mkdir -p "$TRIM_PKGETC" "$TRIM_PKGVAR/data"
+printf '%s\n' "$PORT" > "$TRIM_PKGETC/port.conf"
+exit 0

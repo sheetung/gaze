@@ -18,3 +18,9 @@ __pycache__/
 .venv/
 venv/
 .pytest_cache/
+
+*.fpk
+fnos/**/*.fpk
+developer.key
+developer.crt
+*.csr

@@ -1,0 +1,5 @@
+#!/bin/bash
+# 卸载后：不删除用户数据，仅提示位置
+set -u
+echo "观己已卸载。数据仍保留在：$TRIM_PKGVAR/data" > "$TRIM_TEMP_LOGFILE" 2>/dev/null || true
+exit 0

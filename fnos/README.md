@@ -1,0 +1,94 @@
+# 飞牛 fnOS 原生应用包
+
+把「观己」打包成 fnOS 原生应用（`.fpk`）。安装时只会问一件事：**对外服务端口**；
+其余配置（B站登录、大模型、Webhook）安装后在应用页面里填写。
+
+参考：<https://developer.fnnas.com/docs/guide/>
+
+## 目录
+
+```
+fnos/
+├── README.md
+└── fnos-app/                # fnpack 项目根目录
+    ├── manifest             # 应用元信息（端口用 ${wizard_port}）
+    ├── ICON.PNG             # 64×64
+    ├── ICON_256.PNG         # 256×256
+    ├── config/
+    │   ├── privilege        # 以专用用户 gaze 运行
+    │   └── resource         # 声明 gaze/exports 共享目录
+    ├── wizard/install       # 安装向导：只问端口
+    ├── cmd/                 # 生命周期脚本（install/upgrade/uninstall/config/main）
+    └── app/
+        ├── docker/docker-compose.yaml
+        └── ui/{config,images/}
+```
+
+## 运行方式
+
+应用本身是 Docker 镜像（`ghcr.io/sheetung/gaze:latest`），fnOS 侧用 `docker compose` 起一个容器：
+
+- 端口：宿主机 `${wizard_port}` → 容器 `8787`
+- 数据：`$TRIM_PKGVAR/data`（持久化，卸载保留）
+- 配置：`$TRIM_PKGETC/config`（面板保存写这里）
+
+生命周期脚本都用 `TRIM_APPDEST / TRIM_PKGETC / TRIM_PKGVAR`，没有硬编码路径。
+
+## 本地打包
+
+```bash
+# 1) 下载 fnpack（按开发机系统）
+#    Linux x86: https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64
+#    Windows  : https://static2.fnnas.com/fnpack/fnpack-1.3.4-windows-amd64
+
+# 2) 无签名（仅本地测试，不能上架）
+fnpack build --nosign --directory fnos/fnos-app
+
+# 3) 有证书时签名打包
+fnpack cert import -key ./developer.key -crt ./developer.crt
+fnpack build --directory fnos/fnos-app
+```
+
+产物是当前目录下的 `Gaze.fpk`。
+
+> Windows 上如果报 `Create tmp dir ... Access is denied`，把 `TEMP`/`TMP` 指到一个可写目录再执行。
+
+## 签名证书
+
+需要的两个文件：
+
+| 文件 | 来源 |
+| --- | --- |
+| `developer.key` | 生成 CSR 时本地产生，**不要外传** |
+| `developer.crt` | 在 [开发者中心](https://developer.fnnas.com/console) 用 CSR 申请后签发 |
+
+目前 NAS（`192.168.31.200`）上只有 `~/developer.key` 与 `~/developer.csr`，**还没有签发的 `.crt`**。
+拿到 `.crt` 后放到同一目录，在 NAS 上执行：
+
+```bash
+fnpack cert import -key ~/developer.key -crt ~/developer.crt
+cd /path/to/gaze/fnos/fnos-app && fnpack build
+```
+
+## 在 GitHub Actions 里签名
+
+仓库 Settings → Secrets 增加：
+
+- `FN_APP_KEY`：`developer.key` 全文（含 `-----BEGIN PRIVATE KEY-----`）
+- `FN_APP_CERT`：`developer.crt` 全文
+
+然后手动运行 **fnOS Package** 工作流，勾选 `sign`。未配置 Secrets 或未勾选时，自动退回
+`--nosign` 并给出警告——这种包只能本地调试，不能上架。
+
+## 安装测试
+
+1. 把 `Gaze.fpk` 放到 fnOS 设备
+2. 应用中心 → 手动安装（本地安装入口）
+3. 端口填你想用的（默认 8787），安装完成后从桌面图标打开
+
+## 已知待验证
+
+- `app/ui/config` 里的桌面入口用的是 `type: url` + `port: ${wizard_port}`。不同 fnOS 版本对
+  端口型入口的字段支持可能不同，首次在真机安装时请确认图标能正常打开页面。
+- 首次启动会拉取 `ghcr.io/sheetung/gaze:latest`，需要设备能访问外网；国内网络慢时可先在
+  NAS 上 `docker pull` 一次。

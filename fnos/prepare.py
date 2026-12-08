@@ -47,18 +47,45 @@ def install_deps() -> None:
     print(f"依赖已落到 {LIB.relative_to(REPO)}（{count} 个条目）")
 
 
-def write_meta() -> None:
-    version = "0.0.0"
+def read_version() -> str:
     init = (REPO / "gaze" / "__init__.py").read_text(encoding="utf-8")
     for line in init.splitlines():
-        if line.startswith("__version__"):
-            version = line.split("=", 1)[1].strip().strip('"\'')
-            break
+        if line.strip().startswith("__version__"):
+            return line.split("=", 1)[1].strip().strip('"\'')
+    raise SystemExit("读不到 gaze/__init__.py 的 __version__")
+
+
+def sync_manifest_version(version: str) -> None:
+    """把项目版本写进 fnOS manifest，避免两边版本号漂移。"""
+    manifest = Path(__file__).resolve().parent / "fnos-app" / "manifest"
+    lines = manifest.read_text(encoding="utf-8").splitlines()
+    out, found = [], False
+    for line in lines:
+        if line.startswith("version="):
+            out.append(f"version={version}")
+            found = True
+        else:
+            out.append(line)
+    if not found:
+        out.insert(1, f"version={version}")
+    manifest.write_text("\n".join(out) + "\n", encoding="utf-8")
+    print(f"manifest version -> {version}")
+
+
+def write_meta() -> None:
+    version = read_version()
     (APP / "build-info.json").write_text(
         json.dumps({"gaze_version": version, "vendored": VENDOR},
                    ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
+    pyproject = (REPO / "pyproject.toml").read_text(encoding="utf-8")
+    for line in pyproject.splitlines():
+        if line.startswith("version"):
+            pv = line.split("=", 1)[1].strip().strip('"\'')
+            if pv != version:
+                print(f"警告: pyproject.toml 版本 {pv} 与 gaze/__init__.py {version} 不一致")
+            break
     print("gaze 版本:", version)
 
 
@@ -67,4 +94,5 @@ if __name__ == "__main__":
     copy_source()
     install_deps()
     write_meta()
+    sync_manifest_version(read_version())
     print("准备完成")

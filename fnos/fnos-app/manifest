@@ -1,5 +1,5 @@
 appname=com.gaze
-version=1.0.0
+version=0.1.0
 display_name=观己 Gaze
 desc=把 B站观看记录变成每日回顾与个人画像。日报含单条总结、整体分析、时间戳章节与主题标签，数据只存本地。
 source=thirdparty

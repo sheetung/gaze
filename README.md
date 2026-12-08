@@ -110,6 +110,8 @@ docker compose logs -f --tail=100 gaze
 - **镜像旧了占空间**：`docker image prune -f` 清掉悬空镜像（不会动正在用的）。
 - 如果你的镜像是从 registry 拉的（把 `build: .` 换成 `image: 某仓库/gaze:x.y`），那更新用 `docker compose pull && docker compose up -d`，不要用 `--build`。
 
+> 飞牛 fnOS 原生应用（`.fpk`）：见 [fnos/README.md](fnos/README.md)。
+
 ### 本地运行
 
 需要 **Python 3.10+**，以及 **ffmpeg**（仅转写/抽帧需要）。

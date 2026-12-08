@@ -80,6 +80,19 @@ cd /path/to/gaze/fnos/fnos-app && fnpack build
 然后手动运行 **fnOS Package** 工作流，勾选 `sign`。未配置 Secrets 或未勾选时，自动退回
 `--nosign` 并给出警告——这种包只能本地调试，不能上架。
 
+## 持续集成
+
+`.github/workflows/fnos-package.yml`：
+
+| 触发 | 行为 |
+| --- | --- |
+| 推送到 `main` 且改动 `fnos/**` | 只打 `.fpk`（无签名），上传 artifact `fnos-fpk` |
+| 手动运行（Actions → fnOS Package） | 构建多架构镜像推 GHCR + 打包（勾选 sign 可签名） |
+| 推送 `v*` tag | 同上，并把 `.fpk` 附到 Release |
+
+**安装前需要先有镜像**：`ghcr.io/sheetung/gaze:latest` 由「手动运行」或 tag 触发构建。
+若仓库镜像为私有，fnOS 设备需要先 `docker login ghcr.io`，否则把包设为 Public。
+
 ## 安装测试
 
 1. 把 `Gaze.fpk` 放到 fnOS 设备

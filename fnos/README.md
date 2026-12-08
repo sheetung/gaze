@@ -86,12 +86,10 @@ cd /path/to/gaze/fnos/fnos-app && fnpack build
 
 | 触发 | 行为 |
 | --- | --- |
-| 推送到 `main` 且改动 `fnos/**` | 只打 `.fpk`（无签名），上传 artifact `fnos-fpk` |
-| 手动运行（Actions → fnOS Package） | 构建多架构镜像推 GHCR + 打包（勾选 sign 可签名） |
-| 推送 `v*` tag | 同上，并把 `.fpk` 附到 Release |
+| 推送到 `main` 且改动 `fnos/**` | **只校验能否打包**（`fnpack build --nosign`），产物立即丢弃 |
+| 手动运行 / 推送 `v*` tag | 额外构建多架构镜像并推送到 GHCR |
 
-**安装前需要先有镜像**：`ghcr.io/sheetung/gaze:latest` 由「手动运行」或 tag 触发构建。
-若仓库镜像为私有，fnOS 设备需要先 `docker login ghcr.io`，否则把包设为 Public。
+**仓库不保存、也不上传任何 `.fpk`**：签名包只在本地或 NAS 上构建，安装请走手动安装。
 
 ## 安装测试
 

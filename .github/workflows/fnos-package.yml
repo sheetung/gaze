@@ -2,11 +2,6 @@ name: fnOS Package
 
 on:
   workflow_dispatch:
-    inputs:
-      sign:
-        description: "使用仓库 Secrets 中的证书签名（需配置 FN_APP_KEY / FN_APP_CERT）"
-        type: boolean
-        default: false
   push:
     branches: [main]
     paths:
@@ -15,7 +10,7 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
   packages: write
 
 env:
@@ -53,8 +48,10 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-  fpk:
-    name: 打包 .fpk
+  # 仅验证 fnOS 应用包能正常打出来；不产出/上传任何 .fpk
+  # 需要安装包时请在本地或 NAS 上自行 `fnpack build`（签名包不外传）
+  verify:
+    name: 校验可打包
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -67,43 +64,11 @@ jobs:
           sudo mv fnpack /usr/local/bin/fnpack
           fnpack --help | head -3
 
-      - name: 准备签名证书（可选）
-        id: cert
-        env:
-          FN_APP_KEY: ${{ secrets.FN_APP_KEY }}
-          FN_APP_CERT: ${{ secrets.FN_APP_CERT }}
+      - name: 试打包（不签名、不保存）
         run: |
           set -euo pipefail
-          if [ -n "${FN_APP_KEY:-}" ] && [ -n "${FN_APP_CERT:-}" ] && [ "${{ inputs.sign }}" = "true" ]; then
-            mkdir -p "$RUNNER_TEMP/fn"
-            printf '%s\n' "$FN_APP_KEY" > "$RUNNER_TEMP/fn/developer.key"
-            printf '%s\n' "$FN_APP_CERT" > "$RUNNER_TEMP/fn/developer.crt"
-            fnpack cert import -key "$RUNNER_TEMP/fn/developer.key" -crt "$RUNNER_TEMP/fn/developer.crt"
-            echo "signed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: 打包
-        run: |
-          set -euo pipefail
-          if [ "${{ steps.cert.outputs.signed }}" = "true" ]; then
-            fnpack build --directory fnos/fnos-app
-          else
-            echo "::warning::未使用证书，产出的是仅供本地调试的无签名包"
-            fnpack build --nosign --directory fnos/fnos-app
-          fi
+          fnpack build --nosign --directory fnos/fnos-app
           ls -lh *.fpk
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: fnos-fpk
-          path: "*.fpk"
-          if-no-files-found: error
-
-      - name: 附加到 Release（仅 tag 触发）
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: "*.fpk"
-          generate_release_notes: true
+          # 只校验结构，产物在此步骤结束后丢弃，不上传
+          echo "::notice::fpk 打包校验通过（未上传，签名包请本地构建）"
+          rm -f *.fpk

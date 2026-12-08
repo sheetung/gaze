@@ -554,7 +554,15 @@
             <div class="f"><label>画面采样</label><div class="ctl">
               <label class="switch"><input type="checkbox" id="visionEnabled"><span class="track"></span><span>正文不足时抽帧理解</span></label></div></div>
             <div class="f"><label>每视频最多帧数</label><div class="ctl">
-              <input type="number" id="maxFrames" min="1" max="48" style="max-width:110px"></div></div>
+              <input type="number" id="maxFrames" min="1" max="48" style="max-width:110px">
+              <div class="hint"><b>整片最多抽几张</b>，不是每秒；10 表示整片均匀抽 10 张。
+                实际张数还受下面「最小间隔」限制。</div></div></div>
+            <div class="f"><label>最小采样间隔（秒）</label><div class="ctl">
+              <input type="number" id="minInterval" min="1" max="600" style="max-width:110px">
+              <div class="hint">两张帧之间至少隔这么久；短视频靠它兜底，避免密集抽帧白烧 token</div></div></div>
+            <div class="f"><label>帧长边（像素）</label><div class="ctl">
+              <input type="number" id="frameEdge" min="256" max="2048" step="64" style="max-width:110px">
+              <div class="hint">送模型前缩到这个尺寸；越小越省 token，但细节会丢</div></div></div>
             <div class="f"><label>日报范围</label><div class="ctl">
               <select id="window"><option value="yesterday">昨日</option><option value="today">今日</option></select></div></div>
             <div class="f"><label>单日最多处理</label><div class="ctl">
@@ -1212,6 +1220,8 @@ function fillSettings(c){
   $("temperature").value=c.llm.temperature;
   $("visionEnabled").checked=!!c.vision.enabled;
   $("maxFrames").value=c.vision.max_frames;
+  $("minInterval").value=c.vision.min_interval_sec||20;
+  $("frameEdge").value=c.vision.frame_long_edge||720;
   $("window").value=c.digest.window;
   $("maxVideos").value=c.digest.max_videos_per_day;
   $("includeTrend").checked=!!c.digest.include_trend;
@@ -1253,7 +1263,10 @@ function saveSettings(){
     llm:{api_key:$("apiKey").value,base_url:$("baseUrl").value.trim(),
       item_model:$("itemModel").value.trim(),digest_model:$("digestModel").value.trim(),
       vision_model:$("visionModel").value.trim(),temperature:parseFloat($("temperature").value)},
-    vision:{enabled:$("visionEnabled").checked,max_frames:parseInt($("maxFrames").value,10)||12},
+    vision:{enabled:$("visionEnabled").checked,
+      max_frames:parseInt($("maxFrames").value,10)||12,
+      min_interval_sec:parseInt($("minInterval").value,10)||20,
+      frame_long_edge:parseInt($("frameEdge").value,10)||720},
     digest:{window:$("window").value,max_videos_per_day:parseInt($("maxVideos").value,10)||60,
       include_trend:$("includeTrend").checked},
     web:{allow_lan:$("allowLan").checked, port:parseInt($("webPort").value,10)||8787},

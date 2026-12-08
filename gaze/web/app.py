@@ -210,6 +210,8 @@ def _config_payload(cfg: Config) -> dict[str, Any]:
         "vision": {
             "enabled": cfg.vision.enabled,
             "max_frames": cfg.vision.max_frames,
+            "min_interval_sec": cfg.vision.min_interval_sec,
+            "frame_long_edge": cfg.vision.frame_long_edge,
         },
         "digest": {
             "window": cfg.digest.window,
@@ -323,7 +325,11 @@ def _apply_settings(body: dict[str, Any]) -> dict[str, Any]:
     if "enabled" in vision:
         put("vision", "enabled", bool(vision["enabled"]))
     if vision.get("max_frames") is not None:
-        put("vision", "max_frames", int(vision["max_frames"]))
+        put("vision", "max_frames", max(1, min(48, int(vision["max_frames"]))))
+    if vision.get("min_interval_sec") is not None:
+        put("vision", "min_interval_sec", max(1, int(vision["min_interval_sec"])))
+    if vision.get("frame_long_edge") is not None:
+        put("vision", "frame_long_edge", max(256, int(vision["frame_long_edge"])))
 
     digest = body.get("digest") or {}
     for key in ("window", "filename"):

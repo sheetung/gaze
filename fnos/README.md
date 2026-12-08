@@ -94,10 +94,16 @@ cd /path/to/gaze/fnos/fnos-app && fnpack build
 
 | 触发 | 行为 |
 | --- | --- |
-| 推送到 `main` 且改动 `fnos/**` | **只校验能否打包**（`fnpack build --nosign`），产物立即丢弃 |
-| 手动运行 / 推送 `v*` tag | 额外构建多架构镜像并推送到 GHCR |
+| 推 `main` 且改 `fnos/**` | **只校验能否打包**（`fnpack build --nosign`），产物立即丢弃 |
+| 手动运行 | 构建 amd64+arm64 镜像并推送到 GHCR |
+| 推送 `v*` tag | 构建镜像 + **签名打包，并把 `.fpk` 作为 Release 附件发布** |
 
-**仓库不保存、也不上传任何 `.fpk`**：签名包只在本地或 NAS 上构建，安装请走手动安装。
+打 tag 前需要先在仓库配置两个 Secrets（Settings → Secrets and variables → Actions）：
+
+- `FN_APP_KEY`：`developer.key` 全文（含 `-----BEGIN PRIVATE KEY-----`）
+- `FN_APP_CERT`：`developer.crt` 全文（含 `-----BEGIN CERTIFICATE-----`）
+
+没配置时 Release 作业会**直接失败并提示**，不会发出未签名的包。
 
 ## 安装测试
 

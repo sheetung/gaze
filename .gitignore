@@ -24,3 +24,6 @@ fnos/**/*.fpk
 developer.key
 developer.crt
 *.csr
+fnos/fnos-app/app/gaze/
+fnos/fnos-app/app/lib/
+fnos/fnos-app/app/build-info.json

@@ -1,17 +1,21 @@
 #!/bin/bash
-# 安装后：准备数据/配置目录，尝试预拉镜像（失败不阻断安装）
+# 安装后：确认源码与依赖就位
 set -u
 
-PORT="$(cat "$TRIM_PKGETC/port.conf" 2>/dev/null || echo 8787)"
-mkdir -p "$TRIM_PKGVAR/data" "$TRIM_PKGETC/config"
+APP="$TRIM_APPDEST"
+LOG="$TRIM_PKGVAR/install.log"
+: > "$LOG"
 
-cat > "$TRIM_PKGETC/compose.env" <<EOF
-GAZE_PORT=$PORT
-GAZE_DATA_DIR_HOST=$TRIM_PKGVAR/data
-GAZE_CONFIG_DIR_HOST=$TRIM_PKGETC/config
-EOF
+mkdir -p "$TRIM_PKGVAR/data" "$TRIM_PKGETC"
 
-if command -v docker >/dev/null 2>&1; then
-  docker pull ghcr.io/sheetung/gaze:latest >/dev/null 2>&1 || true
+if [ ! -d "$APP/gaze" ]; then
+  echo "安装包缺少源代码目录（$APP/gaze）" > "$TRIM_TEMP_LOGFILE"
+  exit 1
 fi
+if [ ! -d "$APP/lib" ]; then
+  echo "安装包缺少依赖目录（$APP/lib）" > "$TRIM_TEMP_LOGFILE"
+  exit 1
+fi
+
+echo "install ok: $(date)" >> "$LOG"
 exit 0

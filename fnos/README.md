@@ -26,17 +26,22 @@ fnos/
 
 ## 运行方式
 
-应用本身是 Docker 镜像（`ghcr.io/sheetung/gaze:latest`），fnOS 侧用 `docker compose` 起一个容器：
+**原生 Python 应用，不使用 Docker。**
 
-- 端口：宿主机 `${wizard_port}` → 容器 `8787`
-- 数据：`$TRIM_PKGVAR/data`（持久化，卸载保留）
-- 配置：`$TRIM_PKGETC/config`（面板保存写这里）
+- 依赖 fnOS 的 `python312`（`manifest: install_dep_apps=python312`）
+- 打包时把 `gaze` 源码和 `httpx/tzdata` 依赖一起装进包里（`app/gaze`、`app/lib`）
+- 生命周期脚本直接用 `python3 -m gaze.cli serve --host 0.0.0.0 --port <端口>` 起服务
+- 端口来自安装向导；入口用 `type: iframe` + `port: ${wizard_port}`
+- 数据在 `$TRIM_PKGVAR/data`，配置在 `$TRIM_PKGETC/config.toml`，日志在 `$TRIM_PKGVAR/app.log`
 
-生命周期脚本都用 `TRIM_APPDEST / TRIM_PKGETC / TRIM_PKGVAR`，没有硬编码路径。
+启动失败时最后 30 行日志会写入 `TRIM_TEMP_LOGFILE`，应用中心会直接展示。
 
 ## 本地打包
 
 ```bash
+# 0) 先准备源码与依赖（生成 app/gaze 与 app/lib，已在 .gitignore 中忽略）
+python3 fnos/prepare.py
+
 # 1) 下载 fnpack（按开发机系统）
 #    Linux x86: https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64
 #    Windows  : https://static2.fnnas.com/fnpack/fnpack-1.3.4-windows-amd64

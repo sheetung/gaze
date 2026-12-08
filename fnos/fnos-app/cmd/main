@@ -1,40 +1,68 @@
 #!/bin/bash
-# 启停与状态：用 docker compose 管理单个容器
+# 启停/状态：直接跑 Python 服务
 set -u
 
-APP_DIR="$TRIM_APPDEST/docker"
-ENV_FILE="$TRIM_PKGETC/compose.env"
-PID_TAG="gaze-fnos"
+APP="$TRIM_APPDEST"
+ETC="$TRIM_PKGETC"
+VAR="$TRIM_PKGVAR"
+LOG="$VAR/app.log"
+PIDFILE="$VAR/app.pid"
+PYBIN="/var/apps/python312/target/bin"
 
-compose() {
-  if docker compose version >/dev/null 2>&1; then
-    docker compose --env-file "$ENV_FILE" -f "$APP_DIR/docker-compose.yaml" -p gaze "$@"
-  else
-    docker-compose --env-file "$ENV_FILE" -f "$APP_DIR/docker-compose.yaml" -p gaze "$@"
-  fi
-}
+PORT="$(cat "$ETC/port.conf" 2>/dev/null || echo 8787)"
+case "$PORT" in ''|*[!0-9]*) PORT=8787 ;; esac
 
-status_app() {
-  docker inspect -f '{{.State.Running}}' "$PID_TAG" 2>/dev/null | grep -q true
+log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
+
+running() {
+  [ -f "$PIDFILE" ] || return 1
+  pid="$(head -n1 "$PIDFILE" 2>/dev/null | tr -d '[:space:]')"
+  [ -n "$pid" ] || return 1
+  kill -0 "$pid" 2>/dev/null
 }
 
 start_app() {
-  if status_app; then
+  if running; then exit 0; fi
+  mkdir -p "$VAR/data"
+  export PATH="$PYBIN:$PATH"
+  export PYTHONPATH="$APP/lib:$APP"
+  export PYTHONUNBUFFERED=1
+  export GAZE_DATA_DIR="$VAR/data"
+  export GAZE_CONFIG_PATH="$ETC/config.toml"
+  export GAZE_ALLOW_LAN=1
+  export GAZE_PORT="$PORT"
+  export TZ=Asia/Shanghai
+
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "缺少 Python 运行环境（python312），请先安装依赖应用。" > "$TRIM_TEMP_LOGFILE"
+    exit 1
+  fi
+
+  log "start: port=$PORT"
+  nohup python3 -m gaze.cli serve --host 0.0.0.0 --port "$PORT" >> "$LOG" 2>&1 &
+  echo $! > "$PIDFILE"
+
+  # 等端口就绪（最多 20 秒）
+  if python3 "$APP/portcheck.py" "$PORT" 20; then
+    log "started: pid=$(cat "$PIDFILE")"
     exit 0
   fi
-  if [ ! -f "$ENV_FILE" ]; then
-    echo "缺少安装配置，请重新安装应用。" > "$TRIM_TEMP_LOGFILE"
-    exit 1
-  fi
-  compose up -d >>"$TRIM_PKGVAR/compose.log" 2>&1 || {
-    echo "容器启动失败，请查看 $TRIM_PKGVAR/compose.log" > "$TRIM_TEMP_LOGFILE"
-    exit 1
-  }
-  exit 0
+
+  tail -n 30 "$LOG" > "$TRIM_TEMP_LOGFILE" 2>/dev/null || true
+  log "start timeout"
+  exit 1
 }
 
 stop_app() {
-  compose down >>"$TRIM_PKGVAR/compose.log" 2>&1 || true
+  if running; then
+    pid="$(head -n1 "$PIDFILE" | tr -d '[:space:]')"
+    kill -TERM "$pid" 2>/dev/null || true
+    i=0
+    while kill -0 "$pid" 2>/dev/null && [ $i -lt 10 ]; do sleep 1; i=$((i + 1)); done
+    kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null || true
+    log "stopped: pid=$pid"
+  fi
+  rm -f "$PIDFILE"
   exit 0
 }
 
@@ -42,7 +70,7 @@ case "$1" in
   start) start_app ;;
   stop) stop_app ;;
   status)
-    if status_app; then exit 0; fi
+    if running; then exit 0; fi
     exit 3
     ;;
   *)

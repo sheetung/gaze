@@ -1,5 +1,12 @@
 #!/bin/bash
-# 升级前：停止旧容器
+# 升级前：停掉旧进程
 set -u
-docker rm -f gaze-fnos >/dev/null 2>&1 || true
+PIDFILE="$TRIM_PKGVAR/app.pid"
+if [ -f "$PIDFILE" ]; then
+  pid="$(head -n1 "$PIDFILE" | tr -d '[:space:]')"
+  [ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null || true
+  sleep 1
+  [ -n "$pid" ] && kill -KILL "$pid" 2>/dev/null || true
+  rm -f "$PIDFILE"
+fi
 exit 0

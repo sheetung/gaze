@@ -63,6 +63,9 @@ jobs:
           sudo mv fnpack /usr/local/bin/fnpack
           fnpack --help | head -3
 
+      - name: 准备源码与依赖
+        run: python3 fnos/prepare.py
+
       - name: 试打包（不签名、不保存）
         run: |
           set -euo pipefail
@@ -101,6 +104,9 @@ jobs:
           printf '%s\n' "$FN_APP_KEY" > "$RUNNER_TEMP/fn/developer.key"
           printf '%s\n' "$FN_APP_CERT" > "$RUNNER_TEMP/fn/developer.crt"
           echo "证书已写入 runner 临时目录"
+
+      - name: 准备源码与依赖
+        run: python3 fnos/prepare.py
 
       - name: 签名打包
         run: |

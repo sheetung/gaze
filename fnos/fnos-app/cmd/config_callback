@@ -1,3 +1,6 @@
 #!/bin/bash
-# 配置变更后：暂无额外动作
+# 配置变更后：重启服务让新端口生效
+set -u
+"$TRIM_APPDEST/cmd/main" stop >/dev/null 2>&1 || true
+"$TRIM_APPDEST/cmd/main" start
 exit 0

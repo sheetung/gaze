@@ -3,10 +3,10 @@
     "com.gaze.Application": {
       "title": "观己 Gaze",
       "icon": "images/icon_{0}.png",
-      "type": "url",
+      "type": "iframe",
       "protocol": "http",
       "port": "${wizard_port}",
-      "url": "http://localhost:${wizard_port}",
+      "url": "/",
       "allUsers": true
     }
   }

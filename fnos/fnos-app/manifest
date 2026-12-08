@@ -1,5 +1,5 @@
 appname=com.gaze
-version=0.1.0
+version=0.2.0
 display_name=观己 Gaze
 desc=把 B站观看记录变成每日回顾与个人画像。日报含单条总结、整体分析、时间戳章节与主题标签，数据只存本地。
 source=thirdparty
@@ -16,4 +16,4 @@ ctl_stop=true
 service_port=${wizard_port}
 checkport=true
 disable_authorization_path=true
-changelog=首个版本：原生 Python 运行，安装时选择服务端口。
+changelog=0.2.0：全新界面；时间戳章节可跳转；场景优先抽帧；系列视频合并；飞书 Webhook 卡片；批量生成（左闭右开区间）

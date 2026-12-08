@@ -745,6 +745,13 @@ class Handler(BaseHTTPRequestHandler):
                     self._error("该日期还没有生成 HTML 日报", 404)
                 return
             # 静态资源（封面缓存）
+            if path.startswith("/assets/"):
+                name = Path(urllib.parse.unquote(path[len("/assets/"):])).name
+                candidate = Path(__file__).with_name("assets") / name
+                if candidate.is_file():
+                    mime = mimetypes.guess_type(candidate.name)[0] or "application/octet-stream"
+                    self._send(200, candidate.read_bytes(), mime)
+                    return
             if path.startswith("/cover/"):
                 cfg = _load_cfg()
                 name = Path(urllib.parse.unquote(path[len("/cover/"):])).name

@@ -36,6 +36,46 @@ fnos/
 
 启动失败时最后 30 行日志会写入 `TRIM_TEMP_LOGFILE`，应用中心会直接展示。
 
+## 改完源码怎么发签名包
+
+一条命令搞定（准备依赖 → 打包 → 校验签名 → 打印体积/SHA256）：
+
+```powershell
+# Windows 本地（自备 fnpack 可执行文件）
+python fnos/release.py --bump patch `
+  --key C:\path\developer.key --cert C:\path\developer.crt `
+  --fnpack .tools\fnpack.exe
+```
+
+```bash
+# 在 NAS 上（推荐，私钥不外传；NAS 已装 fnpack）
+cd ~/gaze && git pull
+python3 fnos/release.py --bump patch \
+  --key ~/developer.key --cert ~/developer.crt
+```
+
+脚本做的事：
+
+1. `--bump patch|minor|major`（可选）同时改 `gaze/__init__.py` 与 `pyproject.toml`
+2. 跑 `fnos/prepare.py`：拷源码 + 装 `httpx/tzdata` 到 `app/`，并把 manifest 版本写成项目版本
+3. `fnpack build --key --cert` 生成 `com.gaze.fpk`
+4. 校验包里存在 `META-INF/signature.json`，打印体积与 SHA-256
+
+输出示例：
+
+```
+产物 : com.gaze.fpk
+体积 : 1.66 MB
+SHA256: c8ab3b3e...c0e73
+版本 : 0.1.0
+签名 : 已签名 ✓
+```
+
+> **发新版一定要升版本号**（`--bump`），否则 fnOS 认为版本没变，装不上/不会触发升级。
+
+CI 方式：推 `v*` tag（例如 `v0.1.1`）→ 自动构建镜像 + 签名打包 + 挂到 Release。
+前提是仓库已配置 `FN_APP_KEY` / `FN_APP_CERT` 两个 Secrets。
+
 ## 本地打包
 
 ```bash

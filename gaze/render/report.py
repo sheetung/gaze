@@ -97,6 +97,7 @@ def build_bundle(
             "one_liner": digest.get("one_liner") or "",
             "summary": digest.get("summary") or "",
             "key_points": digest.get("key_points") or [],
+            "chapters": digest.get("chapters") or [],
             "tags": free_tags,
             "category": digest.get("category") or "未分类",
             "quality_score": digest.get("quality_score"),
@@ -228,6 +229,23 @@ def render_markdown(bundle: ReportBundle) -> str:
         if item["summary"]:
             lines.append(_demote_headings(item["summary"].strip(), level=4))
             lines.append("")
+        if item.get("episodes"):
+            titles = "、".join(item.get("series_titles") or [])[:160]
+            lines.append(f"系列：共 {item['episodes']} 集 — {titles}")
+            lines.append("")
+
+        chapters = item.get("chapters") or []
+        if chapters:
+            lines.append("章节：")
+            for ch in chapters:
+                base = item["url"].split("?")[0]
+                start = int(ch.get("start") or 0)
+                lines.append(
+                    f"- [{start // 60}:{start % 60:02d}]({base}?t={start}) "
+                    f"{ch.get('title') or ''}"
+                )
+            lines.append("")
+
         if item["key_points"]:
             lines.append("要点：")
             lines.extend(f"- {p}" for p in item["key_points"])

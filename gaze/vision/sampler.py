@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -109,6 +110,7 @@ class FFmpegFrameFetcher:
     def __init__(self, *, video_dir: str | None = None, video_cmd: str | None = None):
         self.video_dir = video_dir or os.environ.get("GAZE_VIDEO_DIR", "")
         self.video_cmd = video_cmd or os.environ.get("GAZE_VIDEO_CMD", "")
+        self._media_cache: dict[str, Path | None] = {}
 
     @property
     def available(self) -> bool:
@@ -130,11 +132,42 @@ class FFmpegFrameFetcher:
                 return out
         return None
 
+    async def _media(self, bvid: str) -> Path | None:
+        """解析（并缓存）视频文件，避免场景检测和抽帧各下载一次。"""
+        if bvid in self._media_cache:
+            return self._media_cache[bvid]
+        work = Path(tempfile.mkdtemp(prefix=f"gaze-video-{bvid}-"))
+        media = await self._resolve_media(bvid, work)
+        self._media_cache[bvid] = media
+        return media
+
+    async def scenes(self, bvid: str, threshold: float = 0.35,
+                     limit: int = 400) -> list[float]:
+        """用 ffmpeg 场景检测拿到画面切换的时间点（秒）。"""
+        if not self.available:
+            return []
+        media = await self._media(bvid)
+        if media is None:
+            return []
+        cmd = [
+            "ffmpeg", "-hide_banner", "-nostats", "-i", str(media),
+            "-filter:v", f"select='gt(scene,{threshold})',showinfo",
+            "-f", "null", "-",
+        ]
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+            )
+            _, err = await proc.communicate()
+        except Exception:
+            return []
+        times = [float(m) for m in re.findall(rb"pts_time:([0-9.]+)", err or b"")]
+        return times[:limit]
+
     async def fetch(self, bvid: str, timestamps: list[float], out_dir: Path) -> dict[float, Path]:
         if not self.available:
             return {}
-        work = Path(tempfile.mkdtemp(prefix=f"gaze-video-{bvid}-"))
-        media = await self._resolve_media(bvid, work)
+        media = await self._media(bvid)
         if media is None:
             return {}
         frames: dict[float, Path] = {}
@@ -159,44 +192,61 @@ def plan_timestamps(
     settings: VisionSettings,
     *,
     watched_seconds: int = 0,
+    scene_times: list[float] | None = None,
 ) -> list[float]:
-    """按「采样间隔」选点：每 sample_interval_sec 秒取一帧。
+    """选关键帧时间点：**场景切换优先，不够再用均匀点补齐**。
 
-    跳过片头 3% 与片尾 3%（通常是片头动画和结尾卡），
-    再用 ``max_frames`` 兜底——否则 30 分钟视频按 0.1s 采样会算出上万张，
-    既跑不动也会把 token 烧穿。
+    均匀抽帧的问题：画面没变化的地方重复抽（浪费），真正换场景的地方
+    可能整段跳过（漏信息）。所以先用 ffmpeg 场景检测拿到"画面变化"的
+    时刻，再按 ``min_interval_sec`` 去重，最后用均匀点补满 ``max_frames``
+    的预算，保证整片都有覆盖。
     """
     if duration <= 0:
         return []
 
-    step = max(0.1, float(settings.sample_interval_sec or 2.0))
-    start = duration * 0.03
-    end = duration * 0.97
+    start, end = duration * 0.03, duration * 0.97
     span = max(1.0, end - start)
+    budget = max(1, settings.max_frames)
+    gap = max(1.0, float(settings.min_interval_sec))
 
-    points: list[float] = []
-    cursor = start
-    # 浮点累加容易漂移，用序号乘步长更稳
-    index = 0
-    while True:
-        cursor = start + index * step
-        if cursor >= end or len(points) >= settings.max_frames:
+    picked: list[float] = []
+
+    # 1) 场景切换点优先
+    for ts in sorted(scene_times or []):
+        if ts < start or ts > end:
+            continue
+        if all(abs(ts - p) >= gap for p in picked):
+            picked.append(round(ts, 2))
+        if len(picked) >= budget:
             break
-        points.append(round(cursor, 2))
-        index += 1
 
-    if not points:
-        points = [round(span / 2 + start, 2)]
+    # 2) 均匀点补齐：从密集网格里每次挑「离已选点最远」的那个，
+    #    保证覆盖整片，而不是被场景点挤在前半段
+    if len(picked) < budget:
+        grid_size = max(48, budget * 8)
+        grid = [start + span * (i + 0.5) / grid_size for i in range(grid_size)]
+        while len(picked) < budget:
+            best = None
+            best_dist = -1.0
+            for ts in grid:
+                dist = min((abs(ts - p) for p in picked), default=float("inf"))
+                if dist > best_dist and dist >= gap * 0.5:
+                    best, best_dist = ts, dist
+            if best is None:
+                break
+            picked.append(round(best, 2))
 
-    # 用户只看了前一段时，在实际看过的地方补几个点（当作“重点区域”）
-    if 0 < watched_seconds < duration * 0.9 and len(points) < settings.max_frames:
-        extra = [watched_seconds * 0.4, watched_seconds * 0.8]
-        for ts in extra:
-            if ts >= start and all(abs(ts - p) > step for p in points):
-                points.append(round(ts, 2))
-        points = sorted(set(points))[: settings.max_frames]
+    # 3) 只看了前一小段时，在实际看过的地方再补 1-2 个点
+    if 0 < watched_seconds < duration * 0.9 and len(picked) < budget:
+        for ratio in (0.4, 0.8):
+            ts = watched_seconds * ratio
+            if start <= ts <= end and all(abs(ts - p) >= gap for p in picked):
+                picked.append(round(ts, 2))
 
-    return points
+    if not picked:
+        picked = [round(start + span / 2, 2)]
+
+    return sorted(picked)[:budget]
 
 
 def align_transcript(transcript: Transcript, ts: float, window: float = 45.0) -> str:
@@ -313,7 +363,15 @@ async def run_visual_stage(
         return VisualResult(skipped_reason="未配置多模态模型")
     if frame_fetcher is None:
         return VisualResult(skipped_reason="未配置取帧方式（GAZE_VIDEO_DIR / GAZE_VIDEO_CMD）")
-    points = plan_timestamps(duration, settings, watched_seconds=watched_seconds)
+    scene_times: list[float] | None = None
+    if settings.scene_detect and hasattr(frame_fetcher, "scenes"):
+        try:
+            scene_times = await frame_fetcher.scenes(bvid)  # type: ignore[attr-defined]
+        except Exception:
+            scene_times = None
+    points = plan_timestamps(
+        duration, settings, watched_seconds=watched_seconds, scene_times=scene_times
+    )
     out_dir.mkdir(parents=True, exist_ok=True)
     frames = await frame_fetcher.fetch(bvid, points, out_dir)
     if not frames:

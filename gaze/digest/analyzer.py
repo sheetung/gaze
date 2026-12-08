@@ -6,6 +6,9 @@
 
 from __future__ import annotations
 
+import difflib
+import re
+
 import json
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -213,7 +216,75 @@ def build_items_payload(
             "category": digest.get("category") or "",
             "evidence": (digest.get("visual") or {}).get("evidence_quality") or "unknown",
         })
-    return items
+    return merge_series(items)
+
+
+_EPISODE_PAT = re.compile(
+    r"(第[一二三四五六七八九十百零\d]+[讲集期课节部]|EP?\s*\d+|P\s*\d+|"
+    r"part\s*\d+|上集|下集|合集)",
+    re.IGNORECASE,
+)
+
+
+def _title_signature(title: str) -> str:
+    """去掉集数、括号与标点，留下标题主干用于相似度比较。"""
+    text = _EPISODE_PAT.sub("", title or "")
+    text = re.sub(r"[【】\[\]（）()「」《》<>·、,，.。!！?？:：;；\-—_/\\|\s]", "", text)
+    return text[:30]
+
+
+def merge_series(items: Sequence[dict[str, Any]], *,
+                 threshold: float = 0.6) -> list[dict[str, Any]]:
+    """把同一 UP 主、标题高度相似的多条合并为一条，减少重复阅读。"""
+    groups: list[list[dict[str, Any]]] = []
+    index_of: dict[int, int] = {}
+
+    for pos, item in enumerate(items):
+        sig = _title_signature(item.get("title") or "")
+        up = item.get("up") or ""
+        target: int | None = None
+        if sig and up:
+            for gi, group in enumerate(groups):
+                head = group[0]
+                if (head.get("up") or "") != up:
+                    continue
+                head_sig = _title_signature(head.get("title") or "")
+                if not head_sig:
+                    continue
+                ratio = difflib.SequenceMatcher(None, sig, head_sig).ratio()
+                common = 0
+                for a, b in zip(sig, head_sig):
+                    if a != b:
+                        break
+                    common += 1
+                if ratio >= threshold or common >= 6:
+                    target = gi
+                    break
+        if target is None:
+            groups.append([item])
+            index_of[pos] = len(groups) - 1
+        else:
+            groups[target].append(item)
+
+    merged: list[dict[str, Any]] = []
+    for group in groups:
+        if len(group) == 1:
+            merged.append(group[0])
+            continue
+        base = dict(group[0])
+        base["episodes"] = len(group)
+        base["series_titles"] = [g.get("title") or "" for g in group][:10]
+        base["minutes"] = round(sum(float(g.get("minutes") or 0) for g in group), 1)
+        base["one_liner"] = next((g["one_liner"] for g in group if g.get("one_liner")), "")
+        tags: list[str] = []
+        for g in group:
+            for tag in g.get("tags") or []:
+                if tag not in tags:
+                    tags.append(tag)
+        base["tags"] = tags[:8]
+        base["title"] = f"{base.get('title') or ''}（系列 {len(group)} 集）"
+        merged.append(base)
+    return merged
 
 
 @dataclass

@@ -304,6 +304,21 @@
     if (it.summary) {
       html.push('<div class="summary">' + md(it.summary) + "</div>");
     }
+    if (it.episodes) {
+      html.push('<div class="warn ok"><strong>系列 ' + it.episodes + ' 集</strong><ul>');
+      (it.series_titles || []).forEach(function (t) { html.push("<li>" + esc(t) + "</li>"); });
+      html.push("</ul></div>");
+    }
+    if (it.chapters && it.chapters.length) {
+      html.push('<details open class="chapters"><summary>章节（点击跳转）</summary><ul>');
+      it.chapters.forEach(function (ch) {
+        var base = (it.url || "").split("?")[0];
+        var link = base + "?t=" + (ch.start || 0);
+        html.push('<li><a href="' + esc(link) + '" target="_blank" rel="noopener">' +
+          esc(ch.label || "") + "</a> " + esc(ch.title || "") + "</li>");
+      });
+      html.push("</ul></details>");
+    }
     if (it.key_points && it.key_points.length) {
       html.push('<details open><summary>要点</summary><ul>');
       it.key_points.forEach(function (p) { html.push("<li>" + esc(p) + "</li>"); });

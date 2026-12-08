@@ -24,6 +24,25 @@ def _ts(tz: ZoneInfo, day: int, hour: int, minute: int) -> int:
     return int(base.replace(hour=hour, minute=minute).timestamp())
 
 
+DEMO_CHAPTERS = {
+    "BV1demo00001": [
+        {"start": 60, "label": "1:00", "title": "为什么要自己搭 RAG"},
+        {"start": 420, "label": "7:00", "title": "分块策略与召回率的关系"},
+        {"start": 960, "label": "16:00", "title": "重排模型怎么选"},
+        {"start": 1500, "label": "25:00", "title": "评测指标与调参结论"},
+    ],
+    "BV1demo00002": [
+        {"start": 45, "label": "0:45", "title": "先看优化前的性能面板"},
+        {"start": 380, "label": "6:20", "title": "拆包与关键 CSS"},
+        {"start": 900, "label": "15:00", "title": "图片格式切换的实际收益"},
+    ],
+    "BV1demo00003": [
+        {"start": 90, "label": "1:30", "title": "利率如何驱动信贷"},
+        {"start": 700, "label": "11:40", "title": "信用收缩为什么最危险"},
+    ],
+}
+
+
 def build_demo_fixtures(tz_name: str = "Asia/Shanghai") -> dict:
     tz = ZoneInfo(tz_name)
     day = DEMO_DATE_OFFSET
@@ -409,6 +428,13 @@ def build_demo_fixtures(tz_name: str = "Asia/Shanghai") -> dict:
         },
         "token_usage": {"total_tokens": 26000}, "error": "",
     }
+
+    for bvid, chapters in DEMO_CHAPTERS.items():
+
+        if bvid in digests:
+
+            digests[bvid]["chapters"] = chapters
+
 
     return {"date": date, "events": events, "metas": metas,
             "digests": digests, "tags": tags, "daily": daily}

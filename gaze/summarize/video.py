@@ -59,6 +59,9 @@ UP主：{up_name}
 # 字幕要点（按时间顺序）
 {chunk_points}
 
+# 带时间戳的字幕片段（用于定位章节，格式 [mm:ss] 内容）
+{timeline}
+
 # 画面采样结论
 {visual}
 
@@ -68,6 +71,7 @@ UP主：{up_name}
   "one_liner": "一句话说清这个视频讲了什么（40字内，不用“该视频”开头）",
   "summary": "详细摘要，Markdown，{target_chars}字左右，用小标题或分点组织，保留具体的数据、方法、结论",
   "key_points": ["最重要的3-6条结论，每条不超过50字"],
+  "chapters": [{{"t": "mm:ss", "title": "这一段的主题（20字内）"}}],
   "tags": ["3-6个主题标签，尽量具体（如 大模型微调、前端工程化）"],
   "category": "归类：技术/知识/财经/生活/娱乐/游戏/其他",
   "quality_score": 0-10 的浮点数，表示信息密度与实用价值,
@@ -93,6 +97,7 @@ UP主：{up_name}
   "one_liner": "这个视频大概在讲什么（30字内）",
   "summary": "Markdown，说明依据是标题/简介{visual_part}，能确定的信息有哪些、不确定的是什么",
   "key_points": ["能确认的2-4条信息"],
+  "chapters": [],
   "tags": ["2-4个标签"],
   "category": "技术/知识/财经/生活/娱乐/游戏/其他",
   "quality_score": 0-10,
@@ -109,6 +114,7 @@ class VideoResult:
     one_liner: str = ""
     summary: str = ""
     key_points: list[str] = field(default_factory=list)
+    chapters: list[dict[str, Any]] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
     category: str = ""
     quality_score: float | None = None
@@ -130,6 +136,7 @@ class VideoResult:
             "one_liner": self.one_liner,
             "summary": self.summary,
             "key_points": self.key_points,
+            "chapters": self.chapters,
             "tags": self.tags,
             "category": self.category,
             "quality_score": self.quality_score,
@@ -140,6 +147,76 @@ class VideoResult:
             "token_usage": self.token_usage,
             "error": self.error,
         }
+
+
+def build_timeline(transcript: Transcript, *, bin_sec: int = 90,
+                   max_lines: int = 60) -> str:
+    """把带时间戳的字幕压成 ``[mm:ss] 内容`` 的行，供模型定位章节。"""
+    segments = transcript.segments or []
+    if not segments:
+        return "（无带时间戳的字幕，章节可留空）"
+
+    buckets: dict[int, list[str]] = {}
+    for seg in segments:
+        text = (seg.get("text") or "").strip()
+        if not text:
+            continue
+        try:
+            start = float(seg.get("start") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        key = int(start // bin_sec)
+        buckets.setdefault(key, []).append(text)
+
+    lines = []
+    for key in sorted(buckets):
+        content = "".join(buckets[key])[:160]
+        lines.append(f"[{_mmss(key * bin_sec)}] {content}")
+    if len(lines) > max_lines:
+        step = len(lines) / max_lines
+        lines = [lines[int(i * step)] for i in range(max_lines)]
+    return "\n".join(lines)
+
+
+def _parse_chapters(raw: Any, duration: int) -> list[dict[str, Any]]:
+    """把模型返回的章节规整成 [{start: 秒, label: mm:ss, title}]。"""
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()
+        stamp = item.get("t") or item.get("time") or item.get("ts") or ""
+        seconds = _parse_stamp(stamp)
+        if seconds is None or not title:
+            continue
+        if duration and seconds > duration + 5:
+            continue
+        if seconds in seen:
+            continue
+        seen.add(seconds)
+        out.append({"start": int(seconds), "label": _mmss(seconds), "title": title[:40]})
+    out.sort(key=lambda x: x["start"])
+    return out[:15]
+
+
+def _parse_stamp(value: Any) -> float | None:
+    """支持 12:30 / 1:02:03 / 750 / 12:30.5。"""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        if ":" not in text:
+            return float(text)
+        parts = [p for p in text.split(":") if p != ""]
+        seconds = 0.0
+        for part in parts:
+            seconds = seconds * 60 + float(part)
+        return seconds
+    except (TypeError, ValueError):
+        return None
 
 
 def split_chunks(text: str, chunk_chars: int, overlap: int) -> list[str]:
@@ -212,6 +289,7 @@ class VideoSummarizer:
                             desc=_clip(meta.get("desc") or "", 500) or "无",
                             watch_note=watch_note,
                             chunk_points=chunk_text,
+                            timeline=build_timeline(transcript),
                             visual=visual.summary or "（未做画面采样）",
                             target_chars=self.settings.summary_target_chars,
                         )},
@@ -219,7 +297,9 @@ class VideoSummarizer:
                     model=self.settings.item_model,
                     max_tokens=self.settings.max_tokens,
                 )
-                result = self._from_json(data, visual)
+                result = self._from_json(
+            data, visual, duration=int(meta.get("duration") or 0)
+        )
                 result.evidence_quality = result.evidence_quality or (
                     "strong" if transcript.coverage >= 0.6 else "medium"
                 )
@@ -245,7 +325,9 @@ class VideoSummarizer:
                     model=self.settings.item_model,
                     max_tokens=2000,
                 )
-                result = self._from_json(data, visual)
+                result = self._from_json(
+            data, visual, duration=int(meta.get("duration") or 0)
+        )
                 if not transcript.usable:
                     result.evidence_quality = "weak"
             except Exception as exc:
@@ -305,7 +387,8 @@ class VideoSummarizer:
         return "\n\n".join(results)
 
     # ------------------------------------------------------------------ 解析
-    def _from_json(self, data: Any, visual: VisualResult) -> VideoResult:
+    def _from_json(self, data: Any, visual: VisualResult,
+                   duration: int = 0) -> VideoResult:
         if not isinstance(data, dict):
             raise ValueError("模型返回不是 JSON 对象")
         score = data.get("quality_score")
@@ -317,6 +400,7 @@ class VideoSummarizer:
             one_liner=str(data.get("one_liner") or "").strip(),
             summary=str(data.get("summary") or "").strip(),
             key_points=_str_list(data.get("key_points")),
+            chapters=_parse_chapters(data.get("chapters"), duration),
             tags=_str_list(data.get("tags")),
             category=str(data.get("category") or "").strip(),
             quality_score=score_v,

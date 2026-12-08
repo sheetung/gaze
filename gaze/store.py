@@ -197,6 +197,7 @@ class Store:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA synchronous=NORMAL")
             self._conn.executescript(_SCHEMA)
+            self._ensure_columns()
             self._conn.execute(
                 "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)",
                 (str(SCHEMA_VERSION),),
@@ -213,6 +214,25 @@ class Store:
 
     def __exit__(self, *exc: object) -> None:
         self.close()
+
+    def _ensure_columns(self) -> None:
+        """给老库补新增列（幂等）。"""
+        wanted = {
+            "video_digests": {"chapters_json": "TEXT"},
+        }
+        cur = self._conn.cursor()
+        try:
+            for table, columns in wanted.items():
+                existing = {
+                    row["name"]
+                    for row in cur.execute(f"PRAGMA table_info({table})").fetchall()
+                }
+                for name, ddl in columns.items():
+                    if name not in existing:
+                        cur.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+        finally:
+            cur.close()
+
 
     @contextmanager
     def _cursor(self) -> Iterator[sqlite3.Cursor]:
@@ -417,19 +437,24 @@ class Store:
             cur.execute(
                 """
                 INSERT INTO video_digests
-                    (bvid, status, one_liner, summary, key_points_json, tags_json,
-                     category, quality_score, sentiment, action_items_json, ads_json,
-                     visual_json, watch_minutes, token_usage_json, error, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                  (bvid, status, one_liner, summary, key_points_json, tags_json,
+                   category, quality_score, sentiment, action_items_json, ads_json,
+                   visual_json, chapters_json, watch_minutes, token_usage_json,
+                   error, updated_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT (bvid) DO UPDATE SET
-                    status=excluded.status, one_liner=excluded.one_liner,
-                    summary=excluded.summary, key_points_json=excluded.key_points_json,
-                    tags_json=excluded.tags_json, category=excluded.category,
-                    quality_score=excluded.quality_score, sentiment=excluded.sentiment,
-                    action_items_json=excluded.action_items_json, ads_json=excluded.ads_json,
-                    visual_json=excluded.visual_json, watch_minutes=excluded.watch_minutes,
-                    token_usage_json=excluded.token_usage_json, error=excluded.error,
-                    updated_at=excluded.updated_at
+                  status=excluded.status, one_liner=excluded.one_liner,
+                  summary=excluded.summary,
+                  key_points_json=excluded.key_points_json,
+                  tags_json=excluded.tags_json, category=excluded.category,
+                  quality_score=excluded.quality_score,
+                  sentiment=excluded.sentiment,
+                  action_items_json=excluded.action_items_json,
+                  ads_json=excluded.ads_json, visual_json=excluded.visual_json,
+                  chapters_json=excluded.chapters_json,
+                  watch_minutes=excluded.watch_minutes,
+                  token_usage_json=excluded.token_usage_json,
+                  error=excluded.error, updated_at=excluded.updated_at
                 """,
                 (
                     bvid, payload.get("status") or "pending",
@@ -443,6 +468,7 @@ class Store:
                     json.dumps(payload.get("action_items") or [], ensure_ascii=False),
                     json.dumps(payload.get("ads") or [], ensure_ascii=False),
                     json.dumps(payload.get("visual") or {}, ensure_ascii=False),
+                    json.dumps(payload.get("chapters") or [], ensure_ascii=False),
                     float(payload.get("watch_minutes") or 0.0),
                     json.dumps(payload.get("token_usage") or {}, ensure_ascii=False),
                     payload.get("error") or "",
@@ -468,6 +494,7 @@ class Store:
             "action_items": _json_load(row["action_items_json"], []),
             "ads": _json_load(row["ads_json"], []),
             "visual": _json_load(row["visual_json"], {}),
+        "chapters": _json_load(_row_get(row, "chapters_json"), []),
             "watch_minutes": row["watch_minutes"] or 0.0,
             "token_usage": _json_load(row["token_usage_json"], {}),
             "error": row["error"] or "",
@@ -495,6 +522,7 @@ class Store:
                 "action_items": _json_load(row["action_items_json"], []),
                 "ads": _json_load(row["ads_json"], []),
                 "visual": _json_load(row["visual_json"], {}),
+        "chapters": _json_load(_row_get(row, "chapters_json"), []),
                 "watch_minutes": row["watch_minutes"] or 0.0,
                 "token_usage": _json_load(row["token_usage_json"], {}),
                 "error": row["error"] or "",
@@ -722,6 +750,14 @@ class Store:
             "token_usage": _json_load(row["token_usage_json"], {}),
             "error": row["error"] or "",
         }
+
+
+def _row_get(row, key, default=None):
+    """sqlite3.Row 不支持 get()；缺列时返回默认值。"""
+    try:
+        return row[key]
+    except (IndexError, KeyError):
+        return default
 
 
 def _json_load(raw: str | None, default: Any) -> Any:

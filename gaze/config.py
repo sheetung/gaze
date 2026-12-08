@@ -75,10 +75,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "vision": {
         "enabled": True,
-        # 采样间隔（秒）：0.1 表示每 0.1 秒一张，2 表示每 2 秒一张
-        "sample_interval_sec": 2.0,
-        # 兜底上限：长视频按间隔会算出成千上万张，必须截断
-        "max_frames": 300,
+        # 关键帧预算：整片总共抽多少张
+        "max_frames": 20,
+        # 两个候选点之间至少隔多久（防止同一画面重复抽）
+        "min_interval_sec": 15,
         "scene_detect": True,
         "frame_long_edge": 720,
         "frames_per_request": 4,
@@ -227,7 +227,7 @@ class ASRSettings:
 class VisionSettings:
     enabled: bool
     max_frames: int
-    sample_interval_sec: float
+    min_interval_sec: int
     scene_detect: bool
     frame_long_edge: int
     frames_per_request: int
@@ -443,13 +443,13 @@ def load_config(path: str | Path | None = None, *, overrides: Mapping[str, Any] 
     v_raw = data["vision"]
     # 旧配置里 max_frames 的语义是「整片总张数」（常见 10~12），
     # 换成按间隔采样后会变成严重瓶颈。没有新字段就视为旧配置，用新的默认上限。
-    legacy_vision = "sample_interval_sec" not in file_vision
-    cap_value = 300 if legacy_vision else _as_int(v_raw.get("max_frames"), 300)
+    legacy_vision = "min_interval_sec" not in file_vision
+    cap_value = 20 if legacy_vision else _as_int(v_raw.get("max_frames"), 20)
 
     vision = VisionSettings(
         enabled=_as_bool(v_raw.get("enabled"), True),
         max_frames=max(1, min(2000, cap_value)),
-        sample_interval_sec=max(0.1, _as_float(v_raw.get("sample_interval_sec"), 2.0)),
+        min_interval_sec=max(1, _as_int(v_raw.get("min_interval_sec"), 15)),
         scene_detect=_as_bool(v_raw.get("scene_detect"), True),
         frame_long_edge=max(256, _as_int(v_raw.get("frame_long_edge"), 720)),
         frames_per_request=max(1, _as_int(v_raw.get("frames_per_request"), 4)),

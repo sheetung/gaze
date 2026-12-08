@@ -210,7 +210,8 @@ def _config_payload(cfg: Config) -> dict[str, Any]:
         "vision": {
             "enabled": cfg.vision.enabled,
             "max_frames": cfg.vision.max_frames,
-            "sample_interval_sec": cfg.vision.sample_interval_sec,
+            "min_interval_sec": cfg.vision.min_interval_sec,
+            "scene_detect": cfg.vision.scene_detect,
             "frame_long_edge": cfg.vision.frame_long_edge,
         },
         "digest": {
@@ -326,9 +327,10 @@ def _apply_settings(body: dict[str, Any]) -> dict[str, Any]:
         put("vision", "enabled", bool(vision["enabled"]))
     if vision.get("max_frames") is not None:
         put("vision", "max_frames", max(1, min(2000, int(vision["max_frames"]))))
-    if vision.get("sample_interval_sec") is not None:
-        put("vision", "sample_interval_sec",
-            max(0.1, float(vision["sample_interval_sec"])))
+    if vision.get("min_interval_sec") is not None:
+        put("vision", "min_interval_sec", max(1, int(vision["min_interval_sec"])))
+    if "scene_detect" in vision:
+        put("vision", "scene_detect", bool(vision["scene_detect"]))
     if vision.get("frame_long_edge") is not None:
         put("vision", "frame_long_edge", max(256, int(vision["frame_long_edge"])))
 
@@ -461,6 +463,7 @@ def _digest_payload(cfg: Config, store: Store, date: str) -> dict[str, Any]:
             "one_liner": digest.get("one_liner") or "",
             "summary": digest.get("summary") or "",
             "key_points": digest.get("key_points") or [],
+            "chapters": digest.get("chapters") or [],
             "tags": _dedupe_tags(digest.get("tags") or [], tagrow.get("topics") or []),
             "category": digest.get("category") or "",
             "quality_score": digest.get("quality_score"),

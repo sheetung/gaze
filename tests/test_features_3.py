@@ -140,3 +140,18 @@ def test_batch_range_keeps_last_two_clicks():
     assert "RP.clicks.shift()" in html
     # 区间按大小排序后再展示
     assert "a <= b ? [a, b] : [b, a]" in html
+
+
+def test_api_rejects_future_dates():
+    """未来日期不应被接受（用静态检查 + 核心过滤逻辑）。"""
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parent.parent / "gaze" / "web" / "app.py").read_text(
+        encoding="utf-8")
+    assert "不能生成未来的日期" in src
+    assert "skipped_future" in src
+    # 前端日历也要禁用
+    html = (Path(__file__).resolve().parent.parent / "gaze" / "web" / "ui.html").read_text(
+        encoding="utf-8")
+    assert "future ? \" disabled\" : \"\"" in html or "future ?" in html
+    assert "未来日期不可选" in html

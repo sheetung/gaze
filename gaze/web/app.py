@@ -901,6 +901,18 @@ class Handler(BaseHTTPRequestHandler):
                 elif single:
                     dates = [str(single)]
 
+                # 未来日期没有观看记录，直接拦掉（按配置时区判断"今天"）
+                try:
+                    tz = ZoneInfo(_load_cfg().timezone)
+                except Exception:
+                    tz = None
+                today = datetime.now(tz).strftime("%Y-%m-%d") if tz else datetime.now().strftime("%Y-%m-%d")
+                requested = list(dates)
+                dates = [d for d in dates if d <= today]
+                if not dates:
+                    self._error("不能生成未来的日期（今天及以前才可选）")
+                    return
+
                 do_ingest = bool(body.get("ingest", True))
                 do_summarize = bool(body.get("summarize", True))
                 force = bool(body.get("force", False))
@@ -911,7 +923,9 @@ class Handler(BaseHTTPRequestHandler):
                     args=(dates, do_ingest, do_summarize, force, notify),
                     daemon=True,
                 ).start()
-                self._json({"ok": True, "started": True, "dates": dates})
+                skipped = [d for d in requested if d > today]
+                self._json({"ok": True, "started": True, "dates": dates,
+                            "skipped_future": skipped})
                 return
             self._error("未找到", 404)
         except ConfigError as exc:

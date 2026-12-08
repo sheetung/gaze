@@ -461,6 +461,8 @@
   .rangepop .rp-day.inrange{background:var(--accent-soft)!important}
   .rangepop .rp-day.edge{background:var(--accent)!important;color:#fff!important;font-weight:600}
   .rangepop .rp-day.today{outline:1px dashed var(--accent)}
+  .rangepop .rp-day.disabled{color:var(--muted);opacity:.3;cursor:not-allowed;
+    text-decoration:line-through}
   /* 弹窗里的日历改为内联展开，避免被滚动区域裁切 */
   #batchModal .rangepop{position:static;width:100%;margin-top:10px;
     box-shadow:none;border-color:var(--line-soft);padding:10px 0 0}
@@ -1280,6 +1282,9 @@ function loadState(){
   return api("/api/state").then(function(st){
     S.state=st;
     renderDates(st.dates||[], {yesterday: st.yesterday, today: st.today});
+    // dateInputMaxSet：顶栏日期框不允许选未来
+    var _t = st.today || new Date().toISOString().slice(0,10);
+    $("dateInput").max = _t;
     fillSettings(st.config);
     renderAbout(st.app||{});
     pollJob();
@@ -1579,10 +1584,13 @@ function rpRender() {
   for (var d = 1; d <= days; d++) {
     var k = rpKey(RP.y, RP.m, d);
     var cls = "rp-day";
+    var future = k > tk;                     // 今天之后的都不允许选
     if (a && b && k > a && k < b) cls += " inrange";
     if (k === a || k === b) cls += " edge";
     if (k === tk) cls += " today";
-    html += '<button type="button" class="' + cls + '" data-day="' + k + '">' + d + "</button>";
+    if (future) cls += " disabled";
+    html += '<button type="button" class="' + cls + '" data-day="' + k + '"' +
+      (future ? " disabled" : "") + ">" + d + "</button>";
   }
   $("rpGrid").innerHTML = html;
   $("rangeTrigger").textContent = rpLabel();
@@ -1593,6 +1601,9 @@ function rpRender() {
 
 /* 关键：只保留最近两次点击 */
 function rpPick(k) {
+  var now = new Date();
+  var today = rpKey(now.getFullYear(), now.getMonth(), now.getDate());
+  if (k > today) return;                     // 未来日期不可选
   RP.clicks.push(k);
   if (RP.clicks.length > 2) RP.clicks.shift();
   rpRender();
@@ -1620,6 +1631,9 @@ $("rpPrev").addEventListener("click", function () {
   RP.m--; if (RP.m < 0) { RP.m = 11; RP.y--; } rpRender();
 });
 $("rpNext").addEventListener("click", function () {
+  var now = new Date();
+  if (RP.y > now.getFullYear() ||
+      (RP.y === now.getFullYear() && RP.m >= now.getMonth())) return;   // 不给翻到未来
   RP.m++; if (RP.m > 11) { RP.m = 0; RP.y++; } rpRender();
 });
 $("rpGrid").addEventListener("click", function (e) {

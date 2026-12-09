@@ -520,11 +520,13 @@
   .rangepop .rp-day.sel{outline:2px solid var(--accent);outline-offset:-2px}
 
   /* ---- 模型选择下拉 ---- */
-  .modelwrap{display:flex;align-items:center;gap:6px}
-  .modelwrap input{flex:1}
-  .modelbtn{border:1px solid var(--line-strong);background:var(--surface);color:var(--muted);
-    border-radius:10px;cursor:pointer;padding:0 10px;height:38px;font-size:12px;line-height:1}
-  .modelbtn:hover{border-color:var(--accent);color:var(--accent)}
+  .modelwrap{position:relative;display:flex;align-items:center}
+  .modelwrap input{flex:1;padding-right:32px;cursor:pointer}
+  .modelwrap input[readonly]{background:var(--surface)}
+  .modelwrap .caret{position:absolute;right:12px;top:50%;transform:translateY(-50%);
+    pointer-events:none;color:var(--muted);font-size:12px;line-height:1}
+  .modelwrap:hover input{border-color:var(--accent)}
+  .modelwrap:hover .caret{color:var(--accent)}
   .modelpop{position:fixed;z-index:80;width:420px;max-width:92vw;
     background:var(--surface);border:1px solid var(--line);border-radius:14px;
     box-shadow:var(--shadow-lg);padding:10px}
@@ -745,15 +747,17 @@
                 <div class="hint" id="apiKeyHint"></div></div></div>
               <div class="f-row2">
                 <div class="f"><label>单条总结模型</label><div class="ctl">
-                  <div class="modelwrap"><input type="text" id="itemModel" autocomplete="off"><button type="button" class="modelbtn" data-for="itemModel">▾</button></div></div></div>
+                  <div class="modelwrap"><input type="text" id="itemModel" autocomplete="off" readonly
+                          data-pick="itemModel" title="点击选择模型"><span class="caret">▾</span></div></div></div>
                 <div class="f"><label>整日汇总模型</label><div class="ctl">
-                  <div class="modelwrap"><input type="text" id="digestModel" autocomplete="off"><button type="button" class="modelbtn" data-for="digestModel">▾</button></div></div></div>
+                  <div class="modelwrap"><input type="text" id="digestModel" autocomplete="off" readonly
+                          data-pick="digestModel" title="点击选择模型"><span class="caret">▾</span></div></div></div>
               </div>
               <div class="f-row2">
                 <div class="f"><label>多模态模型</label><div class="ctl">
-                  <div class="modelwrap"><input type="text" id="visionModel" autocomplete="off"
-                           placeholder="留空则不启用画面采样">
-                    <button type="button" class="modelbtn" data-for="visionModel">▾</button></div>
+                  <div class="modelwrap"><input type="text" id="visionModel" autocomplete="off" readonly
+                           data-pick="visionModel" placeholder="留空则不启用画面采样"
+                           title="点击选择模型"><span class="caret">▾</span></div>
                   <div class="hint">需要支持图像输入；扫描结果无法区分，请自行判断</div></div></div>
                 <div class="f"><label>temperature</label><div class="ctl">
                   <input type="number" id="temperature" step="0.05" min="0" max="2">
@@ -1767,9 +1771,11 @@ function renderModelList(filter) {
       : "共 " + models.length + " 个模型，点选即可";
   }
   if (!$("modelList")) return;
+  var current = (S.modelField && $(S.modelField)) ? String($(S.modelField).value || "") : "";
   $("modelList").innerHTML = list.length
     ? list.map(function (m) {
-        return '<button type="button" class="modelitem" data-model="' + esc(String(m)) + '">' +
+        var active = String(m) === current ? " active" : "";
+        return '<button type="button" class="modelitem' + active + '" data-model="' + esc(String(m)) + '">' +
           "<b>" + esc(modelLabel(m)) + "</b><span>" + esc(String(m)) + "</span></button>";
       }).join("")
     : '<div class="modelempty">' + (models.length ? "没有匹配的模型" : "还没有扫描结果，先点「扫描模型」") + "</div>";
@@ -1841,8 +1847,8 @@ function pickModel(value) {
 }
 
 document.addEventListener("click", function (e) {
-  var btn = e.target.closest && e.target.closest(".modelbtn");
-  if (btn) { e.preventDefault(); e.stopPropagation(); openModelPicker(btn.dataset.for, btn); return; }
+  var field = e.target.closest && e.target.closest(".modelwrap input[data-pick]");
+  if (field) { e.preventDefault(); e.stopPropagation(); openModelPicker(field.id, field); return; }
   var item = e.target.closest && e.target.closest(".modelitem[data-model]");
   if (item) { pickModel(item.dataset.model); return; }
   if (!e.target.closest || !e.target.closest("#modelPop")) closeModelPick();
@@ -1853,17 +1859,13 @@ if ($("modelSearch")) {
   $("modelSearch").addEventListener("keydown", function (e) {
     if (e.key === "Enter") {
       e.preventDefault();
+      var typed = (this.value || "").trim();
       var first = $("modelList").querySelector(".modelitem[data-model]");
-      if (first) pickModel(first.dataset.model);
+      if (typed && first) pickModel(first.dataset.model);
+      else if (typed) pickModel(typed);   // 允许手填任意模型 id
     } else if (e.key === "Escape") { closeModelPick(); }
   });
 }
-["itemModel", "digestModel", "visionModel"].forEach(function (id) {
-  var el = $(id);
-  if (el) el.addEventListener("focus", function () {
-    if ((S.models || []).length && $("modelPop").hidden) openModelPick(id, this);
-  });
-});
 
 $("btnSave").addEventListener("click", saveSettings);
 

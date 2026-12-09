@@ -725,6 +725,31 @@
   /* ---------------- 统计区间日历 ---------------- */
   .stat-range-pop{position:fixed;z-index:75;width:308px;max-width:92vw}
   .stat-range-pop .rp-grid{grid-template-columns:repeat(7,1fr)}
+
+  /* ---------------- 滚动条 ---------------- */
+  *{scrollbar-width:thin;scrollbar-color:color-mix(in srgb,var(--text) 16%,transparent) transparent}
+  ::-webkit-scrollbar{width:9px;height:9px}
+  ::-webkit-scrollbar-button{display:none;width:0;height:0}
+  ::-webkit-scrollbar-track{background:transparent}
+  ::-webkit-scrollbar-corner{background:transparent}
+  ::-webkit-scrollbar-thumb{
+    background:color-mix(in srgb,var(--text) 16%,transparent);
+    border-radius:999px;border:2.5px solid transparent;background-clip:content-box
+  }
+  ::-webkit-scrollbar-thumb:hover{
+    background:color-mix(in srgb,var(--text) 30%,transparent);
+    border:2px solid transparent;background-clip:content-box
+  }
+  ::-webkit-scrollbar-thumb:active{
+    background:color-mix(in srgb,var(--accent) 55%,transparent);
+    border:2px solid transparent;background-clip:content-box
+  }
+  html{scrollbar-gutter:stable}
+
+  /* 横向导航与热力图：滚动条的视觉噪音更小 */
+  .nav::-webkit-scrollbar{height:6px}
+  .hmx-main::-webkit-scrollbar{height:7px}
+  @media (max-width:900px){ .nav{scrollbar-width:none} .nav::-webkit-scrollbar{display:none} }
 </style>
 </head>
 <body>

@@ -702,7 +702,8 @@
   /* ---------------- 趋势区间选择 ---------------- */
   .rangebar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:2px 0 16px}
   .rbtn{border:1px solid var(--line);background:var(--surface);color:var(--text-2);
-    border-radius:999px;padding:6px 14px;font-size:12.5px;cursor:pointer;transition:all .15s}
+    border-radius:999px;padding:6px 14px;font-size:12.5px;cursor:pointer;transition:all .15s;
+    white-space:nowrap}
   .rbtn:hover{border-color:var(--accent);color:var(--accent)}
   .rbtn.on{background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 35%,transparent);
     color:var(--accent);font-weight:650}
@@ -718,6 +719,10 @@
     .rbtn{padding:5px 11px;font-size:12px}
     .rangelabel{flex-basis:100%;margin-left:0}
   }
+
+  /* ---------------- 统计区间日历 ---------------- */
+  .stat-range-pop{position:fixed;z-index:75;width:308px;max-width:92vw}
+  .stat-range-pop .rp-grid{grid-template-columns:repeat(7,1fr)}
 </style>
 </head>
 <body>
@@ -1063,6 +1068,21 @@
   <input type="text" id="modelSearch" placeholder="搜索模型，支持包含匹配">
   <div class="modelmeta" id="modelMeta"></div>
   <div class="modellist" id="modelList"></div>
+</div>
+
+<div id="statRangePop" class="rangepop stat-range-pop" hidden>
+  <div class="rp-head">
+    <button type="button" class="rp-nav" data-srn="-1">←</button>
+    <span id="srTitle" class="rp-title"></span>
+    <button type="button" class="rp-nav" data-srn="1">→</button>
+  </div>
+  <div class="rp-week"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
+  <div class="rp-grid" id="srGrid"></div>
+  <div class="rp-foot">
+    <button type="button" id="srClear" class="rp-link">清除</button>
+    <span class="rp-legend" id="srHint">先点开始，再点结束</span>
+    <button type="button" id="srToday" class="rp-link">最近 7 天</button>
+  </div>
 </div>
 
 <div class="modal" id="batchModal"><div class="body">
@@ -1477,16 +1497,17 @@ function trendRangeBar(){
   var keys = ["today", "24h", "7d", "30d", "all", "custom"];
   var html = '<div class="rangebar">';
   keys.forEach(function (k) {
+    var text = RANGE_LABEL[k];
+    if (k === "custom" && TREND.customFrom && TREND.customTo) {
+      text = TREND.customFrom.slice(5) + " ~ " + TREND.customTo.slice(5);
+      if (TREND.customFrom.slice(0, 4) !== TREND.customTo.slice(0, 4)) {
+        text = TREND.customFrom + " ~ " + TREND.customTo;
+      }
+    }
     html += '<button type="button" class="rbtn' + (TREND.range === k ? " on" : "") +
-      '" data-range="' + k + '">' + RANGE_LABEL[k] + "</button>";
+      '" data-range="' + k + '">' + text + "</button>";
   });
   html += '<span class="rangelabel" id="rangeLabel"></span></div>';
-  if (TREND.range === "custom") {
-    html += '<div class="rangecustom" id="rangeCustom">' +
-      '<label>从</label><input type="date" id="rangeFrom" max="' + (S.today || "") + '">' +
-      '<label>到</label><input type="date" id="rangeTo" max="' + (S.today || "") + '">' +
-      '<button type="button" class="ghost" id="rangeApply">应用</button></div>';
-  }
   return html;
 }
 
@@ -1821,25 +1842,97 @@ function renderTrend(){
 
 function bindRangeBar(){
   document.querySelectorAll("#trend .rbtn").forEach(function(btn){
-    btn.addEventListener("click", function(){
+    btn.addEventListener("click", function(e){
+      if (btn.dataset.range === "custom") {
+        e.stopPropagation();
+        openStatRange(btn);
+        return;
+      }
       TREND.range = btn.dataset.range;
       document.querySelectorAll("#trend .rbtn").forEach(function(b){
         b.classList.toggle("on", b.dataset.range === TREND.range);
       });
-      if (TREND.range === "custom") { renderTrend(); return; }
       loadTrendStats();
     });
   });
-  var apply = $("rangeApply");
-  if (apply) {
-    $("rangeFrom").value = TREND.customFrom || trendRangeDates("7d")[0];
-    $("rangeTo").value = TREND.customTo || (S.today || "");
-    apply.addEventListener("click", function(){
-      var a = $("rangeFrom").value, b = $("rangeTo").value;
-      if (!a || !b) { toast("请选择开始和结束日期"); return; }
-      TREND.customFrom = a; TREND.customTo = b;
-      loadTrendStats();
-    });
+}
+
+/* ---------- 自定义区间日历 ---------- */
+var SR = { y: 0, m: 0, clicks: [], anchor: null };
+
+function srKey(y, m, d) {
+  return y + "-" + String(m + 1).padStart(2, "0") + "-" + String(d).padStart(2, "0");
+}
+
+function srRange() {
+  if (!SR.clicks.length) return [null, null];
+  var a = SR.clicks[0], b = SR.clicks[SR.clicks.length - 1];
+  return a <= b ? [a, b] : [b, a];
+}
+
+function srRender() {
+  $("srTitle").textContent = SR.y + "年" + (SR.m + 1) + "月";
+  var first = new Date(SR.y, SR.m, 1);
+  var offset = (first.getDay() + 6) % 7;
+  var days = new Date(SR.y, SR.m + 1, 0).getDate();
+  var r = srRange(), a = r[0], b = r[1];
+  var hasData = {};
+  ((S.state && S.state.dates) || []).forEach(function (d) { hasData[d.date] = true; });
+
+  var html = "";
+  for (var i = 0; i < offset; i++) html += '<span class="rp-day muted"></span>';
+  for (var d = 1; d <= days; d++) {
+    var k = srKey(SR.y, SR.m, d);
+    var cls = "rp-day";
+    var future = k > S.today;
+    if (a && b && k > a && k < b) cls += " inrange";
+    if (k === a || k === b) cls += " edge";
+    if (k === S.today) cls += " today";
+    if (hasData[k]) cls += " has-digest";
+    if (future) cls += " disabled";
+    html += '<button type="button" class="' + cls + '" data-sday="' + k + '"' +
+      (future ? " disabled" : "") + ">" + d + "</button>";
+  }
+  $("srGrid").innerHTML = html;
+  $("srHint").textContent = (a && b)
+    ? a + " ~ " + b
+    : (a ? "再点一天作为结束" : "先点开始，再点结束");
+}
+
+function openStatRange(anchorEl) {
+  var pop = $("statRangePop");
+  if (!pop) return;
+  if (!pop.hidden) { pop.hidden = true; return; }
+  SR.anchor = anchorEl;
+  SR.clicks = (TREND.customFrom && TREND.customTo) ? [TREND.customFrom, TREND.customTo] : [];
+  var base = new Date((SR.clicks.length ? SR.clicks[SR.clicks.length - 1] : S.today) + "T00:00:00");
+  SR.y = base.getFullYear();
+  SR.m = base.getMonth();
+  pop.hidden = false;
+  srRender();
+  var r = anchorEl.getBoundingClientRect();
+  var w = pop.offsetWidth || 308;
+  var h = pop.offsetHeight || 360;
+  // 右对齐按钮，弹窗不会盖住按钮本身
+  var left = Math.min(r.right - w, window.innerWidth - w - 12);
+  var top = r.bottom + 8;
+  if (top + h > window.innerHeight - 12 && r.top - h - 8 > 12) top = r.top - h - 8;
+  pop.style.left = Math.max(12, left) + "px";
+  pop.style.top = Math.max(12, top) + "px";
+}
+
+function srPick(k) {
+  if (k > S.today) return;
+  SR.clicks.push(k);
+  if (SR.clicks.length > 2) SR.clicks.shift();
+  srRender();
+  if (SR.clicks.length === 2) {
+    var r = srRange();
+    TREND.customFrom = r[0];
+    TREND.customTo = r[1];
+    TREND.range = "custom";
+    $("statRangePop").hidden = true;
+    renderTrend();
   }
 }
 
@@ -2710,6 +2803,35 @@ $("rpToday").addEventListener("click", function () {
   if(!S.today) return;
   RP.clicks = [S.today]; rpOpen();
 });
+
+(function bindStatRange(){
+  var pop = $("statRangePop");
+  if (!pop) return;
+  pop.addEventListener("click", function (e) { e.stopPropagation(); });
+  document.addEventListener("click", function () { if (pop && !pop.hidden) pop.hidden = true; });
+  pop.addEventListener("click", function (e) {
+    var nav = e.target.closest("[data-srn]");
+    if (nav) {
+      SR.m += Number(nav.dataset.srn);
+      if (SR.m < 0) { SR.m = 11; SR.y--; }
+      if (SR.m > 11) { SR.m = 0; SR.y++; }
+      srRender();
+      return;
+    }
+    var day = e.target.closest("button[data-sday]");
+    if (day) { srPick(day.dataset.sday); return; }
+  });
+  $("srClear").addEventListener("click", function () { SR.clicks = []; srRender(); });
+  $("srToday").addEventListener("click", function () {
+    var today = S.today || new Date().toISOString().slice(0, 10);
+    var from = shiftDay(today, -6);
+    SR.clicks = [from, today];
+    srRender();
+    TREND.customFrom = from; TREND.customTo = today; TREND.range = "custom";
+    pop.hidden = true;
+    renderTrend();
+  });
+})();
 
 $("setTabs").addEventListener("click",function(e){
   var b=e.target.closest(".set-tab");

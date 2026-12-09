@@ -75,6 +75,23 @@ def test_heatmap_is_decoupled_from_the_selected_range():
     assert "不随上方区间变化" in HTML
 
 
-def test_custom_range_inputs_are_capped_at_today():
-    assert 'id="rangeFrom"' in HTML and 'id="rangeTo"' in HTML
-    assert '(S.today || "") + \'">\'' in HTML
+def test_custom_range_opens_a_popover_calendar():
+    """点「自定义」弹出日历，选完两天后按钮上显示范围。"""
+    assert 'id="statRangePop"' in HTML
+    assert "function openStatRange(" in HTML
+    assert "function srPick(" in HTML
+    assert "function srRender(" in HTML
+    # 不再有内联的日期输入框
+    assert 'id="rangeFrom"' not in HTML and 'id="rangeApply"' not in HTML
+    # 选满两天即应用并关闭
+    assert "if (SR.clicks.length === 2)" in HTML
+    assert 'TREND.range = "custom"' in HTML
+
+
+def test_custom_button_label_shows_the_chosen_range():
+    assert 'TREND.customFrom.slice(5) + " ~ " + TREND.customTo.slice(5)' in HTML
+
+
+def test_popover_stays_inside_the_viewport_and_avoids_the_button():
+    assert "r.right - w" in HTML          # 右对齐按钮，不遮挡
+    assert "window.innerHeight - 12" in HTML

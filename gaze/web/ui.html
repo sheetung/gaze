@@ -516,7 +516,8 @@
   }
   .datesel:hover{border-color:var(--accent);color:var(--accent)}
   .daypop{position:absolute;margin-left:14px;margin-top:6px}
-  .rangepop .rp-day.has-digest{background:var(--surface-hover);font-weight:600}
+  .rangepop .rp-day.has-digest{background:color-mix(in srgb,var(--text) 10%,var(--surface));font-weight:600}
+  .rp-legend{font-size:11.5px;color:var(--muted)}
   .rangepop .rp-day.sel{outline:2px solid var(--accent);outline-offset:-2px}
 
   /* ---- 模型选择下拉 ---- */
@@ -925,6 +926,7 @@
           <div class="rp-grid" id="rpGrid"></div>
           <div class="rp-foot">
             <button type="button" id="rpClear" class="rp-link">清除</button>
+            <span class="rp-legend">深色底 = 已生成</span>
             <button type="button" id="rpToday" class="rp-link">今天</button>
           </div>
         </div>
@@ -2058,12 +2060,15 @@ function rpRender() {
   var days = new Date(RP.y, RP.m + 1, 0).getDate();
   var r = rpRange(), a = r[0], b = r[1];
   var tk = S.today;
+  var digest = {};
+  (S.dates || []).forEach(function (d) { if (d.has_digest) digest[d.date] = true; });
   var html = "";
   for (var i = 0; i < offset; i++) html += '<span class="rp-day muted"></span>';
   for (var d = 1; d <= days; d++) {
     var k = rpKey(RP.y, RP.m, d);
     var cls = "rp-day";
     var future = k > tk;                     // 今天之后的都不允许选
+    if (digest[k]) cls += " has-digest";     // 已有日报：加深底色
     if (a && b && k > a && k < b) cls += " inrange";
     if (k === a || k === b) cls += " edge";
     if (k === tk) cls += " today";

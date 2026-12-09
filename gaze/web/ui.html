@@ -669,6 +669,35 @@
   .tbar i{display:block;height:100%;background:linear-gradient(90deg,var(--accent),var(--accent-2))}
   .trow:hover{background:var(--surface-hover)}
   @media (max-width:720px){ .kpi-row{grid-template-columns:repeat(2,1fr)} }
+
+  /* ---------------- 移动端排版 ---------------- */
+  .hmx-main{overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;
+    -webkit-overflow-scrolling:touch}
+  .hmx-main.scrollable{padding-bottom:4px}
+  .hmx-drag{color:var(--muted);margin-right:auto;font-size:11px}
+  .nav-item{white-space:nowrap}
+  .brand .txt b,.brand .txt span{white-space:nowrap}
+  @media (max-width:900px){
+    .nav{flex:1 1 auto;overflow-x:auto;flex-wrap:nowrap}
+    .nav-item{flex:none}
+    .brand{flex:none}
+  }
+  @media (max-width:720px){
+    .sec-head{flex-wrap:wrap;gap:2px 10px}
+    .sec-head h2{white-space:nowrap}
+    .sec-head .sub{flex-basis:100%;font-size:12px}
+    .trend-head{flex-wrap:wrap;gap:8px}
+    .trend-legend{display:none}
+    .kpi-row{grid-template-columns:repeat(2,1fr);gap:10px}
+    .kpi{padding:12px}
+    .kpi-value{font-size:17px}
+    #trend .prose{overflow-x:auto;-webkit-overflow-scrolling:touch}
+    #trend table{min-width:520px}
+    #trend th,#trend td{white-space:nowrap}
+    .topbar{gap:8px}
+    .topbar #rawLink{margin-left:0;font-size:12px}
+    .trend-legend{display:none}
+  }
 </style>
 </head>
 <body>
@@ -1516,9 +1545,39 @@ function trendHeatmap(data){
           '<div class="hmx-grid" id="hmxGrid">' + grid + '</div>' +
         '</div>' +
       '</div>' +
-      '<div class="hmx-legend"><span>少</span><i class="lv0"></i><i class="lv1"></i><i class="lv2"></i><i class="lv3"></i><i class="lv4"></i><span>多</span></div>' +
+      '<div class="hmx-legend"><span id="hmxDrag" class="hmx-drag" hidden>↔ 可左右拖动</span><span>少</span><i class="lv0"></i><i class="lv1"></i><i class="lv2"></i><i class="lv3"></i><i class="lv4"></i><span>多</span></div>' +
     '</div>' +
     '<div class="hmtip" id="hmTip" hidden></div>';
+}
+
+/* 按容器宽度算格子大小：能放下就缩放，放不下就保持最小尺寸并可横向拖动 */
+function layoutHeatmap(){
+  var grid = $("hmxGrid");
+  if (!grid) return;
+  var main = grid.closest(".hmx-main");
+  var months = main ? main.querySelector(".hmx-months") : null;
+  var wd = document.querySelector(".hmx-wd");
+  if (!main) return;
+  var cells = grid.querySelectorAll(".hmx-cell").length;
+  if (!cells) return;
+  var weeks = Math.ceil(cells / 7);
+  var gap = 3;
+  var avail = main.clientWidth;
+  var cell = (avail - gap * (weeks - 1)) / weeks;   // 不取整，保证正好铺满
+  cell = Math.max(9, Math.min(18, cell));
+  var total = cell * weeks + gap * (weeks - 1);
+  grid.style.gridAutoColumns = cell.toFixed(2) + "px";
+  grid.style.gridTemplateRows = "repeat(7," + cell.toFixed(2) + "px)";
+  grid.style.width = total + "px";
+  if (months) {
+    months.style.gridAutoColumns = cell.toFixed(2) + "px";
+    months.style.width = total + "px";
+  }
+  if (wd) wd.style.height = (cell * 7 + gap * 6).toFixed(2) + "px";
+  var overflow = total > avail + 1;
+  main.classList.toggle("scrollable", overflow);
+  if ($("hmxDrag")) $("hmxDrag").hidden = !overflow;
+  if (overflow) main.scrollLeft = total - avail;   // 默认停在最新一端
 }
 
 /* 热力图悬停：日期 + 条数 + 总时长 */
@@ -1657,6 +1716,7 @@ function renderTrend(){
 
   if (data.length >= 3) bindTrendChart();
   bindHeatmap();
+  layoutHeatmap();
 
   document.querySelectorAll("#trend .ttab").forEach(function(btn){
     btn.addEventListener("click", function(){
@@ -2154,6 +2214,7 @@ function openModelPicker(field, btn) {
 
 window.addEventListener("resize", function () {
   if ($("modelPop") && !$("modelPop").hidden) positionModelPop(S.modelAnchor);
+  layoutHeatmap();
 });
 window.addEventListener("scroll", function () {
   if ($("modelPop") && !$("modelPop").hidden) positionModelPop(S.modelAnchor);

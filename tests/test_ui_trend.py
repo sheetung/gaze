@@ -46,3 +46,23 @@ def test_heatmap_is_a_year_view_that_fills_width_with_hover():
     assert "无记录" in HTML
     # 点击有数据的日子跳到当天日报
     assert 'jumpToDate(cell.dataset.date)' in HTML
+
+
+def test_heatmap_scales_with_width_and_becomes_draggable():
+    assert "function layoutHeatmap(" in HTML
+    assert "layoutHeatmap();" in HTML          # 渲染后调用
+    # 按容器宽度计算，且有最小/最大尺寸
+    assert "main.clientWidth" in HTML
+    assert "Math.max(9, Math.min(18, cell))" in HTML
+    assert "grid.style.gridAutoColumns" in HTML
+    # 放不下时可横向滚动
+    assert "main.classList.toggle(\"scrollable\", overflow)" in HTML
+    assert ".hmx-main{overflow-x:auto" in HTML
+
+
+def test_mobile_layout_rules_exist():
+    # 小节标题不竖排、导航不换行、表格可横向滚动
+    assert ".nav-item{white-space:nowrap}" in HTML
+    assert ".sec-head h2{white-space:nowrap}" in HTML
+    assert "#trend .prose{overflow-x:auto" in HTML
+    assert "#trend table{min-width:520px}" in HTML

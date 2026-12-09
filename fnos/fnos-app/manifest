@@ -1,5 +1,5 @@
 appname=com.gaze
-version=0.3.10
+version=0.3.11
 display_name=观己 Gaze
 desc=把 B站观看记录变成每日回顾与个人画像。日报含单条总结、整体分析、时间戳章节与主题标签，数据只存本地。
 source=thirdparty
@@ -16,4 +16,4 @@ ctl_stop=true
 service_port=${wizard_port}
 checkport=true
 disable_authorization_path=true
-changelog=0.3.10：趋势页热力图重做——一年视图铺满宽度、格子接近正方形，鼠标悬停显示日期、视频条数与总时长，点有数据的日子直接跳到当天日报；去掉不好看的一周分布。0.3.9：趋势页新增概览指标与 7 日均线
+changelog=0.3.11：手机端排版修复——导航与标题不再竖排，明细表可横向滑动；热力图按容器宽度缩放，空间不足时保持最小格子并可左右拖动。0.3.10：热力图改为一年视图并支持悬停明细

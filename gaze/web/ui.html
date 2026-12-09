@@ -635,25 +635,36 @@
   .tctip b{display:block;font-size:12.5px;margin-bottom:4px}
   .tctip-row{display:flex;justify-content:space-between;gap:12px;color:var(--text-2);line-height:1.7}
   .trend-axis{display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted);margin:2px 6px 0}
-  .wd-row{display:flex;gap:10px;align-items:flex-end;padding:10px 4px 0}
-  .wd-col{flex:1;text-align:center}
-  .wd-bar-wrap{height:88px;background:var(--surface-2);border-radius:8px;display:flex;align-items:flex-end;overflow:hidden}
-  .wd-bar-wrap i{display:block;width:100%;background:linear-gradient(180deg,var(--accent),var(--accent-2));border-radius:8px}
-  .wd-name{font-size:11.5px;color:var(--muted);margin-top:6px}
-  .wd-val{font-size:11px;color:var(--text-2);margin-top:2px}
-  .hm-grid{display:grid;grid-auto-flow:column;grid-template-rows:repeat(7,14px);gap:4px;justify-content:start;overflow-x:auto}
-  .hm-cell{width:14px;height:14px;border-radius:3px;background:var(--surface-2)}
-  .hm-cell.has{cursor:pointer}
-  .hm-cell.lv1{background:color-mix(in srgb,var(--accent) 22%,var(--surface-2))}
-  .hm-cell.lv2{background:color-mix(in srgb,var(--accent) 42%,var(--surface-2))}
-  .hm-cell.lv3{background:color-mix(in srgb,var(--accent) 66%,var(--surface-2))}
-  .hm-cell.lv4{background:var(--accent)}
-  .hm-legend{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);margin-top:8px}
-  .hm-legend i{width:12px;height:12px;border-radius:3px;background:var(--surface-2);display:inline-block}
-  .hm-legend i.lv1{background:color-mix(in srgb,var(--accent) 22%,var(--surface-2))}
-  .hm-legend i.lv2{background:color-mix(in srgb,var(--accent) 42%,var(--surface-2))}
-  .hm-legend i.lv3{background:color-mix(in srgb,var(--accent) 66%,var(--surface-2))}
-  .hm-legend i.lv4{background:var(--accent)}
+  .hmx{margin:10px 2px 0}
+  .hmx-body{display:flex;gap:8px;align-items:flex-start}
+  .hmx-wd{display:flex;flex-direction:column;justify-content:space-between;
+    height:calc(7 * 18px + 6 * 3px);font-size:10.5px;color:var(--muted);line-height:1;
+    padding-top:18px}
+  .hmx-main{flex:1;min-width:0}
+  .hmx-months{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;
+    font-size:10.5px;color:var(--muted);height:14px;margin-bottom:4px}
+  .hmx-months span{white-space:nowrap;overflow:visible;pointer-events:none}
+  .hmx-grid{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;
+    grid-template-rows:repeat(7,18px);gap:3px}
+  .hmx-cell{display:block;border-radius:3px;background:var(--surface-2)}
+  .hmx-cell.has{cursor:pointer}
+  .hmx-cell.future{opacity:.35}
+  .hmx-cell.lv1{background:color-mix(in srgb,var(--accent) 20%,var(--surface-2))}
+  .hmx-cell.lv2{background:color-mix(in srgb,var(--accent) 40%,var(--surface-2))}
+  .hmx-cell.lv3{background:color-mix(in srgb,var(--accent) 65%,var(--surface-2))}
+  .hmx-cell.lv4{background:var(--accent)}
+  .hmx-cell.has:hover{outline:2px solid var(--accent);outline-offset:1px}
+  .hmx-legend{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);
+    margin-top:10px;justify-content:flex-end}
+  .hmx-legend i{width:12px;height:12px;border-radius:3px;background:var(--surface-2);display:inline-block}
+  .hmx-legend i.lv1{background:color-mix(in srgb,var(--accent) 20%,var(--surface-2))}
+  .hmx-legend i.lv2{background:color-mix(in srgb,var(--accent) 40%,var(--surface-2))}
+  .hmx-legend i.lv3{background:color-mix(in srgb,var(--accent) 65%,var(--surface-2))}
+  .hmx-legend i.lv4{background:var(--accent)}
+  .hmtip{position:fixed;z-index:90;pointer-events:none;background:var(--surface);
+    border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow-lg);
+    padding:8px 10px;font-size:12px;min-width:140px}
+  .hmtip b{display:block;font-size:12.5px;margin-bottom:4px}
   .tbar{height:6px;background:var(--surface-2);border-radius:99px;overflow:hidden}
   .tbar i{display:block;height:100%;background:linear-gradient(90deg,var(--accent),var(--accent-2))}
   .trow:hover{background:var(--surface-hover)}
@@ -1455,54 +1466,101 @@ function trendChart(data){
     '</div>';
 }
 
-/* 周一~周日的平均表现 */
-function weekdayBars(data){
-  var names = ["一", "二", "三", "四", "五", "六", "日"];
-  var sum = [0, 0, 0, 0, 0, 0, 0], cnt = [0, 0, 0, 0, 0, 0, 0];
-  data.forEach(function(d){
-    var w = weekdayOf(d.date);
-    sum[w] += (d.minutes || 0); cnt[w] += 1;
-  });
-  var avg = sum.map(function(s, i){ return cnt[i] ? s / cnt[i] : 0; });
-  var max = Math.max.apply(null, avg) || 1;
-  var html = '<div class="sec-head" style="margin-top:26px"><h2>一周分布</h2>' +
-    '<span class="sub">按有记录的日子取平均</span></div><div class="wd-row">';
-  avg.forEach(function(v, i){
-    var pct = Math.max(2, Math.round(v / max * 100));
-    html += '<div class="wd-col" title="周' + names[i] + ' 平均 ' + fmtDur(v) + '">' +
-      '<div class="wd-bar-wrap"><i style="height:' + pct + '%"></i></div>' +
-      '<div class="wd-name">周' + names[i] + '</div>' +
-      '<div class="wd-val">' + (v ? fmtDur(v) : "—") + '</div></div>';
-  });
-  return html + '</div>';
+/* 铺满宽度的热力图：列=周，行=周一到周日，悬停看当天明细 */
+function fmtDay(d){
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
 }
 
-/* 最近若干天的热力图，点格子直接跳到那天的日报 */
 function trendHeatmap(data){
   var byDate = {};
   data.forEach(function(d){ byDate[d.date] = d; });
-  var last = data[data.length - 1].date;
-  var end = new Date(last + "T00:00:00");
-  var start = new Date(end.getTime() - 27 * 86400000);
-  // 对齐到周一
-  var shift = (start.getDay() + 6) % 7;
-  start = new Date(start.getTime() - shift * 86400000);
-  var cells = [], cur = new Date(start.getTime());
-  while (cur <= end) {
-    var key = cur.getFullYear() + "-" + String(cur.getMonth() + 1).padStart(2, "0") + "-" + String(cur.getDate()).padStart(2, "0");
-    cells.push({ date: key, d: byDate[key], wd: (cur.getDay() + 6) % 7 });
-    cur = new Date(cur.getTime() + 86400000);
-  }
+  var endStr = (S.today && S.today) || (data.length ? data[data.length - 1].date : "");
+  var end = new Date(endStr + "T00:00:00");
+  var endWd = (end.getDay() + 6) % 7;                 // 0 = 周一
+  var last = new Date(end.getTime() + (6 - endWd) * 86400000);   // 本周周日
+  var WEEKS = 53;   // 一年视图，格子接近正方形并铺满宽度
+  var first = new Date(last.getTime() - (WEEKS * 7 - 1) * 86400000);
   var max = data.reduce(function(m, d){ return Math.max(m, d.minutes || 0); }, 0) || 1;
-  var html = '<div class="sec-head" style="margin-top:26px"><h2>近 4 周</h2>' +
-    '<span class="sub">颜色越深看得越多，点格子跳到那天</span></div><div class="hm-wrap"><div class="hm-grid">';
-  cells.forEach(function(c){
-    var lvl = c.d ? Math.min(4, Math.max(1, Math.ceil((c.d.minutes || 0) / max * 4))) : 0;
-    var tip = c.d ? (c.date + " · " + c.d.videos + " 条 · " + fmtDur(c.d.minutes)) : (c.date + " · 无记录");
-    html += '<div class="hm-cell lv' + lvl + (c.d ? " has" : "") + '" data-date="' + (c.d ? c.date : "") +
-      '" title="' + esc(tip) + '"></div>';
+
+  var cells = [], months = [], prevMonth = -1;
+  for (var w = 0; w < WEEKS; w++) {
+    var label = "";
+    for (var d = 0; d < 7; d++) {
+      var cur = new Date(first.getTime() + (w * 7 + d) * 86400000);
+      if (d === 0) {
+        var mo = cur.getMonth();
+        if (mo !== prevMonth) { label = (mo + 1) + " 月"; prevMonth = mo; }
+      }
+      var key = fmtDay(cur);
+      var rec = byDate[key];
+      var lvl = rec ? Math.min(4, Math.max(1, Math.ceil((rec.minutes || 0) / max * 4))) : 0;
+      cells.push({ date: key, rec: rec, lvl: lvl, future: key > (S.today || key) });
+    }
+    months.push(label);
+  }
+
+  var grid = cells.map(function(c){
+    var cls = "hmx-cell lv" + c.lvl + (c.rec ? " has" : "") + (c.future ? " future" : "");
+    return '<i class="' + cls + '" data-date="' + c.date + '"></i>';
+  }).join("");
+
+  var monthRow = months.map(function(m){ return '<span>' + esc(m) + '</span>'; }).join("");
+
+  return '<div class="sec-head" style="margin-top:26px"><h2>热力图</h2>' +
+    '<span class="sub">最近 ' + WEEKS + ' 周的每日用量，颜色越深看得越多；悬停看当天明细</span></div>' +
+    '<div class="hmx">' +
+      '<div class="hmx-body">' +
+        '<div class="hmx-wd"><span>周一</span><span></span><span>周三</span><span></span><span>周五</span><span></span><span>周日</span></div>' +
+        '<div class="hmx-main">' +
+          '<div class="hmx-months">' + monthRow + '</div>' +
+          '<div class="hmx-grid" id="hmxGrid">' + grid + '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="hmx-legend"><span>少</span><i class="lv0"></i><i class="lv1"></i><i class="lv2"></i><i class="lv3"></i><i class="lv4"></i><span>多</span></div>' +
+    '</div>' +
+    '<div class="hmtip" id="hmTip" hidden></div>';
+}
+
+/* 热力图悬停：日期 + 条数 + 总时长 */
+function bindHeatmap(){
+  var tip = $("hmTip");
+  var grid = $("hmxGrid");
+  if (!tip || !grid) return;
+  var byDate = {};
+  TREND.data.forEach(function(d){ byDate[d.date] = d; });
+
+  function show(cell, ev){
+    var key = cell.dataset.date;
+    var rec = byDate[key];
+    var dt = new Date(key + "T00:00:00");
+    var names = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+    var head = dt.getFullYear() + " 年 " + (dt.getMonth() + 1) + " 月 " + dt.getDate() + " 日 " + names[(dt.getDay() + 6) % 7];
+    var body = rec
+      ? '<div class="tctip-row"><span>视频</span><span>' + rec.videos + ' 条</span></div>' +
+        '<div class="tctip-row"><span>总时长</span><span>' + fmtDur(rec.minutes) + '</span></div>'
+      : '<div class="tctip-row"><span>视频</span><span>无记录</span></div>';
+    tip.innerHTML = '<b>' + head + '</b>' + body;
+    tip.hidden = false;
+    move(ev);
+  }
+  function move(ev){
+    var x = ev.clientX, y = ev.clientY;
+    var w = tip.offsetWidth, h = tip.offsetHeight;
+    var left = Math.min(x + 14, window.innerWidth - w - 8);
+    var top = y - h - 10;
+    if (top < 8) top = y + 16;
+    tip.style.left = Math.max(8, left) + "px";
+    tip.style.top = top + "px";
+  }
+
+  grid.querySelectorAll(".hmx-cell").forEach(function(cell){
+    cell.addEventListener("mouseenter", function(ev){ show(cell, ev); });
+    cell.addEventListener("mousemove", move);
+    cell.addEventListener("mouseleave", function(){ tip.hidden = true; });
+    if (cell.classList.contains("has")) {
+      cell.addEventListener("click", function(){ jumpToDate(cell.dataset.date); });
+    }
   });
-  return html + '</div><div class="hm-legend"><span>少</span><i class="lv0"></i><i class="lv1"></i><i class="lv2"></i><i class="lv3"></i><i class="lv4"></i><span>多</span></div></div>';
 }
 
 function trendTable(list){
@@ -1589,15 +1647,16 @@ function renderTrend(){
 
   var html = '<div class="sec">' + trendKpis(data);
   if (data.length >= 3) {
-    html += trendChart(data) + weekdayBars(data);
+    html += trendChart(data);
   } else {
     html += '<div class="prose" style="margin-top:14px"><p class="muted" style="margin:0">' +
-      '目前只有 <b>' + data.length + '</b> 天数据，画曲线会失真。再攒几天就能看到走势、一周分布和热力图。</p></div>';
+      '目前只有 <b>' + data.length + '</b> 天数据，画曲线会失真。再攒几天就能看到走势和热力图。</p></div>';
   }
   html += trendHeatmap(data) + trendTable(list) + '</div>';
   $("trend").innerHTML = html;
 
   if (data.length >= 3) bindTrendChart();
+  bindHeatmap();
 
   document.querySelectorAll("#trend .ttab").forEach(function(btn){
     btn.addEventListener("click", function(){

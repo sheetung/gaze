@@ -234,17 +234,26 @@ def test_panel_auth_protects_get_and_post_before_body(cfg, monkeypatch):
         assert get.response[0] == 401
 
 
-@pytest.mark.parametrize("headers,status", [
-    ({"Origin": "https://different.example", "Host": "panel.example"}, 403),
-    ({"Sec-Fetch-Site": "cross-site"}, 403),
-    ({"Content-Type": "text/plain"}, 415),
+def test_post_rejects_non_json_before_reading_body(cfg):
+    handler = Post("/api/run", {})
+    handler.headers.update({"Content-Type": "text/plain"})
+    handler.do_POST()
+    assert handler.response[0] == 415
+    assert handler.rfile.tell() == 0
+
+
+@pytest.mark.parametrize("headers", [
+    {"Origin": "https://different.example", "Host": "panel.example"},
+    {"Sec-Fetch-Site": "cross-site"},
+    {"Origin": "http://fnnas.local:8787"},
 ])
-def test_post_access_checks_do_not_read_body(cfg, headers, status):
+def test_post_accepts_foreign_origin_from_embedded_webviews(cfg, headers):
+    """飞牛等 App 的内嵌 WebView 会带不同 Origin，不能再据此拒绝。"""
     handler = Post("/api/run", {})
     handler.headers.update(headers)
+    handler.headers.setdefault("Content-Type", "application/json")
     handler.do_POST()
-    assert handler.response[0] == status
-    assert handler.rfile.tell() == 0
+    assert handler.response[0] != 403
 
 
 def test_required_panel_auth_fails_before_binding(cfg, monkeypatch):

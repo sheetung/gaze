@@ -314,21 +314,6 @@ def _panel_authorized(headers: Any) -> bool:
     return bool(sep) and user_ok and password_ok
 
 
-def _same_origin_post(headers: Any) -> bool:
-    if headers.get("Sec-Fetch-Site", "").strip().lower() == "cross-site":
-        return False
-    origin = headers.get("Origin")
-    if origin is None:
-        return True  # Non-browser clients may omit Origin.
-    host = headers.get("Host", "").strip().lower()
-    try:
-        parsed = urllib.parse.urlsplit(origin)
-    except ValueError:
-        return False
-    return (parsed.scheme in {"http", "https"} and bool(host)
-            and parsed.netloc.lower() == host and not (parsed.path or parsed.query or parsed.fragment))
-
-
 class AppState:
     """进程内状态：任务进度与日志。"""
 
@@ -986,9 +971,6 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         if not _panel_authorized(self.headers):
             self._error("面板需要登录，用户名为 gaze", 401)
-            return
-        if not _same_origin_post(self.headers):
-            self._error("拒绝跨站请求", 403)
             return
         content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
         if content_type != "application/json":

@@ -16,4 +16,4 @@ ctl_stop=true
 service_port=${wizard_port}
 checkport=true
 disable_authorization_path=true
-changelog=0.3.0：修复空库无法一键生成、非法日期卡住任务、日报缓存复用旧结论；任务进度与失败原因可见；画面采样简化为两个开关；图标改用透明底 logo
+changelog=0.3.0：卸载可选是否删除本地数据（默认保留）；空库一键生成、非法日期卡任务、日报缓存复用旧结论等问题已修复；画面采样简化为两个开关；图标改用透明底 logo

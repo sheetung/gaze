@@ -1,0 +1,25 @@
+[
+  {
+    "stepTitle": "卸载选项",
+    "items": [
+      {
+        "type": "tips",
+        "helpText": "观己的观看记录、字幕缓存与日报都保存在本机。默认保留，重新安装后可接着使用。"
+      },
+      {
+        "type": "radio",
+        "field": "wizard_keep_data",
+        "label": "数据处理",
+        "initValue": "keep",
+        "options": [
+          { "label": "保留数据（推荐）", "value": "keep" },
+          { "label": "删除数据（数据库、缓存与日报全部清除，不可恢复）", "value": "delete" }
+        ]
+      },
+      {
+        "type": "tips",
+        "helpText": "选择「删除数据」时，本地数据库、字幕缓存、日报与配置文件都会被清除。"
+      }
+    ]
+  }
+]

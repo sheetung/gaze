@@ -1,5 +1,5 @@
 appname=com.gaze
-version=0.3.21
+version=0.3.22
 display_name=观己 Gaze
 desc=把 B站观看记录变成每日回顾与个人画像。日报含单条总结、整体分析、时间戳章节与主题标签，数据只存本地。
 source=thirdparty
@@ -16,4 +16,4 @@ ctl_stop=true
 service_port=${wizard_port}
 checkport=true
 disable_authorization_path=true
-changelog=0.3.21：修复手机端设置页被横向撑破、右侧内容被裁掉的问题；设置标签栏改为可横向滚动，卡片与表单适配窄屏。0.3.20：滚动条统一重设计
+changelog=0.3.22：生成弹窗改为自适应无滚动布局——整个弹窗不滚动，只有字段区内部滚动，底部按钮永远可见。0.3.21：手机端设置页适配

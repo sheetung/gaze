@@ -778,31 +778,54 @@
     .set-tab{padding:6px 11px;font-size:12.5px}
   }
 
-  /* ---------------- 生成弹窗：紧凑版 ---------------- */
-  #batchModal .body{padding:20px 22px;border-radius:18px}
-  #batchModal h3{font-size:17px;margin:0 0 6px}
-  .batch-desc{font-size:12px;margin-bottom:12px;line-height:1.5}
-  .batch-tip{font-size:11.5px;line-height:1.5;color:var(--muted)}
-  #batchModal .fields{gap:0}
-  #batchModal .f{padding:8px 0}
-  #batchModal .rp-week{font-size:11px;margin-bottom:4px}
-  #batchModal .rp-foot{margin-top:8px}
-  .batch-cover{padding-top:10px !important;border-top:1px dashed var(--line)}
-  .batch-cover .ctl{display:flex;align-items:center;gap:8px}
-  #batchModal .modal-actions{
-    position:sticky;bottom:0;background:var(--surface);
-    padding-top:14px;margin-top:6px;border-top:1px solid var(--line);z-index:2
+  /* ---------------- 生成弹窗：自适应无滚动版 ---------------- */
+  #batchModal{padding:16px}
+  #batchModal .body{
+    width:min(420px,94vw);max-width:420px;max-height:94vh;
+    padding:18px 20px;border-radius:18px;
+    display:flex;flex-direction:column;overflow:hidden
   }
-  @media (max-width:720px){
-    #batchModal{padding:12px}
-    #batchModal .body{max-height:92vh;padding:16px 15px;border-radius:16px}
-    #batchModal h3{font-size:16px}
-    .batch-desc{font-size:11.5px;margin-bottom:10px}
-    #batchModal .f{padding:6px 0}
-    #batchModal .rp-day{height:30px;font-size:12px}
-    #batchModal .rp-foot{margin-top:6px;font-size:11px}
-    .batch-tip{font-size:11px}
-    #batchModal .modal-actions{padding-top:10px}
+  #batchModal h3{font-size:16.5px;margin:0 0 2px;flex:none}
+  .batch-desc{font-size:12px;margin-bottom:10px;line-height:1.45;flex:none}
+  .batch-tip{font-size:11.5px;line-height:1.45;color:var(--muted);margin-top:3px}
+  #batchModal .fields{
+    display:flex;flex-direction:column;gap:0;
+    overflow-y:auto;min-height:0;flex:1 1 auto;padding-right:2px
+  }
+  #batchModal .fields .f{
+    display:flex;flex-direction:column;gap:5px;padding:6px 0;border-bottom:0
+  }
+  #batchModal .fields .f > label{padding-top:0;font-size:12px;color:var(--muted)}
+  #batchModal .rangesel{width:100%;height:34px;font-size:13px}
+  #batchModal .rangepop{
+    position:static;width:100%;max-width:100%;margin-top:6px;
+    padding:8px 8px 6px;box-shadow:none;border-color:var(--line)
+  }
+  #batchModal .rp-head{margin-bottom:6px}
+  #batchModal .rp-week{font-size:11px;margin-bottom:3px;gap:3px}
+  #batchModal .rp-grid{gap:3px}
+  #batchModal .rp-day{height:30px;font-size:12.5px;border-radius:8px}
+  #batchModal .rp-foot{margin-top:6px;font-size:11.5px}
+  #batchModal .hint{font-size:11.5px;line-height:1.45;margin-top:4px}
+  .batch-cover{padding-top:8px !important;margin-top:2px;border-top:1px dashed var(--line) !important}
+  .batch-cover .ctl{display:flex;align-items:center;gap:8px;width:100%}
+  .batch-cover .switch{min-height:30px;white-space:nowrap}
+  #batchModal .modal-actions{
+    flex:none;display:flex;gap:10px;
+    padding-top:12px;margin-top:8px;border-top:1px solid var(--line);
+    background:var(--surface)
+  }
+  #batchModal .modal-actions button{height:36px;padding:0 18px}
+  @media (max-height:620px){
+    #batchModal{padding:10px}
+    #batchModal .body{padding:14px 16px}
+    #batchModal .rp-day{height:26px;font-size:12px}
+    .batch-desc{margin-bottom:6px}
+    #batchModal .modal-actions{padding-top:10px;margin-top:6px}
+  }
+  @media (max-width:560px){
+    #batchModal{padding:10px}
+    #batchModal .body{width:100%;max-width:100%;padding:16px 14px;border-radius:16px}
     #batchModal .modal-actions button{flex:1}
   }
 </style>

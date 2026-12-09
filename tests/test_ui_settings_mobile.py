@@ -40,19 +40,33 @@ def test_save_button_full_width_on_mobile():
     assert ".set-savebar button{width:100%}" in block
 
 
-def test_batch_modal_is_compact_and_actions_stick():
-    # 说明合并成短句，不再堆三行提示
+def test_batch_modal_scrolls_only_its_fields():
+    """整个弹窗不滚动，只有字段区内部滚动，操作栏永远可见。"""
+    base = UI.index("生成弹窗：自适应无滚动版")
+    block = UI[base:]
+    body = block[block.index("#batchModal .body{"):]
+    body = body[: body.index("}")]
+    assert "display:flex" in body and "flex-direction:column" in body
+    assert "overflow:hidden" in body and "max-height:94vh" in body
+
+    fields = block[block.index("#batchModal .fields{"):]
+    fields = fields[: fields.index("}")]
+    assert "overflow-y:auto" in fields and "min-height:0" in fields
+
+    actions = block[block.index("#batchModal .modal-actions{"):]
+    actions = actions[: actions.index("}")]
+    assert "flex:none" in actions, "操作栏不能参与压缩，否则会被裁掉"
+    assert "border-top:1px solid var(--line)" in actions
+
+
+def test_batch_modal_has_small_viewport_rules():
+    assert "@media (max-height:620px)" in UI
+    assert "#batchModal .rp-day{height:26px;font-size:12px}" in UI
+    assert "#batchModal .modal-actions button{flex:1}" in UI
+
+
+def test_batch_modal_text_is_shortened():
     assert "batch-desc" in UI and "batch-tip" in UI
     assert UI.count("左闭右开：选 6→7 号只生成 6 号") == 1
-    # 动作栏粘在底部，小屏也能点到开始/取消
-    assert "modal-actions" in UI
-    rule = UI[UI.index("#batchModal .modal-actions{"):]
-    rule = rule[: rule.index("}")]
-    assert "position:sticky" in rule and "bottom:0" in rule
-
-
-def test_batch_modal_has_mobile_sizing_rules():
-    block = UI[UI.index("生成弹窗：紧凑版"):]
-    block = block[: block.index("</style>")]
-    assert "#batchModal .body{max-height:92vh" in block
-    assert "#batchModal .modal-actions button{flex:1}" in block
+    # 老的长文案不应复活
+    assert "点一下选开始，点第二下选结束" not in UI

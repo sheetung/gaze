@@ -490,6 +490,8 @@
     padding:14px 16px;font-family:var(--mono);font-size:12px;max-height:260px;overflow:auto;
     white-space:pre-wrap;color:var(--text-2);box-shadow:var(--shadow);line-height:1.65
   }
+  /* 独立日志页：占满可用高度，便于回看 */
+  #view-logs .logbox{max-height:calc(100vh - 300px);min-height:300px}
 
   /* ---------------- 弹窗 ---------------- */
   .modal{position:fixed;inset:0;background:rgba(15,23,42,.52);backdrop-filter:blur(6px);
@@ -628,6 +630,10 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
         画像
       </div>
+      <div class="nav-item" data-view="logs">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3"/><path d="M13 15h4"/></svg>
+        日志
+      </div>
       <div class="nav-item" data-view="settings">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
         设置
@@ -678,10 +684,6 @@
       <div id="view-report">
         <div id="hero"></div>
         <div id="report"></div>
-        <div id="logWrap" style="display:none;margin-top:22px">
-          <div class="sec-head"><h2>运行日志</h2></div>
-          <div class="logbox" id="logBox"></div>
-        </div>
       </div>
 
       <!-- ---------- 趋势 ---------- -->
@@ -692,6 +694,18 @@
       <!-- ---------- 画像 ---------- -->
       <div id="view-profile" style="display:none">
         <div id="profile"></div>
+      </div>
+
+      <!-- ---------- 日志 ---------- -->
+      <div id="view-logs" style="display:none">
+        <div class="sec">
+          <div class="sec-head"><h2>运行日志</h2>
+            <span class="sub">生成任务时抓取与逐条总结的过程</span></div>
+          <div id="logWrap" style="margin-top:4px">
+            <div class="logbox" id="logBox"></div>
+          </div>
+          <div class="hint">任务在后台运行时，这里会实时追加；切换页面不会中断任务。</div>
+        </div>
       </div>
 
       <!-- ---------- 设置 ---------- -->
@@ -1992,15 +2006,35 @@ function switchView(name){
   $("view-report").style.display=name==="report"?"":"none";
   $("view-trend").style.display=name==="trend"?"":"none";
   $("view-profile").style.display=name==="profile"?"":"none";
+  $("view-logs").style.display=name==="logs"?"":"none";
   $("view-settings").style.display=name==="settings"?"":"none";
   if(name==="trend") renderTrend();
   if(name==="profile") renderProfile();
+  if(name==="logs") refreshLogs();
   document.body.scrollTop=0;window.scrollTo(0,0);
   history.replaceState(null,"",name==="report"?"#":"#"+name);
 }
 document.querySelectorAll(".nav-item").forEach(function(el){
   el.addEventListener("click",function(){switchView(el.getAttribute("data-view"));});
 });
+
+/* 进入「日志」页时补一次当前日志，并滚到末尾 */
+function refreshLogs(){
+  api("/api/job").then(function(j){
+    var box=$("logBox");
+    var lines=j.logs||[];
+    box.textContent=lines.length?lines.join("\n")
+      :"还没有日志。点右上角「生成 / 批量…」跑一次任务，过程会显示在这里。";
+    box.scrollTop=box.scrollHeight;
+    var p=j.progress||{}, result=j.last_result;
+    if(j.running){
+      $("jobBar").textContent="任务运行中："+(p.completed||0)+" / "+(p.total||0)+" 天"+(p.current_date?" · "+p.current_date:"");
+    }else if(result){
+      var outs=result.outcomes||[], good=outs.filter(function(o){return o.ok;}).length;
+      $("jobBar").textContent=(result.ok?"已完成":"未全部成功")+"：成功 "+good+" 天 / 失败 "+(outs.length-good)+" 天";
+    }
+  }).catch(function(){});
+}
 /* ---------------- 自绘日期区间日历 ----------------
    语义：只保留「最近两次点击」——
    点1 = 开始；点2 = 结束（自动按大小排序）；
@@ -2205,7 +2239,7 @@ $("btnBatchStart").addEventListener("click",function(){
     body:JSON.stringify({from:from,to:to,ingest:true,summarize:true,force:force})})
     .then(function(r){
       $("batchModal").classList.remove("on");
-      $("logWrap").style.display="block";
+      switchView("logs");
       toast("任务已开始（"+r.dates.length+" 天）"+((r.skipped_future||[]).length?"；已跳过未来日期："+r.skipped_future.join("、"):""));
       pollJob(true);
     })
@@ -2237,11 +2271,11 @@ $("btnTheme").addEventListener("click",function(){
 loadState();
 (function hashRoute(){
   var h=location.hash.replace("#","");
-  if(h==="settings"||h==="trend"||h==="profile") switchView(h);
+  if(h==="settings"||h==="trend"||h==="profile"||h==="logs") switchView(h);
 })();
 window.addEventListener("hashchange",function(){
   var h=location.hash.replace("#","");
-  switchView((h==="settings"||h==="trend"||h==="profile")?h:"report");
+  switchView((h==="settings"||h==="trend"||h==="profile"||h==="logs")?h:"report");
 });
 })();
 </script>

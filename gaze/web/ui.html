@@ -375,12 +375,15 @@
     margin-bottom:18px;padding-bottom:16px;border-bottom:1px solid var(--line)
   }
   .set-tabs{
-    display:inline-flex;gap:4px;padding:4px;border-radius:12px;
-    background:var(--surface);border:1px solid var(--line);box-shadow:var(--shadow)
+    display:flex;gap:4px;padding:4px;border-radius:12px;max-width:100%;
+    background:var(--surface);border:1px solid var(--line);box-shadow:var(--shadow);
+    overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none
   }
+  .set-tabs::-webkit-scrollbar{display:none}
   .set-tab{
     padding:7px 15px;border-radius:9px;font-size:13px;font-weight:500;color:var(--text-2);
-    cursor:pointer;border:none;background:transparent;height:auto;transition:all .15s ease
+    cursor:pointer;border:none;background:transparent;height:auto;transition:all .15s ease;
+    flex:none;white-space:nowrap
   }
   .set-tab:hover{color:var(--text);background:var(--surface-hover);border-color:transparent}
   .set-tab.on{background:var(--accent-soft);color:var(--accent);font-weight:650}
@@ -750,6 +753,30 @@
   .nav::-webkit-scrollbar{height:6px}
   .hmx-main::-webkit-scrollbar{height:7px}
   @media (max-width:900px){ .nav{scrollbar-width:none} .nav::-webkit-scrollbar{display:none} }
+
+  /* ---------------- 设置页：窄屏适配 ---------------- */
+  @media (max-width:720px){
+    .set-header{flex-direction:column;align-items:stretch;gap:12px}
+    .set-tabs{width:100%}
+    .set-savebar{justify-content:flex-end}
+    .set-savebar button{width:100%}
+    .set-sec{padding:18px 16px;border-radius:14px}
+    .set-sec h2{font-size:15px}
+    .set-sec .desc{font-size:12px;margin-bottom:14px;padding-bottom:12px}
+    .f-row2{grid-template-columns:1fr;gap:12px;padding:10px 0}
+    .f{padding:10px 0}
+    .f > label{font-size:12.5px}
+    /* 表单控件与说明文字不许撑破卡片 */
+    .set-sec input,.set-sec select,.set-sec textarea{max-width:100%}
+    .set-sec .hint,.set-sec .desc{overflow-wrap:anywhere}
+    .set-sec .warn{font-size:12px;line-height:1.6}
+    /* 设置页里的长链接（GitHub / 许可）允许折行 */
+    .set-sec a{overflow-wrap:anywhere}
+  }
+  @media (max-width:420px){
+    .set-sec{padding:16px 13px}
+    .set-tab{padding:6px 11px;font-size:12.5px}
+  }
 </style>
 </head>
 <body>

@@ -1163,6 +1163,16 @@ function renderReport(d){
     html+='</div></div></div>';
   }
 
+  html+='<div id="itemsSec">'+itemsSectionHtml(d)+'</div>';
+
+  $("report").innerHTML=html;
+}
+
+/* 单条视频总结 + 筛选标签：单独渲染，筛选时只重绘这一块 */
+function itemsSectionHtml(d){
+  var items=(d&&d.items)||[];
+  var html='';
+
   // ---- 主题筛选
   var domainsSeen={}, topicsSeen={};
   items.forEach(function(it){
@@ -1272,7 +1282,7 @@ function renderReport(d){
       '</div></article>';
   });
   html+='</div>';
-  $("report").innerHTML=html;
+  return html;
 }
 
 /* ---------------- 趋势 ---------------- */
@@ -2092,6 +2102,36 @@ $("btnBatch").addEventListener("click",function(e){e.stopPropagation();openBatch
 document.addEventListener("click",function(e){
   if(e.target.closest("#btnFetchThis")){e.stopImmediatePropagation();openBatch();}
 },true);
+
+/* 主题筛选：点标签就地切换，不重绘整页、不改变滚动位置 */
+document.addEventListener("click", function (e) {
+  var chip = e.target.closest && e.target.closest("[data-fd],[data-ft]");
+  var sec = document.getElementById("itemsSec");
+  if (!chip || !sec || !sec.contains(chip)) return;
+  if (chip.closest(".item-actions") || chip.closest("a")) return;
+  e.preventDefault();
+  if (chip.hasAttribute("data-fd")) S.filter.domain = chip.getAttribute("data-fd");
+  if (chip.hasAttribute("data-ft")) S.filter.topic = chip.getAttribute("data-ft");
+
+  // 以筛选栏为锚点：内容高度变化时不移动视觉位置；
+  // 若文档变短导致滚动被夹住，则把筛选栏贴到视口顶部，至少让用户看到结果开头。
+  var barBefore = sec.querySelector(".filterbar");
+  var prevTop = barBefore ? barBefore.getBoundingClientRect().top : null;
+  var prevY = window.scrollY;
+  sec.innerHTML = itemsSectionHtml(S.digest || {});
+  var barAfter = sec.querySelector(".filterbar");
+  if (prevTop !== null && barAfter) {
+    var delta = barAfter.getBoundingClientRect().top - prevTop;
+    if (Math.abs(delta) > 1) window.scrollBy(0, delta);
+  } else if (Math.abs(window.scrollY - prevY) > 1) {
+    window.scrollTo(0, prevY);
+  }
+  if (Math.abs(window.scrollY - prevY) > 1) {
+    var bar = sec.querySelector(".filterbar") || sec;
+    window.scrollTo(0, Math.max(0, window.scrollY + bar.getBoundingClientRect().top - 12));
+  }
+});
+
 
 $("batchClose").addEventListener("click",function(){
   $("batchModal").classList.remove("on");

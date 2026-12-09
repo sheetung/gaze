@@ -1,5 +1,5 @@
 {
-  "gaze_version": "0.3.14",
+  "gaze_version": "0.3.15",
   "vendored": [
     "httpx",
     "tzdata"

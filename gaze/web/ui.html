@@ -698,6 +698,26 @@
     .topbar #rawLink{margin-left:0;font-size:12px}
     .trend-legend{display:none}
   }
+
+  /* ---------------- 趋势区间选择 ---------------- */
+  .rangebar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:2px 0 16px}
+  .rbtn{border:1px solid var(--line);background:var(--surface);color:var(--text-2);
+    border-radius:999px;padding:6px 14px;font-size:12.5px;cursor:pointer;transition:all .15s}
+  .rbtn:hover{border-color:var(--accent);color:var(--accent)}
+  .rbtn.on{background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 35%,transparent);
+    color:var(--accent);font-weight:650}
+  .rangelabel{margin-left:auto;font-size:11.5px;color:var(--muted)}
+  .rangecustom{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:-6px 0 16px;
+    padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--surface-2)}
+  .rangecustom label{font-size:12px;color:var(--muted)}
+  .rangecustom input[type=date]{padding:6px 9px;border-radius:9px;border:1px solid var(--line-strong);
+    background:var(--surface);color:var(--text);font-size:12.5px}
+  .rangecustom button{padding:6px 14px;font-size:12.5px}
+  @media (max-width:720px){
+    .rangebar{gap:5px}
+    .rbtn{padding:5px 11px;font-size:12px}
+    .rangelabel{flex-basis:100%;margin-left:0}
+  }
 </style>
 </head>
 <body>
@@ -1429,7 +1449,69 @@ function itemsSectionHtml(d){
 }
 
 /* ---------------- 趋势 ---------------- */
-var TREND = { data: [], metric: "minutes" };
+var TREND = { data: [], heat: [], metric: "minutes", range: "7d", customFrom: "", customTo: "", stats: null };
+
+/* 顶部统计区间：预设 + 自定义，统一换算成闭区间日期 */
+function trendRangeDates(key){
+  var today = S.today || new Date().toISOString().slice(0, 10);
+  function shift(base, days){
+    var d = new Date(base + "T00:00:00");
+    d.setDate(d.getDate() + days);
+    return d.toISOString().slice(0, 10);
+  }
+  if (key === "today") return [today, today];
+  if (key === "24h")   return [shift(today, -1), today];
+  if (key === "7d")    return [shift(today, -6), today];
+  if (key === "30d")   return [shift(today, -29), today];
+  if (key === "all") {
+    var all = ((S.state && S.state.dates) || []).map(function (x) { return x.date; }).sort();
+    return all.length ? [all[0], today] : [today, today];
+  }
+  var a = TREND.customFrom || today, b = TREND.customTo || today;
+  return a <= b ? [a, b] : [b, a];
+}
+
+var RANGE_LABEL = { today: "今天", "24h": "24 小时", "7d": "7 天", "30d": "30 天", all: "全部", custom: "自定义" };
+
+function trendRangeBar(){
+  var keys = ["today", "24h", "7d", "30d", "all", "custom"];
+  var html = '<div class="rangebar">';
+  keys.forEach(function (k) {
+    html += '<button type="button" class="rbtn' + (TREND.range === k ? " on" : "") +
+      '" data-range="' + k + '">' + RANGE_LABEL[k] + "</button>";
+  });
+  html += '<span class="rangelabel" id="rangeLabel"></span></div>';
+  if (TREND.range === "custom") {
+    html += '<div class="rangecustom" id="rangeCustom">' +
+      '<label>从</label><input type="date" id="rangeFrom" max="' + (S.today || "") + '">' +
+      '<label>到</label><input type="date" id="rangeTo" max="' + (S.today || "") + '">' +
+      '<button type="button" class="ghost" id="rangeApply">应用</button></div>';
+  }
+  return html;
+}
+
+function loadTrendStats(){
+  var r = trendRangeDates(TREND.range);
+  var url = "/api/stats?from=" + encodeURIComponent(r[0]) + "&to=" + encodeURIComponent(r[1]);
+  // 热力图固定看最近一年，与顶部区间无关
+  var today = S.today || r[1];
+  var yearAgo = new Date(today + "T00:00:00");
+  yearAgo.setDate(yearAgo.getDate() - 370);
+  var heatUrl = "/api/stats?from=" + encodeURIComponent(yearAgo.toISOString().slice(0, 10)) +
+    "&to=" + encodeURIComponent(today);
+
+  Promise.all([
+    api(url),
+    TREND.heat.length ? Promise.resolve({ dates: TREND.heat }) : api(heatUrl)
+  ]).then(function (res) {
+    TREND.stats = res[0];
+    TREND.data = (res[0].dates || []);
+    TREND.heat = (res[1].dates || []);
+    renderTrendBody();
+  }).catch(function (e) {
+    $("trendStats").innerHTML = '<div class="prose muted">统计加载失败：' + esc(e.message) + "</div>";
+  });
+}
 
 function fmtDur(mins){
   var m = Math.round(mins || 0);
@@ -1444,9 +1526,9 @@ function weekdayOf(dateStr){
 }
 
 /* 统计卡片 */
-function trendKpis(data){
-  var days = data.length;
-  var total = data.reduce(function(s, d){ return s + (d.minutes || 0); }, 0);
+function trendKpis(data, summary){
+  var days = (summary && summary.days_with_data) || data.length;
+  var total = (summary && summary.minutes) || data.reduce(function(s, d){ return s + (d.minutes || 0); }, 0);
   var peak = data.reduce(function(m, d){ return Math.max(m, d.minutes || 0); }, 0);
   var avg = days ? total / days : 0;
   var card = function(label, value, hint){
@@ -1455,8 +1537,8 @@ function trendKpis(data){
       '<div class="kpi-hint">' + hint + '</div></div>';
   };
   return '<div class="kpi-row">' +
-    card("覆盖天数", days + " 天", "有观看记录的日子") +
-    card("总时长", fmtDur(total), "估算观看时长合计") +
+    card("有记录天数", days + " 天", "所选区间内") +
+    card("总时长", fmtDur(total), "所选区间合计") +
     card("日均", fmtDur(avg), "按有记录的日子平均") +
     card("单日峰值", fmtDur(peak), "最高的一天") +
     '</div>';
@@ -1568,7 +1650,7 @@ function trendHeatmap(data){
   var monthRow = months.map(function(m){ return '<span>' + esc(m) + '</span>'; }).join("");
 
   return '<div class="sec-head" style="margin-top:26px"><h2>热力图</h2>' +
-    '<span class="sub">最近 ' + WEEKS + ' 周的每日用量，颜色越深看得越多；悬停看当天明细</span></div>' +
+    '<span class="sub">最近 ' + WEEKS + ' 周（固定看全年，不随上方区间变化），悬停看当天明细</span></div>' +
     '<div class="hmx">' +
       '<div class="hmx-body">' +
         '<div class="hmx-wd"><span>周一</span><span></span><span>周三</span><span></span><span>周五</span><span></span><span>周日</span></div>' +
@@ -1618,7 +1700,7 @@ function bindHeatmap(){
   var grid = $("hmxGrid");
   if (!tip || !grid) return;
   var byDate = {};
-  TREND.data.forEach(function(d){ byDate[d.date] = d; });
+  (TREND.heat.length ? TREND.heat : TREND.data).forEach(function(d){ byDate[d.date] = d; });
 
   function show(cell, ev){
     var key = cell.dataset.date;
@@ -1726,25 +1808,70 @@ function jumpToDate(date){
 }
 
 function renderTrend(){
-  var list = (S.state && S.state.dates) || [];
-  var data = list.slice().reverse();      // 旧 → 新
-  TREND.data = data;
+  var html = '<div class="sec">' +
+    '<div class="sec-head"><h2>观看统计</h2>' +
+    '<span class="sub">先选区间，下面的指标、曲线与热力图都按它统计</span></div>' +
+    '<div id="trendRangeBar">' + trendRangeBar() + '</div>' +
+    '<div id="trendStats"><div class="prose muted">加载中…</div></div>' +
+    '</div>';
+  $("trend").innerHTML = html;
+  bindRangeBar();
+  loadTrendStats();
+}
+
+function bindRangeBar(){
+  document.querySelectorAll("#trend .rbtn").forEach(function(btn){
+    btn.addEventListener("click", function(){
+      TREND.range = btn.dataset.range;
+      document.querySelectorAll("#trend .rbtn").forEach(function(b){
+        b.classList.toggle("on", b.dataset.range === TREND.range);
+      });
+      if (TREND.range === "custom") { renderTrend(); return; }
+      loadTrendStats();
+    });
+  });
+  var apply = $("rangeApply");
+  if (apply) {
+    $("rangeFrom").value = TREND.customFrom || trendRangeDates("7d")[0];
+    $("rangeTo").value = TREND.customTo || (S.today || "");
+    apply.addEventListener("click", function(){
+      var a = $("rangeFrom").value, b = $("rangeTo").value;
+      if (!a || !b) { toast("请选择开始和结束日期"); return; }
+      TREND.customFrom = a; TREND.customTo = b;
+      loadTrendStats();
+    });
+  }
+}
+
+/* 只重绘统计主体，顶部区间按钮保持不动 */
+function renderTrendBody(){
+  var d = TREND.stats || {};
+  var data = TREND.data || [];
+  var box = $("trendStats");
+  if (!box) return;
+
+  var label = $("rangeLabel");
+  if (label) {
+    label.textContent = d.date_from
+      ? d.date_from + " → " + d.date_to + " · " + (d.days_with_data || 0) + " 天有记录"
+      : "";
+  }
 
   if (!data.length) {
-    $("trend").innerHTML = '<div class="sec"><div class="sec-head"><h2>每日观看趋势</h2></div>' +
-      '<div class="prose muted">还没有数据。先跑一次「生成 / 批量…」，攒几天就能看到趋势。</div></div>';
+    box.innerHTML = '<div class="prose muted">这个区间还没有观看记录。换个区间，或先跑一次「生成 / 批量…」。</div>';
     return;
   }
 
-  var html = '<div class="sec">' + trendKpis(data);
+  var html = trendKpis(data, d);
   if (data.length >= 3) {
     html += trendChart(data);
   } else {
     html += '<div class="prose" style="margin-top:14px"><p class="muted" style="margin:0">' +
-      '目前只有 <b>' + data.length + '</b> 天数据，画曲线会失真。再攒几天就能看到走势和热力图。</p></div>';
+      '这个区间只有 <b>' + data.length + '</b> 天数据，画曲线会失真。' +
+      '换成 7 天或 30 天看看。</p></div>';
   }
-  html += trendHeatmap(data) + trendTable(list) + '</div>';
-  $("trend").innerHTML = html;
+  html += trendHeatmap(TREND.heat.length ? TREND.heat : data) + trendTable(data.slice().reverse());
+  box.innerHTML = html;
 
   if (data.length >= 3) bindTrendChart();
   bindHeatmap();
@@ -1753,7 +1880,7 @@ function renderTrend(){
   document.querySelectorAll("#trend .ttab").forEach(function(btn){
     btn.addEventListener("click", function(){
       TREND.metric = btn.dataset.metric;
-      renderTrend();
+      renderTrendBody();
     });
   });
   document.querySelectorAll("#trend .hm-cell.has, #trend .trow").forEach(function(el){

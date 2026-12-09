@@ -288,6 +288,64 @@ class Store:
             ).fetchall()
         return [self._row_to_event(r) for r in rows]
 
+    def stats_between(self, date_from: str, date_to: str) -> dict[str, Any]:
+        """按日期区间（闭区间）汇总：逐日条数、时长、已总结数。
+
+        只做一次分组查询，避免按天逐条拉事件；空区间返回空列表。
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT local_date AS d, COUNT(*) AS n,
+                       COALESCE(SUM(CASE
+                           WHEN video_time > 0 THEN MIN(video_time, COALESCE(NULLIF(duration, 0), video_time))
+                           WHEN progress > 0 THEN MIN(progress, COALESCE(NULLIF(duration, 0), progress))
+                           ELSE 0 END), 0) AS secs
+                FROM watch_events
+                WHERE local_date BETWEEN ? AND ?
+                GROUP BY local_date
+                ORDER BY local_date ASC
+                """,
+                (date_from, date_to),
+            ).fetchall()
+            done_rows = self._conn.execute(
+                """
+                SELECT w.local_date AS d, COUNT(*) AS done
+                FROM watch_events w
+                JOIN video_digests v ON v.bvid = w.bvid
+                WHERE w.local_date BETWEEN ? AND ? AND v.status = 'done'
+                GROUP BY w.local_date
+                """,
+                (date_from, date_to),
+            ).fetchall()
+            digest_rows = self._conn.execute(
+                """
+                SELECT local_date AS d FROM daily_digests
+                WHERE local_date BETWEEN ? AND ? AND COALESCE(overview_md, '') <> ''
+                """,
+                (date_from, date_to),
+            ).fetchall()
+        done = {r["d"]: r["done"] for r in done_rows}
+        has_digest = {r["d"] for r in digest_rows}
+        out = []
+        for row in rows:
+            d = row["d"]
+            out.append({
+                "date": d,
+                "videos": row["n"],
+                "minutes": round((row["secs"] or 0) / 60, 1),
+                "summarized": int(done.get(d, 0)),
+                "has_digest": d in has_digest,
+            })
+        return {
+            "date_from": date_from,
+            "date_to": date_to,
+            "dates": out,
+            "days_with_data": len(out),
+            "videos": sum(x["videos"] for x in out),
+            "minutes": round(sum(x["minutes"] for x in out), 1),
+        }
+
     def dates_with_events(self, limit: int = 30) -> list[str]:
         with self._lock:
             rows = self._conn.execute(

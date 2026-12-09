@@ -1088,6 +1088,24 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     store.close()
                 return
+            if path == "/api/stats":
+                date_from = (query.get("from") or [""])[0]
+                date_to = (query.get("to") or [""])[0]
+                cfg, store = _store_and_config()
+                try:
+                    if not date_from or not date_to:
+                        known = store.dates_with_events(1)
+                        tz = ZoneInfo(cfg.timezone)
+                        date_to = date_to or (known[0] if known else datetime.now(tz).strftime("%Y-%m-%d"))
+                        date_from = date_from or (
+                            datetime.strptime(date_to, "%Y-%m-%d") - timedelta(days=6)
+                        ).strftime("%Y-%m-%d")
+                    if date_from > date_to:
+                        date_from, date_to = date_to, date_from
+                    self._json({"ok": True, **store.stats_between(date_from, date_to)})
+                finally:
+                    store.close()
+                return
             if path == "/api/profile":
                 days_raw = (query.get("days") or ["30"])[0]
                 date_to = (query.get("to") or [""])[0] or None

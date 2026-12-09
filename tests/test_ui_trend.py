@@ -10,9 +10,9 @@ HTML = UI.read_text(encoding="utf-8")
 def test_trend_has_kpi_cards_and_empty_state():
     assert "function trendKpis(" in HTML
     assert 'class="kpi-row"' in HTML
-    for label in ("覆盖天数", "总时长", "日均", "单日峰值"):
+    for label in ("有记录天数", "总时长", "日均", "单日峰值"):
         assert label in HTML
-    assert "还没有数据" in HTML
+    assert "这个区间还没有观看记录" in HTML
 
 
 def test_trend_chart_supports_hover_details():

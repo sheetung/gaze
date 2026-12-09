@@ -1,5 +1,5 @@
 appname=com.gaze
-version=0.3.13
+version=0.3.14
 display_name=观己 Gaze
 desc=把 B站观看记录变成每日回顾与个人画像。日报含单条总结、整体分析、时间戳章节与主题标签，数据只存本地。
 source=thirdparty
@@ -16,4 +16,4 @@ ctl_stop=true
 service_port=${wizard_port}
 checkport=true
 disable_authorization_path=true
-changelog=0.3.13：设置新增「安全」页，可自行开启面板登录口令（加盐哈希保存），随时可关闭；默认关闭，家用局域网开箱即用。0.3.12：移除跨站请求拦截，飞牛 App 内提交恢复正常
+changelog=0.3.14：口令登录改为独立登录页，不再弹浏览器原生对话框；登录一次保持 30 天，用户名固定 gaze 直接显示；设置里可退出登录。0.3.13：设置新增「安全」页，可自行开关面板口令

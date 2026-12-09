@@ -337,8 +337,74 @@ def _panel_auth_required() -> bool:
             or os.environ.get("GAZE_REQUIRE_PANEL_AUTH", "").strip().lower() in {"1", "true", "yes", "on"})
 
 
-def _panel_authorized(headers: Any) -> bool:
+SESSION_COOKIE = "gaze_session"
+SESSION_DAYS = 30
+
+
+def _session_secret() -> str:
+    """会话签名密钥：优先环境变量，否则用配置文件里的哈希派生（重启后仍有效）。"""
+    env = os.getenv("{{PASSWORD_bkvs3s4c}}", "").strip()
+    if env:
+        return env
+    auth = _web_auth_settings()
+    material = f"{auth.get('auth_salt', '')}:{auth.get('auth_hash', '')}"
+    return hmac.new(b"gaze-session", material.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _session_value() -> str:
+    """当前应下发的 cookie 值。
+
+    与口令哈希、登出纪元一起派生：改口令或点「退出登录」都会让旧 cookie 失效。
+    """
+    auth = _web_auth_settings()
+    material = f"{auth.get('auth_salt', '')}:{auth.get('auth_hash', '')}:{auth.get('auth_epoch', 0)}"
+    return hmac.new(_session_secret().encode("utf-8"),
+                    material.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _session_valid(headers: Any) -> bool:
     if not _panel_auth_required():
+        return True
+    raw = headers.get("Cookie") or ""
+    for part in raw.split(";"):
+        name, _, value = part.strip().partition("=")
+        if name == SESSION_COOKIE and value:
+            return hmac.compare_digest(value, _session_value())
+    return False
+
+
+def _bump_auth_epoch() -> None:
+    """让所有已下发的 cookie 立即失效（退出登录 / 改口令时用）。"""
+    try:
+        raw = _read_raw_config()
+    except ConfigError:
+        return
+    web = raw.setdefault("web", {})
+    try:
+        epoch = int(web.get("auth_epoch") or 0)
+    except (TypeError, ValueError):
+        epoch = 0
+    web["auth_epoch"] = epoch + 1
+    try:
+        _write_config(raw)
+    except (ConfigError, OSError):
+        pass
+
+
+def _check_password(password: str) -> bool:
+    token = _panel_token()
+    if token:
+        return hmac.compare_digest(password.encode("utf-8"), token.encode("utf-8"))
+    auth = _web_auth_settings()
+    return _password_matches(password, str(auth.get("auth_salt") or ""),
+                             str(auth.get("auth_hash") or ""))
+
+
+def _panel_authorized(headers: Any) -> bool:
+    """已登录判定：会话 cookie 优先，同时兼容 Basic（CLI / curl）。"""
+    if not _panel_auth_required():
+        return True
+    if _session_valid(headers):
         return True
     scheme, _, value = headers.get("Authorization", "").partition(" ")
     if scheme.lower() != "basic" or not value:
@@ -349,15 +415,10 @@ def _panel_authorized(headers: Any) -> bool:
         return False
     if not sep or not hmac.compare_digest(username, b"gaze"):
         return False
-    token = _panel_token()
-    if token:
-        return hmac.compare_digest(password, token.encode("utf-8"))
-    auth = _web_auth_settings()
     try:
-        text = password.decode("utf-8")
+        return _check_password(password.decode("utf-8"))
     except UnicodeDecodeError:
         return False
-    return _password_matches(text, str(auth.get("auth_salt") or ""), str(auth.get("auth_hash") or ""))
 
 
 class AppState:
@@ -520,7 +581,12 @@ def _apply_auth(web: dict[str, Any], raw: dict[str, Any]) -> None:
         section["auth_enabled"] = True
         return
     salt, digest = _hash_password(password)
-    section.update({"auth_enabled": True, "auth_salt": salt, "auth_hash": digest})
+    try:
+        epoch = int(section.get("auth_epoch") or 0)
+    except (TypeError, ValueError):
+        epoch = 0
+    section.update({"auth_enabled": True, "auth_salt": salt, "auth_hash": digest,
+                    "auth_epoch": epoch + 1})
 
 
 def _apply_settings(body: dict[str, Any], current: Config) -> dict[str, Any]:
@@ -899,8 +965,6 @@ class Handler(BaseHTTPRequestHandler):
     # -- 工具
     def _send(self, code: int, body: bytes, content_type: str) -> None:
         self.send_response(code)
-        if code == 401:
-            self.send_header("WWW-Authenticate", 'Basic realm="gaze", charset="UTF-8"')
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
@@ -916,6 +980,41 @@ class Handler(BaseHTTPRequestHandler):
 
     def _error(self, message: str, code: int = 400) -> None:
         self._json({"ok": False, "error": message}, code)
+
+    def _handle_session(self, path: str) -> None:
+        """登录 / 登出。登录成功下发 HttpOnly cookie，避免每次输密码。"""
+        if path == "/api/logout":
+            if _panel_auth_required():
+                _bump_auth_epoch()
+            self.send_response(200)
+            self.send_header("Set-Cookie",
+                             f"{SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", "2")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(b"{}")
+            self.close_connection = True
+            return
+        body = self._read_json()
+        password = str(body.get("password") or "")
+        if not _panel_auth_required():
+            self._json({"ok": True, "auth_required": False})
+            return
+        if not _check_password(password):
+            self._error("口令不正确", 401)
+            return
+        cookie = (f"{SESSION_COOKIE}={_session_value()}; Path=/; "
+                  f"Max-Age={SESSION_DAYS * 86400}; HttpOnly; SameSite=Lax")
+        payload = json.dumps({"ok": True}, ensure_ascii=False).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Set-Cookie", cookie)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(payload)
+        self.close_connection = True
 
     def _read_json(self) -> dict[str, Any]:
         length = int(self.headers.get("Content-Length") or 0)
@@ -937,8 +1036,20 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/healthz":
             self._json({"ok": True})
             return
+        if path in ("/login", "/login.html"):
+            self._send(200, (PACKAGE_DIR / "login.html").read_bytes(),
+                       "text/html; charset=utf-8")
+            return
         if not _panel_authorized(self.headers):
-            self._error("面板需要登录，用户名为 gaze", 401)
+            if path in ("/", "/index.html"):
+                self.send_response(302)
+                self.send_header("Location", "/login")
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+                return
+            self._error("未登录", 401)
             return
         query = urllib.parse.parse_qs(parsed.query)
         try:
@@ -1042,8 +1153,12 @@ class Handler(BaseHTTPRequestHandler):
             self._error(f"服务端错误：{exc}", 500)
 
     def do_POST(self) -> None:  # noqa: N802
+        path = urllib.parse.urlparse(self.path).path
+        if path in ("/api/login", "/api/logout"):
+            self._handle_session(path)
+            return
         if not _panel_authorized(self.headers):
-            self._error("面板需要登录，用户名为 gaze", 401)
+            self._error("未登录", 401)
             return
         content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
         if content_type != "application/json":

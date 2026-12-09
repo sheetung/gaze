@@ -996,6 +996,10 @@
               若要经公网访问，请在前面套一层 HTTPS 反向代理。
             </div>
             <div class="hint" id="authEnvNote" style="margin-top:10px"></div>
+            <div style="margin-top:14px">
+              <button type="button" id="btnLogout" class="ghost" style="display:none">退出登录</button>
+              <span class="hint" style="margin-left:8px">清除本机保存的登录状态</span>
+            </div>
           </div>
         </div>
 
@@ -2004,6 +2008,7 @@ function fillSettings(c){
   $("authStatus").textContent = w.auth_from_env
     ? "已由环境变量开启，界面不可修改"
     : (w.auth_enabled ? "已开启：打开面板需要登录" : "未开启：同网段设备可直接打开面板");
+  $("btnLogout").style.display = w.auth_enabled ? "" : "none";
   $("authEnvNote").textContent = w.auth_from_env
     ? "当前口令来自部署环境变量 GAZE_PANEL_TOKEN，如需修改请改部署配置。"
     : "";
@@ -2294,6 +2299,11 @@ if ($("modelSearch")) {
 }
 
 $("btnSave").addEventListener("click", saveSettings);
+
+$("btnLogout").addEventListener("click", function () {
+  fetch("/api/logout", { method: "POST", headers: { "Content-Type": "application/json" } })
+    .finally(function () { location.href = "/login"; });
+});
 
 var scanning = null;
 

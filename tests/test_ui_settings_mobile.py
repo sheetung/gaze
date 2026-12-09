@@ -38,3 +38,21 @@ def test_save_button_full_width_on_mobile():
     block = UI[UI.index("设置页：窄屏适配"):]
     block = block[: block.index("</style>")]
     assert ".set-savebar button{width:100%}" in block
+
+
+def test_batch_modal_is_compact_and_actions_stick():
+    # 说明合并成短句，不再堆三行提示
+    assert "batch-desc" in UI and "batch-tip" in UI
+    assert UI.count("左闭右开：选 6→7 号只生成 6 号") == 1
+    # 动作栏粘在底部，小屏也能点到开始/取消
+    assert "modal-actions" in UI
+    rule = UI[UI.index("#batchModal .modal-actions{"):]
+    rule = rule[: rule.index("}")]
+    assert "position:sticky" in rule and "bottom:0" in rule
+
+
+def test_batch_modal_has_mobile_sizing_rules():
+    block = UI[UI.index("生成弹窗：紧凑版"):]
+    block = block[: block.index("</style>")]
+    assert "#batchModal .body{max-height:92vh" in block
+    assert "#batchModal .modal-actions button{flex:1}" in block

@@ -16,8 +16,11 @@ def test_every_surface_has_exactly_one_scrollbar_block():
 
 def test_scrollbar_uses_design_tokens_only():
     for name, text in (("ui.html", PANEL), ("login.html", LOGIN), ("report.html", REPORT)):
-        block = text[text.index("------ 滚动条 ------"):]
-        block = block[: block.index("</style>")]
+        start = text.index("------ 滚动条 ------")
+        # 块到下一个 CSS 注释为止；若后面没有注释，就截到 </style>
+        nxt = text.find("/*", start)
+        end = nxt if nxt != -1 else text.index("</style>", start)
+        block = text[start:end]
         # 只依赖已有 token，不写死颜色
         assert "color-mix(in srgb,var(--text)" in block, name
         assert "var(--accent)" in block, name

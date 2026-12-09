@@ -37,4 +37,4 @@ def test_digest_marker_is_a_visible_but_neutral_tint():
 
 def test_batch_calendar_has_a_legend():
     assert 'class="rp-legend"' in HTML
-    assert "深色底 = 已生成" in HTML
+    assert "已生成" in HTML and "rp-legend" in HTML

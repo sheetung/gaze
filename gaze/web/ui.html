@@ -1775,25 +1775,62 @@ function renderModelList(filter) {
     : '<div class="modelempty">' + (models.length ? "没有匹配的模型" : "还没有扫描结果，先点「扫描模型」") + "</div>";
 }
 
+/* 把弹窗贴在对应输入框下方；下方放不下就翻到上方，并夹在视口内。 */
+function positionModelPop(anchorEl) {
+  var pop = $("modelPop");
+  if (!pop || pop.hidden || !anchorEl) return;
+  var wrap = anchorEl.closest ? (anchorEl.closest(".modelwrap") || anchorEl) : anchorEl;
+  var rect = wrap.getBoundingClientRect ? wrap.getBoundingClientRect() : null;
+  var vw = window.innerWidth, vh = window.innerHeight;
+  var width = Math.min(420, vw - 24);
+  pop.style.width = width + "px";
+  pop.style.maxHeight = Math.max(200, vh - 24) + "px";
+  pop.style.overflowY = "auto";
+  if (!rect) { pop.style.left = "12px"; pop.style.top = "12px"; return; }
+  pop.style.left = Math.max(12, Math.min(rect.left, vw - width - 12)) + "px";
+  var h = pop.offsetHeight || 300;
+  var below = rect.bottom + 8;
+  var above = rect.top - h - 8;
+  var top = below;
+  if (below + h > vh - 12 && above >= 12) top = above;
+  if (top + h > vh - 12) top = Math.max(12, vh - 12 - h);
+  pop.style.top = Math.round(Math.max(12, top)) + "px";
+}
+
 function openModelPick(field, anchorEl) {
   S.modelField = field;
+  S.modelAnchor = anchorEl;
   var pop = $("modelPop");
   if (!pop) return;
   pop.hidden = false;
-  var width = Math.min(420, window.innerWidth - 24);
-  pop.style.width = width + "px";
-  if (anchorEl && anchorEl.getBoundingClientRect) {
-    var r = anchorEl.getBoundingClientRect();
-    var left = Math.min(r.left, window.innerWidth - width - 12);
-    var top = r.bottom + 6;
-    if (top + 340 > window.innerHeight) top = Math.max(12, r.top - 330);
-    pop.style.left = Math.max(12, left) + "px";
-    pop.style.top = top + "px";
-  }
   $("modelSearch").value = "";
   renderModelList("");
+  positionModelPop(anchorEl);
   $("modelSearch").focus();
 }
+
+/* 没有扫描结果时，点开下拉自动扫一次；有缓存则直接展示。 */
+function openModelPicker(field, btn) {
+  var models = S.models || [];
+  openModelPick(field, btn);
+  if (models.length) return;
+  $("modelMeta").textContent = "还没有模型列表，正在自动扫描…";
+  $("modelList").innerHTML = '<div class="modelempty">扫描中…</div>';
+  scanModels().then(function () {
+    if (!$("modelPop").hidden) { renderModelList(""); positionModelPop(S.modelAnchor); }
+  }).catch(function (e) {
+    $("modelMeta").textContent = "";
+    $("modelList").innerHTML = '<div class="modelempty">' + esc(e.message) + '</div>';
+    positionModelPop(S.modelAnchor);
+  });
+}
+
+window.addEventListener("resize", function () {
+  if ($("modelPop") && !$("modelPop").hidden) positionModelPop(S.modelAnchor);
+});
+window.addEventListener("scroll", function () {
+  if ($("modelPop") && !$("modelPop").hidden) positionModelPop(S.modelAnchor);
+}, true);
 
 function closeModelPick() { if ($("modelPop")) $("modelPop").hidden = true; }
 
@@ -1805,7 +1842,7 @@ function pickModel(value) {
 
 document.addEventListener("click", function (e) {
   var btn = e.target.closest && e.target.closest(".modelbtn");
-  if (btn) { e.preventDefault(); e.stopPropagation(); openModelPick(btn.dataset.for, btn); return; }
+  if (btn) { e.preventDefault(); e.stopPropagation(); openModelPicker(btn.dataset.for, btn); return; }
   var item = e.target.closest && e.target.closest(".modelitem[data-model]");
   if (item) { pickModel(item.dataset.model); return; }
   if (!e.target.closest || !e.target.closest("#modelPop")) closeModelPick();
@@ -1830,12 +1867,16 @@ if ($("modelSearch")) {
 
 $("btnSave").addEventListener("click", saveSettings);
 
-$("btnScanModels").addEventListener("click", function () {
+var scanning = null;
+
+/* 扫描模型；手动点按钮和点开下拉都会走这里，重复点击复用同一次请求。 */
+function scanModels() {
   var base = ($("baseUrl").value || "").trim();
-  if (!base) { $("scanMsg").textContent = "请先填写 Base URL"; return; }
+  if (!base) return Promise.reject(new Error("请先填写 Base URL"));
+  if (scanning) return scanning;
   $("scanMsg").textContent = "扫描中…";
   $("btnScanModels").disabled = true;
-  api("/api/llm/models", {
+  scanning = api("/api/llm/models", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ base_url: base, api_key: $("apiKey").value })
   }).then(function (r) {
@@ -1846,13 +1887,21 @@ $("btnScanModels").addEventListener("click", function () {
     }
     $("scanMsg").textContent = msg;
     renderModelList("");
-    openModelPick("itemModel", document.querySelector('.modelbtn[data-for="itemModel"]'));
-    toast("已获取 " + r.count + " 个模型");
+    return r;
   }).catch(function (e) {
     $("scanMsg").textContent = "扫描失败：" + e.message;
-  }).then(function () {
-    $("btnScanModels").disabled = false;
+    throw e;
   });
+  scanning.then(finish, finish);
+  function finish() { scanning = null; $("btnScanModels").disabled = false; }
+  return scanning;
+}
+
+/* 手动点击扫描：只更新提示与缓存，不自动弹出下拉。 */
+$("btnScanModels").addEventListener("click", function () {
+  scanModels().then(function (r) {
+    toast("已获取 " + r.count + " 个模型");
+  }).catch(function () {});
 });
 
 $("btnHookTest").addEventListener("click", function () {

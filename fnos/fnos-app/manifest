@@ -1,5 +1,5 @@
 appname=com.gaze
-version=0.3.2
+version=0.3.5
 display_name=观己 Gaze
 desc=把 B站观看记录变成每日回顾与个人画像。日报含单条总结、整体分析、时间戳章节与主题标签，数据只存本地。
 source=thirdparty
@@ -16,4 +16,4 @@ ctl_stop=true
 service_port=${wizard_port}
 checkport=true
 disable_authorization_path=true
-changelog=0.3.2：主题筛选标签可点击，就地切换且不跳回顶部。0.3.1：卸载时可选择是否删除本地数据（默认保留）。0.3.0：空库一键生成、非法日期卡任务、日报缓存复用旧结论等问题修复；画面采样简化为两个开关；图标改用透明底 logo
+changelog=0.3.5：模型下拉更顺手——手动扫描后不再自动弹窗；没扫过时点开下拉会自动扫描；弹窗贴着输入框出现，不再跑到别处。0.3.2：主题筛选标签可点击，就地切换且不跳回顶部。0.3.1：卸载时可选择是否删除本地数据（默认保留）

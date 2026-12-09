@@ -6,7 +6,7 @@
 
 单条总结 → 每日回顾 → 长期画像 · 词表自己长 · 本地运行 · 只读访问
 
-![Version](https://img.shields.io/badge/version-0.3.17-fb5c8d?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.3.18-fb5c8d?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![Deps](https://img.shields.io/badge/运行时依赖-httpx%20%2B%20tzdata-fb5c8d?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-0f9d76?style=flat-square)
@@ -256,6 +256,12 @@ analyze_frames()    看图：回答「画面在展示什么 / 与字幕是否一
 - 热力图：固定看最近 53 周（不随区间变化），悬停看当天明细，点有颜色的格子跳到那天的日报
 - 明细表：每行带时长占比条，整行可点击
 
+<div align="center">
+
+<img src="docs/images/trend.png" width="820" alt="趋势页">
+
+</div>
+
 ### 日志页
 
 左侧「日志」记录每次生成的抓取与逐条总结过程，任务在后台跑时实时追加。切换页面不会中断任务。
@@ -404,6 +410,21 @@ python scripts/check_privacy.py  # 发布前自查：不泄漏凭据/真实 bvid
 ```
 
 测试不联网、不调用真实模型（用假客户端与假 LLM 覆盖端到端链路），涵盖 WBI 签名、字幕选轨与错轨拦截、历史字段语义、时长统计、词表生长与复用、画像加权、Webhook 载荷与加签、SQLite 幂等、Markdown/HTML 渲染、配置读写，以及面板侧的登录/会话、批量任务契约、日报缓存指纹、界面交互回归（筛选标签、模型下拉、统计区间、热力图自适应）与打包一致性。
+
+---
+
+## 设计规范与文档
+
+界面遵循一份统一的设计规范（**现代极简刊物风**），主面板、登录页与导出的 HTML 日报共用同一套 CSS Token：
+
+| 文档 | 内容 |
+| --- | --- |
+| [`docs/ui-spec.md`](docs/ui-spec.md) | 色彩 / 圆角 / 阴影 / 字体阶梯、控件尺寸、布局与响应式断点 |
+| [`docs/comparison.md`](docs/comparison.md) | 与两个参考项目的对比：借了什么、刻意不做什么 |
+
+三端同源由测试保证（`tests/test_ui_spec_conformance.py`）：核心 token 在主面板与登录页必须完全一致，卡片等高、数字等宽、焦点光晕等细则都在断言范围内。
+
+> 想改配色或圆角，先改 `docs/ui-spec.md`，再让三端跟着改——规范是唯一真源。
 
 ---
 

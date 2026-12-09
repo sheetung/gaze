@@ -12,6 +12,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
+import hmac
 import json
 import os
 import mimetypes
@@ -28,7 +31,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from .. import __version__
-from ..config import Config, ConfigError, load_config
+from ..config import Config, ConfigError, WebhookSettings, load_config
 from ..digest.profile import (
     all_vocab,
     build_profile,
@@ -168,12 +171,171 @@ def _mask(value: str) -> dict[str, Any]:
     }
 
 
+def _env_overrides_metadata() -> list[dict[str, Any]]:
+    """环境变量覆盖清单，供面板提示「该项由环境变量控制」。
+
+    密钥类只报告「是否被覆盖」，元数据不返回变量值。
+    """
+    from ..config import _ENV_OVERRIDES
+
+    secret_paths = {
+        ("bilibili", "sessdata"),
+        ("bilibili", "bili_jct"),
+        ("bilibili", "buvid3"),
+        ("llm", "api_key"),
+        ("webhook", "secret"),
+        ("webhook", "url"),
+    }
+    rows: list[dict[str, Any]] = []
+    for env_name, path in _ENV_OVERRIDES.items():
+        section, key = path[0], path[-1]
+        rows.append({
+            "env": env_name,
+            "section": section,
+            "key": key,
+            "active": bool(os.environ.get(env_name)),
+            "secret": (section, key) in secret_paths,
+        })
+    return rows
+
+
+def _prepare_run_dates(body: dict[str, Any], cfg: Config) -> tuple[list[str], list[str], bool]:
+    """校验单日或左闭右开区间，不修改任务状态。"""
+    if any(k in body for k in ("from", "to")) and not (body.get("from") and body.get("to")):
+        raise ValueError("请填写完整日期区间")
+    if "date" in body and ("from" in body or "to" in body):
+        raise ValueError("请选择单日或区间")
+    for k in ("date", "from", "to"):
+        if k in body:
+            value = body[k]
+            try:
+                valid = isinstance(value, str) and datetime.fromisoformat(value).date().isoformat() == value
+            except ValueError:
+                valid = False
+            if not valid:
+                raise ValueError("日期不合法，请使用 YYYY-MM-DD")
+    single = body.get("date") or None
+    from_date = body.get("from") or None
+    to_date = body.get("to") or None
+
+    try:
+        tz = ZoneInfo(cfg.timezone)
+    except Exception:
+        tz = None
+    today = (datetime.now(tz) if tz else datetime.now()).date()
+    defaulted = not (from_date or single)
+    if from_date:
+        requested = _date_range(from_date, to_date)
+    elif single:
+        requested = [single]
+    else:
+        default = today if cfg.digest.window == "today" else today - timedelta(days=1)
+        requested = [default.isoformat()]
+    dates = [d for d in requested if d <= today.isoformat()]
+    if not dates:
+        raise ValueError("不能生成未来的日期（今天及以前才可选）")
+    skipped = [d for d in requested if d > today.isoformat()]
+    return dates, skipped, defaulted
+
+
+def _same_webhook_destination(a: str, b: str) -> bool:
+    """仅对飞书 token 补全；不同路径、参数或主机不共用密钥。"""
+    from ..notify.feishu import normalize_url
+
+    return bool(a and b) and normalize_url(a) == normalize_url(b)
+
+
+def _submitted_credential(value: Any) -> str:
+    text = str(value or "").strip()
+    return "" if set(text) <= {"*", "•"} else text
+
+
+def _resolve_webhook_test_secret(*, submitted: Any, test_url: str, saved: WebhookSettings) -> str:
+    return _submitted_credential(submitted) or (
+        saved.secret if _same_webhook_destination(test_url, saved.url) else ""
+    )
+
+
+def _pick_scan_credentials(*, requested_base: str, submitted_key: str,
+                           saved_base: str, saved_key: str) -> tuple[str, str]:
+    """为「扫描模型」挑选 Base URL 与 API Key。
+
+    安全约束：Base URL 一旦变更，就不能把已保存（含环境变量）的 Key 发往新地址，
+    必须由用户显式填写；否则返回空 Key，让上层提示补填。
+    """
+    saved_base = (saved_base or "").rstrip("/")
+    requested_base = (requested_base or "").strip().rstrip("/")
+    base = requested_base or saved_base
+    if not base:
+        raise ValueError("请先填写 Base URL")
+
+    submitted_key = _submitted_credential(submitted_key)
+    if submitted_key:
+        key = submitted_key
+    elif requested_base and requested_base != saved_base:
+        key = ""
+    else:
+        key = saved_key or ""
+    if not key:
+        raise ValueError("请先填写 API Key（或先在设置里保存）")
+    return base, key
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """禁止跟随重定向：避免 Authorization 头被 30x 转发到其它主机。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        return None
+
+
+def _panel_token() -> str:
+    return os.getenv("GAZE_PANEL_TOKEN", "").strip()
+
+
+def _panel_auth_required() -> bool:
+    publish_host = os.environ.get("GAZE_PUBLISH_HOST", "127.0.0.1").strip()
+    return (publish_host not in {"127.0.0.1", "::1", "[::1]"}
+            or os.environ.get("GAZE_REQUIRE_PANEL_AUTH", "").strip().lower() in {"1", "true", "yes", "on"})
+
+
+def _panel_authorized(headers: Any) -> bool:
+    token = _panel_token()
+    if not token:
+        return not _panel_auth_required()
+    scheme, _, value = headers.get("Authorization", "").partition(" ")
+    if scheme.lower() != "basic" or not value:
+        return False
+    try:
+        username, sep, password = base64.b64decode(value, validate=True).partition(b":")
+    except (binascii.Error, ValueError):
+        return False
+    user_ok = hmac.compare_digest(username, b"gaze")
+    password_ok = hmac.compare_digest(password, token.encode("utf-8"))
+    return bool(sep) and user_ok and password_ok
+
+
+def _same_origin_post(headers: Any) -> bool:
+    if headers.get("Sec-Fetch-Site", "").strip().lower() == "cross-site":
+        return False
+    origin = headers.get("Origin")
+    if origin is None:
+        return True  # Non-browser clients may omit Origin.
+    host = headers.get("Host", "").strip().lower()
+    try:
+        parsed = urllib.parse.urlsplit(origin)
+    except ValueError:
+        return False
+    return (parsed.scheme in {"http", "https"} and bool(host)
+            and parsed.netloc.lower() == host and not (parsed.path or parsed.query or parsed.fragment))
+
+
 class AppState:
     """进程内状态：任务进度与日志。"""
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.running = False
+        self.progress = {"total": 0, "completed": 0, "current_date": None}
         self.logs: list[str] = []
         self.last_result: dict[str, Any] | None = None
 
@@ -189,6 +351,7 @@ class AppState:
             return {
                 "running": self.running,
                 "logs": list(self.logs[-120:]),
+                "progress": dict(self.progress),
                 "last_result": self.last_result,
             }
 
@@ -237,19 +400,19 @@ def _config_payload(cfg: Config) -> dict[str, Any]:
             "bound_host": _BOUND_HOST,
             "bound_port": _BOUND_PORT,
             "urls": [f"http://{ip}:{cfg.web_port}" for ip in _local_ipv4()],
+            # 哪些配置项正被环境变量覆盖（前端据此提示「该项由环境变量控制」）
+            "env_overrides": _env_overrides_metadata(),
+            "docker_managed": "GAZE_PUBLISH_HOST" in os.environ,
         },
         "webhook": {
             "enabled": cfg.webhook.enabled,
-            "url": cfg.webhook.url,
+            # URL 本身即凭据（含 token / access_token），不回显；只告知是否已配置。
+            # 前端提交空 URL 表示「保持不变」。
+            "url_configured": bool(cfg.webhook.url),
             "format": cfg.webhook.format,
             "mode": cfg.webhook.mode,
             "secret": _mask(cfg.webhook.secret),
             "report_url": cfg.webhook.report_url,
-            # 飞书只回显 token，方便用户核对
-            "feishu_token": (
-                __import__("gaze.notify.feishu", fromlist=["extract_token"]).extract_token(cfg.webhook.url)
-                if "feishu" in (cfg.webhook.url or "").lower() else ""
-            ),
         },
     }
 
@@ -275,8 +438,8 @@ def _read_raw_config() -> dict[str, Any]:
 
         with path.open("rb") as fh:
             return tomllib.load(fh)
-    except Exception:
-        return {}
+    except (OSError, ValueError) as exc:
+        raise ConfigError("无法读取现有配置，未覆盖原文件。请检查 TOML 格式与文件权限。") from exc
 
 
 def _write_config(raw: dict[str, Any]) -> None:
@@ -304,7 +467,7 @@ def _write_config(raw: dict[str, Any]) -> None:
         fh.write(text)
 
 
-def _apply_settings(body: dict[str, Any]) -> dict[str, Any]:
+def _apply_settings(body: dict[str, Any], current: Config) -> dict[str, Any]:
     raw = _read_raw_config()
 
     def put(section: str, key: str, value: Any, *, secret: bool = False) -> None:
@@ -322,8 +485,21 @@ def _apply_settings(body: dict[str, Any]) -> dict[str, Any]:
         put("bilibili", "request_interval", float(bili["request_interval"]))
 
     llm = body.get("llm") or {}
-    put("llm", "api_key", llm.get("api_key"), secret=True)
-    for key in ("base_url", "item_model", "digest_model", "vision_model"):
+    new_base = str(llm.get("base_url") or "").strip().rstrip("/")
+    submitted_key = _submitted_credential(llm.get("api_key"))
+    cur_base = (current.llm.base_url or "").rstrip("/")
+    # Base URL 变了：不能把已保存 / 环境变量里的 Key 绑到新地址上。
+    if new_base and new_base != cur_base and os.environ.get("GAZE_LLM_API_KEY"):
+        raise ConfigError("更换 Base URL 前，请先更改环境变量中的 API Key")
+    if new_base and new_base != cur_base and not submitted_key and current.llm.has_key:
+        raise ConfigError(
+            "修改 Base URL 时必须同时填写 API Key："
+            "为避免把已保存（或环境变量）的密钥发往新地址，不会自动复用。"
+        )
+    put("llm", "api_key", submitted_key, secret=True)
+    if new_base:
+        put("llm", "base_url", new_base)
+    for key in ("item_model", "digest_model", "vision_model"):
         if llm.get(key):
             put("llm", key, str(llm[key]))
     if llm.get("temperature") is not None:
@@ -362,24 +538,29 @@ def _apply_settings(body: dict[str, Any]) -> dict[str, Any]:
         # 看起来成功其实发不出去，这里直接按域名纠正。
         from ..notify.webhook import detect_format
 
-        detected = detect_format(str(hook.get("url") or ""))
+        detected = detect_format(str(hook.get("url") or current.webhook.url))
         if detected:
             hook = {**hook, "format": detected}
         if "enabled" in hook:
             put("webhook", "enabled", bool(hook["enabled"]))
-        if hook.get("url") is not None:
+        if _submitted_credential(hook.get("url")):
             from ..notify import feishu as _fs
 
             raw_url = str(hook.get("url") or "").strip()
             # 只填 token 时自动拼成完整地址
             if raw_url and not raw_url.lower().startswith("http"):
                 raw_url = _fs.normalize_url(raw_url)
+            if not _same_webhook_destination(raw_url, current.webhook.url) and current.webhook.secret:
+                if os.environ.get("GAZE_WEBHOOK_SECRET"):
+                    raise ConfigError("更换 Webhook 地址前，请先更改环境变量中的加签密钥")
+                # 换了地址就不能沿用旧地址的加签密钥
+                put("webhook", "secret", "")
             put("webhook", "url", raw_url)
         for key in ("format", "mode"):
             if hook.get(key):
                 put("webhook", key, str(hook[key]).lower())
         # secret 与其它密钥一致：留空表示不修改
-        put("webhook", "secret", hook.get("secret"), secret=True)
+        put("webhook", "secret", _submitted_credential(hook.get("secret")), secret=True)
         if hook.get("report_url") is not None:
             put("webhook", "report_url", str(hook.get("report_url") or ""))
 
@@ -564,63 +745,86 @@ def _transcript_payload(store: Store, bvid: str) -> dict[str, Any]:
 def _run_job(dates: list[str], do_ingest: bool, do_summarize: bool, force: bool,
              notify: bool = True) -> None:
     """后台任务：可逐日跑一个日期区间。"""
-    from ..service import DigestService
-
     def progress(message: str) -> None:
         STATE.log(message)
 
+    outcomes = []
+    targets = list(dates)
     try:
+        from ..service import DigestService
+
         cfg = _load_cfg()
         cfg.ensure_dirs()
         service = DigestService(cfg, progress=progress)
-        targets = list(dates) or [service.default_date()]
-        multi = len(targets) > 1
         try:
+            targets = targets or [service.default_date()]
             for index, target in enumerate(targets, 1):
-                if multi:
-                    progress(f"—— [{index}/{len(targets)}] {target} ——")
-                if do_ingest:
-                    asyncio.run(service.ingest(target))
-
-                processed = 0
-                if do_summarize:
-                    if not cfg.llm.has_key:
-                        STATE.log("未配置 LLM API Key：跳过 AI 总结，只做统计版日报")
-                    else:
-                        summary = asyncio.run(service.process_day(target, force=force))
-                        processed = summary.processed
-                        STATE.log(
-                            f"总结完成 {summary.processed} 条，跳过 {summary.skipped} 条，"
-                            f"失败 {len(summary.failed)} 条"
-                        )
-                        for item in summary.failed:
-                            STATE.log(f"× {item['title'][:30]}：{item['reason']}")
-
-                # 有新总结时强制重算当日汇总，避免结论与数据脱节
-                result = asyncio.run(service.build_report(
-                    target, force=force or processed > 0
-                ))
-
-                if cfg.webhook.configured and notify:
-                    from ..notify.webhook import push_daily
-
-                    push = asyncio.run(push_daily(
-                        cfg.webhook, date=target,
-                        stats=result.get("stats") or {},
-                        analysis=result.get("analysis") or {},
-                        items=result.get("push_items") or [],
-                    ))
-                    STATE.log("Webhook 推送" + ("成功" if push.ok else f"失败：{push.detail}"))
-
-                STATE.log(f"日报已生成：{result.get('files', {}).get('html', '')}")
                 with STATE.lock:
-                    STATE.last_result = {"date": target,
-                                         "files": result.get("files", {})}
+                    STATE.progress = {"total": len(targets), "completed": index - 1, "current_date": target}
+                progress(f"—— [{index}/{len(targets)}] {target} ——")
+                outcome = {"date": target, "ok": True, "error": "", "processed": 0,
+                           "skipped": 0, "failed": [], "files": {}}
+                try:
+                    if do_ingest:
+                        asyncio.run(service.ingest(target))
+
+                    processed = 0
+                    if do_summarize:
+                        if not cfg.llm.has_key:
+                            STATE.log("未配置 LLM API Key：跳过 AI 总结，只做统计版日报")
+                        else:
+                            summary = asyncio.run(service.process_day(target, force=force))
+                            processed = summary.processed
+                            outcome.update(processed=processed, skipped=summary.skipped, failed=summary.failed)
+                            if summary.failed or summary.stopped_by_risk:
+                                outcome.update(ok=False, error="部分视频总结失败")
+                            STATE.log(
+                                f"总结完成 {summary.processed} 条，跳过 {summary.skipped} 条，"
+                                f"失败 {len(summary.failed)} 条"
+                            )
+                            for item in summary.failed:
+                                STATE.log(f"× {item['title'][:30]}：{item['reason']}")
+
+                    # 有新总结时强制重算当日汇总，避免结论与数据脱节
+                    result = asyncio.run(service.build_report(
+                        target, force=force or processed > 0
+                    ))
+
+                    outcome["files"] = result.get("files", {})
+                    if cfg.llm.has_key:
+                        daily = service.store.get_daily_digest(target) or {}
+                        if daily.get("status") == "partial":
+                            outcome.update(ok=False, error="当日汇总未完整生成")
+                    if cfg.webhook.configured and notify:
+                        from ..notify.webhook import push_daily
+
+                        push = asyncio.run(push_daily(
+                            cfg.webhook, date=target,
+                            stats=result.get("stats") or {},
+                            analysis=result.get("analysis") or {},
+                            items=result.get("push_items") or [],
+                        ))
+                        if not push.ok or not (200 <= push.status < 300):
+                            outcome.update(ok=False, error="Webhook 推送失败")
+                        STATE.log("Webhook 推送" + ("成功" if push.ok and 200 <= push.status < 300 else "失败"))
+
+                    STATE.log(f"日报已生成：{result.get('files', {}).get('html', '')}")
+                except Exception as exc:
+                    outcome.update(ok=False, error=f"{target} 处理失败：{type(exc).__name__}")
+                    progress(outcome["error"])
+                outcomes.append(outcome)
+                with STATE.lock:
+                    STATE.progress = {"total": len(targets), "completed": index, "current_date": None}
+                    errors = [o["error"] for o in outcomes if not o["ok"]]
+                    STATE.last_result = {**outcome, "ok": not errors, "error": "；".join(errors),
+                                         "dates": targets, "outcomes": list(outcomes)}
         finally:
             service.store.close()
     except Exception as exc:
-        STATE.log(f"任务失败：{exc}")
-        STATE.log(traceback.format_exc(limit=3))
+        message = f"任务失败：{type(exc).__name__}"
+        progress(message)
+        with STATE.lock:
+            STATE.last_result = {"ok": False, "error": message, "dates": targets, "outcomes": list(outcomes)}
     finally:
         with STATE.lock:
             STATE.running = False
@@ -637,6 +841,8 @@ class Handler(BaseHTTPRequestHandler):
     # -- 工具
     def _send(self, code: int, body: bytes, content_type: str) -> None:
         self.send_response(code)
+        if code == 401:
+            self.send_header("WWW-Authenticate", 'Basic realm="gaze", charset="UTF-8"')
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
@@ -659,14 +865,23 @@ class Handler(BaseHTTPRequestHandler):
             return {}
         raw = self.rfile.read(length)
         try:
-            return json.loads(raw.decode("utf-8"))
+            body = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
-            return {}
+            raise ConfigError("请求体不是有效的 JSON") from None
+        if not isinstance(body, dict):
+            raise ConfigError("请求体必须是 JSON 对象")
+        return body
 
     # -- 路由
     def do_GET(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        if path == "/healthz":
+            self._json({"ok": True})
+            return
+        if not _panel_authorized(self.headers):
+            self._error("面板需要登录，用户名为 gaze", 401)
+            return
         query = urllib.parse.parse_qs(parsed.query)
         try:
             if path in ("/", "/index.html"):
@@ -769,13 +984,23 @@ class Handler(BaseHTTPRequestHandler):
             self._error(f"服务端错误：{exc}", 500)
 
     def do_POST(self) -> None:  # noqa: N802
+        if not _panel_authorized(self.headers):
+            self._error("面板需要登录，用户名为 gaze", 401)
+            return
+        if not _same_origin_post(self.headers):
+            self._error("拒绝跨站请求", 403)
+            return
+        content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        if content_type != "application/json":
+            self._error("仅接受 application/json 请求", 415)
+            return
         path = urllib.parse.urlparse(self.path).path
-        body = self._read_json()
         try:
+            body = self._read_json()
             if path == "/api/config":
                 before = _load_cfg()
                 before_bind = (before.allow_lan, before.web_port)
-                _apply_settings(body)
+                _apply_settings(body, before)
                 cfg, store = _store_and_config()
                 try:
                     after_bind = (cfg.allow_lan, cfg.web_port)
@@ -800,15 +1025,17 @@ class Handler(BaseHTTPRequestHandler):
                 # 再调一次 _read_json() 会因无字节可读而永久阻塞。
 
                 cfg = _load_cfg()
-                base = str(body.get("base_url") or cfg.llm.base_url or "").rstrip("/")
-                key = str(body.get("api_key") or "") or cfg.llm.api_key
-                if not base:
-                    self._error("请先填写 Base URL")
+                try:
+                    base, key = _pick_scan_credentials(
+                        requested_base=str(body.get("base_url") or ""), submitted_key=str(body.get("api_key") or ""),
+                        saved_base=cfg.llm.base_url, saved_key=cfg.llm.api_key,
+                    )
+                except ValueError as exc:
+                    self._error(str(exc))
                     return
-                if not key:
-                    self._error("请先填写 API Key（或先在设置里保存）")
+                if urllib.parse.urlsplit(base).scheme not in ("http", "https"):
+                    self._error("Base URL 必须是 HTTP(S) 地址")
                     return
-
                 url = base + "/models"
                 request = urllib.request.Request(
                     url, headers={"Authorization": f"Bearer {key}"}
@@ -816,26 +1043,22 @@ class Handler(BaseHTTPRequestHandler):
                 # 本地/回环地址必须绕开系统代理，否则会把 127.0.0.1 交给代理去解析
                 host = (urllib.parse.urlparse(url).hostname or "").lower()
                 try:
+                    handlers = [_NoRedirect()]
                     if host in ("127.0.0.1", "localhost", "::1"):
-                        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-                        with opener.open(request, timeout=15) as resp:
-                            raw_bytes = resp.read()
-                    else:
-                        with urllib.request.urlopen(request, timeout=15) as resp:
-                            raw_bytes = resp.read()
+                        handlers.append(urllib.request.ProxyHandler({}))
+                    with urllib.request.build_opener(*handlers).open(request, timeout=15) as resp:
+                        raw_bytes = resp.read()
                 except urllib.error.HTTPError as exc:
+                    exc.close()
                     if exc.code == 401:
-                        self._error("鉴权失败（HTTP 401）：API Key 不对")
+                        self._error("鉴权失败（HTTP 401）：请检查 API Key")
+                    elif 300 <= exc.code < 400:
+                        self._error("已阻止重定向，请填写最终 Base URL")
                     else:
-                        detail = ""
-                        try:
-                            detail = exc.read()[:200].decode("utf-8", "replace")
-                        except Exception:
-                            pass
-                        self._error(f"上游返回 HTTP {exc.code}: {detail}")
+                        self._error(f"上游返回 HTTP {exc.code}")
                     return
                 except Exception as exc:
-                    self._error(f"连接失败：{type(exc).__name__}: {exc}")
+                    self._error(f"连接失败：{type(exc).__name__}")
                     return
 
                 try:
@@ -856,19 +1079,16 @@ class Handler(BaseHTTPRequestHandler):
                             "vision_candidates": vision_hints})
                 return
             if path == "/api/webhook/test":
-                cfg, store = _store_and_config()
-                store.close()
-                from ..config import WebhookSettings
-                from ..notify.webhook import build_message, send
+                from ..notify.feishu import normalize_url
+                from ..notify.webhook import build_message, detect_format, send
 
-                payload = body or {}
+                saved = _load_cfg().webhook
+                url = normalize_url(_submitted_credential(body.get("url"))) or saved.url
                 hook = WebhookSettings(
-                    enabled=True,
-                    url=str(payload.get("url") or cfg.webhook.url or ""),
-                    format=str(payload.get("format") or cfg.webhook.format or "generic").lower(),
-                    secret=str(payload.get("secret") or ""),
-                    mode="summary",
-                    timeout=cfg.webhook.timeout,
+                    enabled=True, url=url,
+                    format=detect_format(url) or str(body.get("format") or saved.format).lower(),
+                    secret=_resolve_webhook_test_secret(submitted=body.get("secret"), test_url=url, saved=saved),
+                    mode="summary", timeout=saved.timeout,
                 )
                 if not hook.url:
                     self._error("请先填写 Webhook 地址")
@@ -877,62 +1097,45 @@ class Handler(BaseHTTPRequestHandler):
                     date="示例日期", stats={"video_count": 0, "total_minutes": 0},
                     analysis={"insights": [{"type": "测试", "text": "这是一条来自 gaze 的测试消息，收到即说明配置正确。"}]},
                 )
-                import asyncio as _asyncio
-
                 try:
-                    result = _asyncio.run(send(hook, title=title, text=text))
-                    payload_out = result.as_dict()
-                except Exception as exc:  # 包括 URL 非法、DNS 失败、证书问题
-                    payload_out = {"ok": False, "status": 0,
-                                   "detail": f"{type(exc).__name__}: {exc}",
+                    result = asyncio.run(send(hook, title=title, text=text))
+                    # 上游文本与异常信息可能带完整凭据地址，只返回状态，不回显内容
+                    ok = result.ok and 200 <= result.status < 300
+                    payload_out = {"ok": ok, "status": result.status, "format": hook.format,
+                                   "detail": "ok" if ok else "推送失败，请检查地址、加签和接收端状态"}
+                except Exception:
+                    payload_out = {"ok": False, "status": 0, "detail": "无法发送，请检查 Webhook 配置",
                                    "format": hook.format}
                 self._json({"ok": True, "result": payload_out})
                 return
             if path == "/api/run":
-                with STATE.lock:
-                    if STATE.running:
-                        self._error("已有任务在运行", 409)
-                        return
-                    STATE.running = True
-                    STATE.logs = []
-                    STATE.last_result = None
-                single = body.get("date") or None
-                from_date = body.get("from") or None
-                to_date = body.get("to") or None
-                dates: list[str] = []
-                if from_date and to_date:
-                    dates = _date_range(str(from_date), str(to_date))
-                    if not dates:
-                        self._error("日期区间不合法")
-                        return
-                elif single:
-                    dates = [str(single)]
-
-                # 未来日期没有观看记录，直接拦掉（按配置时区判断"今天"）
                 try:
-                    tz = ZoneInfo(_load_cfg().timezone)
-                except Exception:
-                    tz = None
-                today = datetime.now(tz).strftime("%Y-%m-%d") if tz else datetime.now().strftime("%Y-%m-%d")
-                requested = list(dates)
-                dates = [d for d in dates if d <= today]
-                if not dates:
-                    self._error("不能生成未来的日期（今天及以前才可选）")
+                    dates, skipped, defaulted = _prepare_run_dates(body, _load_cfg())
+                except ValueError as exc:
+                    self._error(str(exc))
                     return
-
-                do_ingest = bool(body.get("ingest", True))
-                do_summarize = bool(body.get("summarize", True))
-                force = bool(body.get("force", False))
-                # 多日批量默认不逐条推送，避免刷屏；单日或无区间时照常推
-                notify = bool(body.get("notify", len(dates) <= 1))
-                threading.Thread(
-                    target=_run_job,
-                    args=(dates, do_ingest, do_summarize, force, notify),
-                    daemon=True,
-                ).start()
-                skipped = [d for d in requested if d > today]
+                args = (dates, bool(body.get("ingest", True)), bool(body.get("summarize", True)),
+                        bool(body.get("force", False)), bool(body.get("notify", len(dates) <= 1)))
+                with STATE.lock:
+                    busy = STATE.running
+                    if not busy:
+                        STATE.running = True
+                        STATE.logs = []
+                        STATE.last_result = None
+                        STATE.progress = {"total": len(dates), "completed": 0, "current_date": None}
+                if busy:
+                    self._error("已有任务在运行", 409)
+                    return
+                try:
+                    threading.Thread(target=_run_job, args=args, daemon=True).start()
+                except Exception:
+                    with STATE.lock:
+                        STATE.running = False
+                        STATE.last_result = {"ok": False, "error": "任务线程未启动", "dates": dates, "outcomes": []}
+                    self._error("任务线程未启动，请稍后重试", 500)
+                    return
                 self._json({"ok": True, "started": True, "dates": dates,
-                            "skipped_future": skipped})
+                            "skipped_future": skipped, "default_date": defaulted})
                 return
             self._error("未找到", 404)
         except ConfigError as exc:
@@ -950,12 +1153,18 @@ def _announce(host: str, port: int) -> None:
         print(f"gaze 面板已启动：http://{host}:{port}", flush=True)
         for ip in _local_ipv4():
             print(f"  局域网访问： http://{ip}:{port}", flush=True)
-        print("警告：面板没有登录鉴权，且含 Cookie / API Key 配置，请只在可信网络下开启。", flush=True)
+        if _panel_token():
+            print("面板已开启访问口令；远程访问请使用可信 HTTPS 代理。", flush=True)
+        else:
+            print("警告：面板没有登录鉴权，且含 Cookie / API Key 配置，请只在可信网络下开启。", flush=True)
 
 
 def serve(host: str = "127.0.0.1", port: int = 8787, data_dir: str | None = None) -> None:
     """启动面板；监听配置变化时会自动重启并重新绑定。"""
     global _DATA_DIR_OVERRIDE, _BOUND_HOST, _BOUND_PORT, _SUPERVISED
+
+    if _panel_auth_required() and not _panel_token():
+        raise SystemExit("GAZE_REQUIRE_PANEL_AUTH 已启用，但未设置 GAZE_PANEL_TOKEN")
 
     if data_dir:
         _DATA_DIR_OVERRIDE = str(Path(data_dir).resolve())

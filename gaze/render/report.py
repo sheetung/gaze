@@ -20,6 +20,12 @@ from zoneinfo import ZoneInfo
 from ..store import WatchEvent
 from ..taxonomy import DOMAIN_LABEL, FORMAT_LABEL, INTENT_LABEL
 
+WATCH_ESTIMATE_NOTE = (
+    "观看时长根据 B 站历史记录的播放进度估算，不是实际播放计时；无可用进度按 0 计。"
+    "估算完播率以所有纳入统计的条目为分母，片长已知且进度达到片长 85% 的条目计为完播。"
+    "相邻记录间隔超过 30 分钟才分段，最长观看时段统计单段估算时长之和。"
+)
+
 EVIDENCE_LABEL = {
     "strong": "字幕完整",
     "medium": "部分字幕/画面",
@@ -207,9 +213,9 @@ def render_markdown(bundle: ReportBundle) -> str:
         lines.append(f"### {idx}. {item['title']}")
         lines.append("")
         meta_bits = [item["up"], f"{item['watched_at']} 观看",
-                     f"{item['watch_minutes']} 分钟"]
+                     f"估算观看 {item['watch_minutes']} 分钟"]
         if item.get("completion"):
-            meta_bits.append(f"完播 {item['completion']:.0%}")
+            meta_bits.append(f"估算进度 {item['completion']:.0%}")
         if item.get("quality_score") is not None:
             meta_bits.append(f"信息密度 {item['quality_score']}/10")
         meta_bits.append(f"依据：{EVIDENCE_LABEL.get(item['evidence'], item['evidence'])}")
@@ -287,11 +293,11 @@ def _demote_headings(text: str, *, level: int = 4) -> str:
 
 def _stats_table_md(stats: dict[str, Any]) -> str:
     rows = [
-        ("观看时长", f"{stats.get('total_minutes', 0)} 分钟"),
+        ("总观看时长（估算）", f"{stats.get('total_minutes', 0)} 分钟"),
         ("条数 / 去重", f"{stats.get('video_count', 0)} / {stats.get('distinct_videos', 0)}"),
-        ("完播率", f"{(stats.get('completion_rate') or 0):.0%}"),
-        ("单条中位观看", f"{stats.get('median_watch_minutes', 0)} 分钟"),
-        ("最长连续观看", f"{stats.get('longest_session_minutes', 0)} 分钟"),
+        ("估算完播率", f"{(stats.get('completion_rate') or 0):.0%}"),
+        ("单条中位观看（估算）", f"{stats.get('median_watch_minutes', 0)} 分钟"),
+        ("最长观看时段（估算）", f"{stats.get('longest_session_minutes', 0)} 分钟"),
         ("内容依据分布", "，".join(
             f"{EVIDENCE_LABEL.get(k, k)} {v}" for k, v in (stats.get("evidence_mix") or {}).items()
         ) or "无"),
@@ -304,10 +310,11 @@ def _stats_table_md(stats: dict[str, Any]) -> str:
         out += ["", "分区分布：" + "、".join(f"{k} {v}" for k, v in cats.items())]
     ups = stats.get("top_ups") or []
     if ups:
-        out += ["", "投入最多的 UP 主：" + "、".join(f"{u['name']} {u['minutes']}分钟" for u in ups)]
+        out += ["", "估算观看时长最多的 UP 主：" + "、".join(f"{u['name']} {u['minutes']}分钟" for u in ups)]
     tags = stats.get("top_tags") or {}
     if tags:
         out += ["", "高频标签：" + "、".join(f"{k}({v})" for k, v in list(tags.items())[:12])]
+    out += ["", f"> 口径说明：{WATCH_ESTIMATE_NOTE}"]
     return "\n".join(out)
 
 
@@ -321,6 +328,7 @@ def render_html(bundle: ReportBundle) -> str:
     tpl = template.read_text(encoding="utf-8")
     data = bundle.as_dict()
     data["evidence_labels"] = EVIDENCE_LABEL
+    data["watch_estimate_note"] = WATCH_ESTIMATE_NOTE
     return (
         tpl.replace("__TITLE__", html.escape(f"B站观看日报 · {bundle.date}"))
         .replace("__REPORT_JSON__", _inline_json(data))

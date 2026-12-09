@@ -791,17 +791,7 @@
                     <span class="track"></span><span>优先抽画面变化的那一刻（推荐）</span></label>
                   <div class="hint">用 ffmpeg 场景检测找切换点；关掉则均匀抽帧</div></div></div>
               </div>
-              <div class="f-row2">
-                <div class="f"><label>关键帧预算</label><div class="ctl">
-                  <input type="number" id="maxFrames" min="1" max="2000">
-                  <div class="hint">整片最多抽多少张，场景切换点优先</div></div></div>
-                <div class="f"><label>去重间隔（秒）</label><div class="ctl">
-                  <input type="number" id="minInterval" min="1" max="600">
-                  <div class="hint">两帧最小间隔，避免重复画面</div></div></div>
-              </div>
-              <div class="f"><label>帧长边（像素）</label><div class="ctl">
-                <input type="number" id="frameEdge" min="256" max="2048" step="64" style="max-width:200px">
-                <div class="hint">送模型前缩到这个尺寸；越小越省 token，但细节会丢</div></div></div>
+              <div class="hint">帧数、去重间隔与分辨率由应用预设，无需填写。</div>
             </div>
           </div>
         </div>
@@ -809,7 +799,7 @@
         <div class="set-group" data-sgroup="network">
           <div class="set-sec">
             <h2>网页面板</h2>
-            <div class="desc">默认只监听本机。开启局域网后，同网段的手机/平板也能访问——但面板没有登录鉴权，请只在可信网络下开启。</div>
+            <div class="desc">默认只监听本机。开启局域网后，同网段的手机/平板也能访问——共享访问前，请按部署说明启用鉴权；容器端口映射由 Compose 管理。</div>
             <div class="fields">
               <div class="f-row2">
                 <div class="f"><label>允许局域网访问</label><div class="ctl">
@@ -821,7 +811,7 @@
               </div>
               <div class="f"><label>访问地址</label><div class="ctl" id="lanUrls" style="padding-top:8px"></div></div>
             </div>
-            <div id="lanNote"></div>
+            <div id="lanNote"></div><div class="hint" id="managedWebHint"></div>
           </div>
 
           <div class="set-sec">
@@ -832,17 +822,17 @@
                 <label class="switch"><input type="checkbox" id="hookEnabled">
                   <span class="track"></span><span>生成日报后自动推送</span></label></div></div>
               <div class="f"><label id="hookUrlLabel">Webhook 地址</label><div class="ctl">
-                <input type="text" id="hookUrl" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...">
+                <input type="password" id="hookUrl" autocomplete="new-password" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...">
                 <div class="hint" id="hookUrlHint">群机器人里复制来的完整 URL</div></div></div>
               <div class="f" id="hookReportRow" style="display:none"><label>报表链接</label><div class="ctl">
-                <input type="text" id="hookReportUrl" placeholder="http://192.168.1.10:8787">
+                <input type="text" id="hookReportUrl" placeholder="https://你的域名或 http://面板地址:端口">
                 <div class="hint">卡片里「查看完整日报」按钮指向这里；留空则不显示按钮</div></div></div>
               <div class="f-row2">
                 <div class="f"><label>消息格式</label><div class="ctl">
                   <select id="hookFormat">
                     <option value="wecom">企业微信 · markdown</option>
                     <option value="dingtalk">钉钉 · markdown</option>
-                    <option value="feishu">飞书 · text</option>
+                    <option value="feishu">飞书 · 消息卡片</option>
                     <option value="slack">Slack · text</option>
                     <option value="generic">自定义 · 结构化 JSON</option>
                   </select></div></div>
@@ -880,7 +870,7 @@
               <div class="f"><label>GitHub</label><div class="ctl" id="aboutGithub" style="padding-top:8px">—</div></div>
               <div class="f"><label>许可证</label><div class="ctl" style="padding-top:8px"><span class="muted">MIT</span></div></div>
               <div class="f"><label>数据隐私</label><div class="ctl" style="padding-top:8px">
-                <span class="muted" style="font-size:13px">全部保存在本机 <code>data/</code> 目录。唯一的对外请求就是你配置的模型接口与 Webhook，其余数据不会离开这台设备。</span>
+                <span class="muted" style="font-size:13px">应用从 B 站读取观看记录和字幕，日报与记录保存在运行设备上。生成 AI 总结时，相关内容会发送到你配置的模型服务；启用推送后，日报内容会发送到你配置的 Webhook。</span>
               </div></div>
               <div class="f"><label>只读原则</label><div class="ctl" style="padding-top:8px">
                 <span class="muted" style="font-size:13px">只读取你自己账号的观看记录与字幕，不点赞、不投币、不发评论。</span>
@@ -1039,7 +1029,7 @@ function renderHero(d){
   var dur=fmtDur(s.total_minutes);
   var completion=Math.round((s.completion_rate||0)*100);
   var items=[
-    {k:"总观看时长",v:dur.v,u:dur.u,p:Math.min(100,(s.total_minutes||0)/120*100)},
+    {k:"估算观看时长",v:dur.v,u:dur.u,p:Math.min(100,(s.total_minutes||0)/120*100)},
     {k:"观看条数",v:(s.video_count||0)+"",u:"条",p:Math.min(100,(s.video_count||0)/20*100)},
     {k:"完播率",v:completion+"",u:"%",p:completion},
     {k:"单条中位观看",v:(s.median_watch_minutes||0)+"",u:"分钟",p:Math.min(100,(s.median_watch_minutes||0)/20*100)},
@@ -1453,7 +1443,7 @@ function renderProfile(){
 /* ---------------- 加载 ---------------- */
 function renderDates(list, defaults){
   S.dates = list || [];
-  S.today = (defaults && defaults.today) || new Date().toISOString().slice(0,10);
+  S.today = (defaults && defaults.today) || "";
   if (!S.currentDate) {
     var yesterday = (defaults && defaults.yesterday) || "";
     var hasYesterday = list.some(function(d){ return d.date === yesterday; });
@@ -1569,16 +1559,14 @@ function fillSettings(c){
   $("visionModel").value=c.llm.vision_model||"";
   $("temperature").value=c.llm.temperature;
   $("visionEnabled").checked=!!c.vision.enabled;
-  $("maxFrames").value=c.vision.max_frames;
-  $("minInterval").value=c.vision.min_interval_sec||15;
   $("sceneDetect").checked=c.vision.scene_detect!==false;
-  $("frameEdge").value=c.vision.frame_long_edge||720;
   $("window").value=c.digest.window;
   $("maxVideos").value=c.digest.max_videos_per_day;
   $("includeTrend").checked=!!c.digest.include_trend;
   var h=c.webhook||{};
   $("hookEnabled").checked=!!h.enabled;
-  $("hookUrl").value=h.url||"";
+  $("hookUrl").value="";
+  $("hookUrl").dataset.configured=h.url_configured?"yes":"";
   $("hookFormat").value=h.format||"generic";
   $("hookMode").value=h.mode||"summary";
   $("hookReportUrl").value=h.report_url||"";
@@ -1589,7 +1577,17 @@ function fillSettings(c){
   var w=c.web||{};
   $("allowLan").checked=!!w.allow_lan;
   $("webPort").value=w.port||8787;
+  var locked = (w.env_overrides||[]).filter(function(row){return row.active && row.section==="web";});
+  [["allowLan","allow_lan"],["webPort","port"]].forEach(function(pair){
+    $(pair[0]).disabled=locked.some(function(row){return row.key===pair[1];});
+  });
+  $("managedWebHint").textContent=locked.length?"部分设置由部署环境控制："+locked.map(function(row){return row.env;}).join("、")+"。Docker 宿主机端口请在 Compose 中修改。":"";
   (function(){
+    if (w.docker_managed) {
+      $("lanUrls").textContent=location.origin;
+      $("lanNote").textContent="容器内监听地址不代表宿主机对外开放；访问范围与端口以 Compose 映射为准。";
+      return;
+    }
     var urls=(w.urls||[]);
     var list = urls.length
       ? urls.map(function(u){return '<a href="'+esc(u)+'" target="_blank" style="color:var(--accent)">'+esc(u)+'</a>';}).join(' · ')
@@ -1615,10 +1613,7 @@ function saveSettings(){
       item_model:$("itemModel").value.trim(),digest_model:$("digestModel").value.trim(),
       vision_model:$("visionModel").value.trim(),temperature:parseFloat($("temperature").value)},
     vision:{enabled:$("visionEnabled").checked,
-      max_frames:parseInt($("maxFrames").value,10)||12,
-      min_interval_sec:parseInt($("minInterval").value,10)||15,
-      scene_detect:$("sceneDetect").checked,
-      frame_long_edge:parseInt($("frameEdge").value,10)||720},
+      scene_detect:$("sceneDetect").checked},
     digest:{window:$("window").value,max_videos_per_day:parseInt($("maxVideos").value,10)||60,
       include_trend:$("includeTrend").checked},
     web:{allow_lan:$("allowLan").checked, port:parseInt($("webPort").value,10)||8787},
@@ -1626,6 +1621,8 @@ function saveSettings(){
       format:$("hookFormat").value, mode:$("hookMode").value,
       secret:$("hookSecret").value, report_url:$("hookReportUrl").value.trim()}
   };
+  if($("allowLan").disabled) delete body.web.allow_lan;
+  if($("webPort").disabled) delete body.web.port;
   $("saveMsg").textContent="保存中…";
   api("/api/config",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
     .then(function(r){
@@ -1704,6 +1701,10 @@ function syncHookFormatUI() {
     $("hookUrlHint").textContent = isFs
       ? "只填 token 即可，程序会自动拼成 https://open.feishu.cn/open-apis/bot/v2/hook/<token>"
       : "群机器人里复制来的完整 URL";
+  }
+  if ($("hookUrl") && $("hookUrl").dataset.configured) {
+    $("hookUrl").placeholder = "已配置，留空不修改";
+    $("hookUrlHint").textContent = "地址不回显；留空可测试已保存的地址。";
   }
   if ($("feishuHelp")) $("feishuHelp").style.display = isFs ? "" : "none";
   if ($("hookReportRow")) $("hookReportRow").style.display = isFs ? "" : "none";
@@ -1846,7 +1847,7 @@ $("btnScanModels").addEventListener("click", function () {
 
 $("btnHookTest").addEventListener("click", function () {
   var url = ($("hookUrl").value || "").trim();
-  if (!url) { $("hookTestMsg").textContent = "请先填写 Webhook 地址"; return; }
+  if (!url && !$("hookUrl").dataset.configured) { $("hookTestMsg").textContent = "请先填写 Webhook 地址"; return; }
   $("hookTestMsg").textContent = "发送中…";
   api("/api/webhook/test", {
     method: "POST", headers: { "Content-Type": "application/json" },
@@ -1862,38 +1863,37 @@ $("btnHookTest").addEventListener("click", function () {
 
 /* ---------------- 任务 ---------------- */
 function setBusy(on){
-  ["btnBatch","dateBtn"].forEach(function(id){
+  ["btnBatch","dateBtn","btnFetchThis"].forEach(function(id){
     var el=$(id); if(el){ el.disabled=!!on; el.style.opacity=on?0.6:""; }
   });
 }
 
-function runJob(force){
-  var date=currentDate();
-  if(!date){ toast("请先选择日期"); return; }
-  $("jobBar").textContent = force ? "全部重做中（忽略缓存）…" : "增量抓取中（跳过已完成）…";
-  setBusy(true);
-  $("logWrap").style.display="block";
-  api("/api/run",{method:"POST",headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({date:date,ingest:true,summarize:true,force:!!force})})
-    .then(function(){toast("任务已开始");pollJob(true);})
-    .catch(function(e){
-      $("jobBar").textContent="启动失败："+e.message;
-      setBusy(false);});
-}
+var jobPolling=false;
 function pollJob(loop){
+  if(jobPolling) return;
+  jobPolling=true;
   function tick(){
     api("/api/job").then(function(j){
-      $("logBox").textContent=(j.logs||[]).join("\n");
+      var logs=j.logs||[], p=j.progress||{}, result=j.last_result;
+      $("logBox").textContent=logs.join("\n");
+      if(j.running || (result && !result.ok)) $("logWrap").style.display="block";
+      setBusy(j.running);
       if(j.running){
-        $("jobBar").textContent="任务运行中…";
-        setBusy(true);
+        loop=true;
+        $("jobBar").textContent="任务运行中："+(p.completed||0)+" / "+(p.total||0)+" 天"+(p.current_date?" · "+p.current_date:"");
         setTimeout(tick,1200);
-      }else{
-        $("jobBar").textContent=j.last_result?("上次完成："+j.last_result.date):"";
-        setBusy(false);
-        if(loop){loadState();toast("已完成");}
+        return;
       }
-    }).catch(function(){if(loop)setTimeout(tick,2000);});
+      jobPolling=false;
+      if(result){
+        var outcomes=result.outcomes||[], good=outcomes.filter(function(o){return o.ok;}).length;
+        $("jobBar").textContent=(result.ok?"已完成":"未全部成功")+"：成功 "+good+" 天 / 失败 "+(outcomes.length-good)+" 天"+(result.error?" · "+result.error:"");
+      }else $("jobBar").textContent="";
+      if(loop){loadState();toast(result && result.ok?"已完成":"任务已结束，请查看结果");}
+    }).catch(function(){
+      if(loop){$("jobBar").textContent="暂时无法读取任务状态，正在重试…";setTimeout(tick,2000);}
+      else jobPolling=false;
+    });
   }
   tick();
 }
@@ -1983,11 +1983,10 @@ function rpPreview() {
   if (!b || b === a) {
     last = a;
   } else {
-    var d = new Date(b); d.setDate(d.getDate() - 1);
-    last = d.toISOString().slice(0, 10);
+    last = shiftDay(a, Math.min(days,60)-1);
   }
-  var tip = "将生成 " + days + " 天：" + (days > 1 ? first + " … " + last : first);
-  if (days >= 60) tip += "（上限 60 天，超出部分会被截断）";
+  var tip = "将生成 " + Math.min(days,60) + " 天：" + (days > 1 ? first + " … " + last : first);
+  if (days > 60) tip += "（上限 60 天，超出部分会被截断）";
   return tip;
 }
 
@@ -1997,8 +1996,7 @@ function rpRender() {
   var offset = (first.getDay() + 6) % 7;            // 周一为第一列
   var days = new Date(RP.y, RP.m + 1, 0).getDate();
   var r = rpRange(), a = r[0], b = r[1];
-  var now = new Date();
-  var tk = rpKey(now.getFullYear(), now.getMonth(), now.getDate());
+  var tk = S.today;
   var html = "";
   for (var i = 0; i < offset; i++) html += '<span class="rp-day muted"></span>';
   for (var d = 1; d <= days; d++) {
@@ -2021,8 +2019,7 @@ function rpRender() {
 
 /* 关键：只保留最近两次点击 */
 function rpPick(k) {
-  var now = new Date();
-  var today = rpKey(now.getFullYear(), now.getMonth(), now.getDate());
+  var today = S.today;
   if (k > today) return;                     // 未来日期不可选
   RP.clicks.push(k);
   if (RP.clicks.length > 2) RP.clicks.shift();
@@ -2031,10 +2028,10 @@ function rpPick(k) {
 
 function rpOpen() {
   var last = RP.clicks.length ? RP.clicks[RP.clicks.length - 1] : "";
-  var base = last ? rpParse(last) : null;
-  var now = new Date();
-  RP.y = base ? base.y : now.getFullYear();
-  RP.m = base ? base.m : now.getMonth();
+  var base = rpParse(last && last <= S.today ? last : S.today);
+  if(!base) return;
+  RP.y = base.y;
+  RP.m = base.m;
   $("rangePop").hidden = false;
   rpRender();
 }
@@ -2051,9 +2048,8 @@ $("rpPrev").addEventListener("click", function () {
   RP.m--; if (RP.m < 0) { RP.m = 11; RP.y--; } rpRender();
 });
 $("rpNext").addEventListener("click", function () {
-  var now = new Date();
-  if (RP.y > now.getFullYear() ||
-      (RP.y === now.getFullYear() && RP.m >= now.getMonth())) return;   // 不给翻到未来
+  var today = rpParse(S.today);
+  if (!today || RP.y > today.y || (RP.y === today.y && RP.m >= today.m)) return;
   RP.m++; if (RP.m > 11) { RP.m = 0; RP.y++; } rpRender();
 });
 $("rpGrid").addEventListener("click", function (e) {
@@ -2064,12 +2060,8 @@ $("rpClear").addEventListener("click", function () {
   RP.clicks = []; rpRender();
 });
 $("rpToday").addEventListener("click", function () {
-  var n = new Date();
-  var t = new Date(n.getFullYear(), n.getMonth(), n.getDate());
-  var tm = new Date(t); tm.setDate(tm.getDate() + 1);
-  RP.clicks = [rpKey(t.getFullYear(), t.getMonth(), t.getDate()),
-               rpKey(tm.getFullYear(), tm.getMonth(), tm.getDate())];
-  RP.y = n.getFullYear(); RP.m = n.getMonth(); rpRender();
+  if(!S.today) return;
+  RP.clicks = [S.today]; rpOpen();
 });
 
 $("setTabs").addEventListener("click",function(e){
@@ -2084,18 +2076,22 @@ $("setTabs").addEventListener("click",function(e){
   });
 });
 
-$("btnBatch").addEventListener("click", function (e) {
-  if (e && e.stopPropagation) e.stopPropagation();   // 别让 document 的关闭逻辑立刻收起日历
-  var base = currentDate() || new Date().toISOString().slice(0, 10);
-  if (!RP.clicks.length) {
-    var d0 = new Date(base), d1 = new Date(base);
-    d1.setDate(d1.getDate() + 1);
-    RP.clicks = [base, rpKey(d1.getFullYear(), d1.getMonth(), d1.getDate())];  // 默认：当天一整天
-  }
-  $("batchHint").textContent = "";
+function shiftDay(day,delta){
+  return new Date(Date.parse(day)+delta*86400000).toISOString().slice(0,10);
+}
+function openBatch(date){
+  var base=date||currentDate()||S.today;
+  if(!base || !(S.today) || base>S.today){toast("暂未取得可用日期，请刷新后重试");return;}
+  RP.clicks=[base];
+  $("dayPop").hidden=true;
+  $("batchHint").textContent="";
   $("batchModal").classList.add("on");
-  rpOpen();                                          // 打开弹窗就把日历展开
-});
+  rpOpen();
+}
+$("btnBatch").addEventListener("click",function(e){e.stopPropagation();openBatch();});
+document.addEventListener("click",function(e){
+  if(e.target.closest("#btnFetchThis")){e.stopImmediatePropagation();openBatch();}
+},true);
 
 $("batchClose").addEventListener("click",function(){
   $("batchModal").classList.remove("on");
@@ -2107,16 +2103,18 @@ $("btnBatchStart").addEventListener("click",function(){
   var from=$("batchFrom").value, to=$("batchTo").value;
   if(!from||!to){ $("batchHint").textContent="请填写起止日期"; return; }
   var force=$("batchForce").checked;
+  $("btnBatchStart").disabled=true;
   $("batchHint").textContent="已提交，运行日志见下方…";
   api("/api/run",{method:"POST",headers:{"Content-Type":"application/json"},
     body:JSON.stringify({from:from,to:to,ingest:true,summarize:true,force:force})})
     .then(function(r){
       $("batchModal").classList.remove("on");
       $("logWrap").style.display="block";
-      toast("批量任务已开始（"+(r.dates?r.dates.length:0)+" 天）");
+      toast("任务已开始（"+r.dates.length+" 天）"+((r.skipped_future||[]).length?"；已跳过未来日期："+r.skipped_future.join("、"):""));
       pollJob(true);
     })
-    .catch(function(e){ $("batchHint").textContent="启动失败："+e.message; });
+    .catch(function(e){ $("batchHint").textContent="启动失败："+e.message; })
+    .finally(function(){ $("btnBatchStart").disabled=false; });
 });
 function applyTheme(mode){
   if (mode === "dark") document.documentElement.setAttribute("data-theme", "dark");

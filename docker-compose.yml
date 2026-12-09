@@ -12,12 +12,15 @@ services:
     container_name: gaze
     restart: unless-stopped
     ports:
-      # 宿主机端口:容器端口。想换端口只改左边。
-      - "8787:8787"
+      # 默认只发布到 Docker 宿主机的回环地址。
+      - "${GAZE_PUBLISH_HOST:-127.0.0.1}:${GAZE_HOST_PORT:-8787}:8787"
     environment:
       TZ: Asia/Shanghai
-      # 容器里默认开放局域网访问（不然端口映射进来也没用）
+      # 容器内监听与宿主机对外发布是两回事。
       GAZE_ALLOW_LAN: "1"
+      GAZE_PUBLISH_HOST: "${GAZE_PUBLISH_HOST:-127.0.0.1}"
+      GAZE_PANEL_TOKEN: "${GAZE_PANEL_TOKEN:-}"
+      GAZE_REQUIRE_PANEL_AUTH: "${GAZE_REQUIRE_PANEL_AUTH:-0}"
       GAZE_PORT: "8787"
       GAZE_DATA_DIR: "/app/data"
       GAZE_CONFIG_PATH: "/app/config/config.toml"
@@ -31,7 +34,7 @@ services:
       # 单文件挂载在宿主机缺文件时会被 docker 建成目录，导致保存失败
       - ./config:/app/config
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8787/api/state', timeout=3)"]
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8787/healthz', timeout=3)"]
       interval: 30s
       timeout: 5s
       retries: 3

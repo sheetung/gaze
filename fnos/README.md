@@ -115,7 +115,7 @@ fnpack build --key .\developer.key --cert .\developer.crt --directory fnos/fnos-
 | `developer.key` | 生成 CSR 时本地产生，**不要外传** |
 | `developer.crt` | 在 [开发者中心](https://developer.fnnas.com/console) 用 CSR 申请后签发 |
 
-目前 NAS（`192.168.31.200`）上只有 `~/developer.key` 与 `~/developer.csr`，**还没有签发的 `.crt`**。
+目前打包用的 NAS 上只有 `~/developer.key` 与 `~/developer.csr`，**还没有签发的 `.crt`**。
 拿到 `.crt` 后放到同一目录，在 NAS 上执行：
 
 ```bash

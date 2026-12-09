@@ -6,8 +6,8 @@
 
 单条总结 → 每日回顾 → 长期画像 · 词表自己长 · 本地运行 · 只读访问
 
-![Version](https://img.shields.io/badge/version-0.2.0-fb5c8d?style=flat-square)
-![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
+![Version](https://img.shields.io/badge/version-0.3.0-fb5c8d?style=flat-square)
+![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![Deps](https://img.shields.io/badge/运行时依赖-httpx%20%2B%20tzdata-fb5c8d?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-0f9d76?style=flat-square)
 ![Tests](https://img.shields.io/badge/tests-79%20passed-0f9d76?style=flat-square)
@@ -54,11 +54,17 @@
 git clone https://github.com/sheetung/gaze.git
 cd gaze
 
-# 2) 启动（首次会自动创建 ./config 与 ./data）
+# 2) 复制一份本地配置（.env 已被 .gitignore 忽略，不会进仓库）
+cp .env.example .env
+
+# 3) 启动（首次会自动创建 ./config 与 ./data）
 docker compose up -d --build
 
-# 3) 打开 http://localhost:8787，在「设置」里填 Cookie 与模型
+# 4) 打开 http://127.0.0.1:8787，在「设置」里填写 B 站 Cookie。模型可稍后配置。
 ```
+
+> 第 2 步可以先不动 `.env`：默认只发布到 `127.0.0.1`，不需要密码。
+> 要换端口或开放局域网时，改 `.env` 里的 `GAZE_HOST_PORT` / `GAZE_PUBLISH_HOST` 再 `docker compose up -d`。
 
 > 不需要手动准备 `config.toml`：配置目录会自动创建，面板保存后写到宿主机的 `./config/config.toml`。
 > 想**在启动前**就预置配置，再执行：`mkdir -p config && cp config.example.toml config/config.toml`
@@ -67,15 +73,21 @@ docker compose up -d --build
 
 | 项 | 说明 |
 | --- | --- |
-| **端口映射** | `"8787:8787"`，改左边即可换宿主机端口 |
-| **局域网访问** | 容器内默认 `GAZE_ALLOW_LAN=1`，监听 `0.0.0.0` —— 否则端口映射进来也访问不到 |
+| **端口映射** | 默认 `127.0.0.1:8787`；修改 `.env` 中的 `GAZE_HOST_PORT` 可更换宿主机端口 |
+| **局域网访问** | 容器内监听 `0.0.0.0`，但宿主机默认不开放局域网访问 |
 | **数据持久化** | `./data` → `/app/data`（数据库/字幕/日报）；`./config` → `/app/config`（配置，面板保存直接写回宿主机） |
 
 - 配置路径由 `GAZE_CONFIG_PATH=/app/config/config.toml` 指定；不设时用项目根的 `config.toml`；
-- 启动后 `docker compose logs gaze` 可以看到面板打印的局域网地址；
 - 密钥也可以只走环境变量（`BILI_SESSDATA`、`GAZE_LLM_API_KEY`），不落进 `config.toml`；
-- 镜像自带 `ffmpeg`；不需要画面采样/转写的话删掉 Dockerfile 里那行 `apt-get`，镜像会小很多；
-- 面板没有登录鉴权，**放到公网前请自己加一层反代认证**。
+- 镜像自带 `ffmpeg`；不需要画面采样/转写的话删掉 Dockerfile 里那行 `apt-get`，镜像会小很多。
+
+如果 Docker 装在 NAS 上，可先通过 SSH 隧道访问（把 `NAS地址` 换成实际地址）：
+
+```bash
+ssh -L 8787:127.0.0.1:8787 用户名@NAS地址
+```
+
+需要局域网共享时，先把 `.env.example` 复制为 `.env`（`cp .env.example .env`），在其中设置 `GAZE_PUBLISH_HOST` 为宿主机局域网 IP，并设置 `GAZE_PANEL_TOKEN` 为强密码，然后重新执行 `docker compose up -d`。非回环发布未设置密码时应用拒绝启动。浏览器登录用户名为 `gaze`。HTTP Basic 不加密，跨不可信网络请使用 HTTPS 反代或 SSH 隧道，不要把服务端口直接暴露到公网。网页内监听与端口设置由 Compose 管理，不可编辑。
 
 ### 更新与重建
 
@@ -114,7 +126,7 @@ docker compose logs -f --tail=100 gaze
 
 ### 本地运行
 
-需要 **Python 3.10+**，以及 **ffmpeg**（仅转写/抽帧需要）。
+需要 **Python 3.11+**，以及 **ffmpeg**（仅转写/抽帧需要）。
 
 ```bash
 cd gaze
@@ -205,7 +217,7 @@ analyze_frames()    看图：回答「画面在展示什么 / 与字幕是否一
 | --- | --- |
 | **B站登录** | `SESSDATA`（必填，浏览器 F12 → Application → Cookies 复制，含 `%2C` 原样粘贴）、`bili_jct`（可选）、请求间隔与风控策略 |
 | **大模型** | Base URL + API Key（任意 OpenAI 兼容端点）；填好后点**「扫描模型」**，模型框右侧 ▾ 会弹出「上检索、下列表」的下拉，可直接挑选或手填；再选单条总结 / 整日汇总 / 多模态模型与 temperature |
-| **采样与日报** | 画面采样开关、**每视频最多帧数（整片总张数，不是帧率）**、最小采样间隔、帧长边、日报范围、单日上限、跨日趋势 |
+| **采样与日报** | 画面采样与场景检测开关（帧数、去重间隔和分辨率由应用预设）、日报范围、单日上限、跨日趋势 |
 | **Webhook** | 启用、地址、格式、加签密钥、内容量（可先发测试消息） |
 | **网页面板** | 允许局域网访问、端口 |
 | **关于** | 版本号、GitHub 仓库、许可证与数据说明（页面底部） |
@@ -222,8 +234,6 @@ analyze_frames()    看图：回答「画面在展示什么 / 与字幕是否一
 
 **生成方式（都从「生成 / 批量…」里选）**：
 
-| 按钮 | 行为 | 什么时候用 |
-| --- | --- | --- |
 
 
 **增量 vs 重做**：不勾「忽略缓存，重新总结」= 只补还没总结过的（快、省 token）；勾上 = 重新抓字幕、重新总结每一条（原「全部重做」）。

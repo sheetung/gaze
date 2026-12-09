@@ -235,11 +235,11 @@
   html.push("</header>");
 
   html.push('<div class="cards">');
-  html.push(card(minutes(s.total_minutes), "总观看时长"));
+  html.push(card(minutes(s.total_minutes), "总观看时长（估算）"));
   html.push(card(s.video_count || 0, "观看条数"));
-  html.push(card(Math.round((s.completion_rate || 0) * 100) + "%", "完播率"));
-  html.push(card(minutes(s.median_watch_minutes), "单条中位观看"));
-  html.push(card(minutes(s.longest_session_minutes), "最长连续观看"));
+  html.push(card(Math.round((s.completion_rate || 0) * 100) + "%", "估算完播率"));
+  html.push(card(minutes(s.median_watch_minutes), "单条中位观看（估算）"));
+  html.push(card(minutes(s.longest_session_minutes), "最长观看时段（估算）"));
   html.push("</div>");
 
   if (a.overview_md) {
@@ -307,7 +307,7 @@
   var hours = Object.keys(hourly);
   if (hours.length) {
     var maxV = Math.max.apply(null, hours.map(function (h) { return hourly[h]; })) || 1;
-    html.push("<section><h2>观看时段</h2><div class='prose'>");
+    html.push("<section><h2>观看时段（估算）</h2><div class='prose'>");
     var slots = [];
     for (var hh = 0; hh < 24; hh++) {
       var key = (hh < 10 ? "0" + hh : hh) + ":00";
@@ -315,7 +315,7 @@
     }
     html.push('<div class="hourly">');
     slots.forEach(function (slot) {
-      html.push('<div title="' + slot.k + " · " + slot.v + '分钟" style="height:' +
+      html.push('<div title="' + slot.k + " · " + slot.v + '分钟（按记录时间归组，逐条向下取整，每条至少 1 分钟）" style="height:' +
                 Math.max(2, slot.v / maxV * 90) + 'px;opacity:' + (slot.v ? .85 : .18) + '"></div>');
     });
     html.push('</div><div class="hourly-labels">');
@@ -340,8 +340,8 @@
               (idx + 1) + ". " + esc(it.title) + "</a></h3>");
     var meta = [esc(it.up)];
     meta.push(esc(it.watched_at));
-    meta.push(minutes(it.watch_minutes));
-    if (it.completion) meta.push("完播 " + Math.round(it.completion * 100) + "%");
+    meta.push("估算观看 " + minutes(it.watch_minutes));
+    if (it.completion) meta.push("估算进度 " + Math.round(it.completion * 100) + "%");
     if (it.quality_score != null) meta.push("信息密度 " + it.quality_score + "/10");
     meta.push(esc(LABELS[it.evidence] || it.evidence));
     html.push('<div class="meta">' + meta.map(function (m, i) {
@@ -403,13 +403,13 @@
   var tags = s.top_tags || {};
   html.push("<section><h2>数据附录</h2><div class='prose'><table>");
   html.push("<tr><td>观看条数 / 去重</td><td>" + (s.video_count || 0) + " / " + (s.distinct_videos || 0) + "</td></tr>");
-  html.push("<tr><td>总观看时长</td><td>" + minutes(s.total_minutes) + "</td></tr>");
+  html.push("<tr><td>总观看时长（估算）</td><td>" + minutes(s.total_minutes) + "</td></tr>");
   if (Object.keys(cats).length) {
     html.push("<tr><td>分区分布</td><td>" + Object.keys(cats).map(function (k) {
       return esc(k) + " " + cats[k]; }).join("、") + "</td></tr>");
   }
   if (ups.length) {
-    html.push("<tr><td>投入最多的 UP</td><td>" + ups.map(function (u) {
+    html.push("<tr><td>估算观看时长最多的 UP 主</td><td>" + ups.map(function (u) {
       return esc(u.name) + " " + u.minutes + "分钟"; }).join("、") + "</td></tr>");
   }
   if (Object.keys(tags).length) {
@@ -417,7 +417,7 @@
       return esc(k) + "(" + tags[k] + ")"; }).join("、") + "</td></tr>");
   }
   html.push("<tr><td>识别出的推广</td><td>" + (s.ads_flagged || 0) + " 条</td></tr>");
-  html.push("</table></div></section>");
+  html.push("</table><p class='sub'>口径说明：" + esc(DATA.watch_estimate_note) + "</p></div></section>");
 
   html.push("<footer>由 gaze 生成 · 内容仅来源于你账号下可见的观看记录与视频内容 · 仅供个人回顾</footer>");
 

@@ -1,14 +1,7 @@
 {
-  "gaze_version": "0.2.0",
+  "gaze_version": "0.3.0",
   "vendored": [
     "httpx",
-    "anyio",
-    "certifi",
-    "h11",
-    "httpcore",
-    "idna",
-    "typing_extensions",
     "tzdata"
-  ],
-  "built_from": "gaze 0.2.0"
+  ]
 }

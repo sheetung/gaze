@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
+import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -23,7 +25,15 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from .config import Config
-from .digest.analyzer import DailyAnalyzer, build_items_payload, compute_stats
+from .digest.analyzer import (
+    OVERVIEW_PROMPT,
+    OVERVIEW_SYSTEM,
+    TREND_PROMPT,
+    TREND_SYSTEM,
+    DailyAnalyzer,
+    build_items_payload,
+    compute_stats,
+)
 from .fetch.bilibili import (
     BilibiliClient,
     BilibiliError,
@@ -39,6 +49,57 @@ from . import vocab as vocab_mod
 from .tagging import tag_payload, tag_video
 from .transcript.pipeline import AudioFetcher, Transcript, TranscriptService
 from .vision.sampler import FFmpegFrameFetcher, FrameFetcher, VisualResult, run_visual_stage
+
+
+# 在日报的 stats_json 中附带缓存私有数据，不改库表，也不放入导出统计。
+_DAILY_CACHE_KEY = "_analysis_cache"
+
+# 提示词本身也是分析输入：改了提示词就该重新分析。
+_DIGEST_PROMPT_FINGERPRINT = hashlib.sha256(
+    "\x00".join([OVERVIEW_SYSTEM, OVERVIEW_PROMPT, TREND_SYSTEM, TREND_PROMPT]).encode("utf-8")
+).hexdigest()
+
+
+def _daily_analysis_fingerprint(
+    *,
+    date: str,
+    stats: dict[str, Any],
+    items: Sequence[dict[str, Any]],
+    history: Sequence[dict[str, Any]],
+    config: Config,
+) -> str:
+    """把“会影响当日分析结论的输入”压成一个稳定指纹。
+
+    只有统计、喂给模型的明细、趋势历史、模型/提示词设置都没变时，
+    才允许复用缓存的分析正文；任意一项变了都要重算，
+    否则会出现「数据或模型变了，日报结论还是旧的」。
+    """
+    payload = {
+        "version": 1,
+        "date": date,
+        "stats": stats,
+        "items": list(items),
+        "history": list(history),
+        "llm": {
+            "base_url": config.llm.base_url,
+            "digest_model": config.llm.digest_model,
+            "temperature": config.llm.temperature,
+        },
+        "digest": {
+            "include_trend": config.digest.include_trend,
+            "trend_days": config.digest.trend_days,
+            "merge_repeats": config.digest.merge_repeats,
+        },
+        "prompt": _DIGEST_PROMPT_FINGERPRINT,
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _daily_cache_metadata(cached: dict[str, Any] | None) -> dict[str, Any]:
+    stats = (cached or {}).get("stats")
+    metadata = stats.get(_DAILY_CACHE_KEY) if isinstance(stats, dict) else None
+    return metadata if isinstance(metadata, dict) else {}
 
 
 @dataclass
@@ -135,6 +196,7 @@ class DigestService:
             if ev.duration and ev.duration < self.config.digest.skip_under_sec:
                 summary.skipped += 1
                 continue
+            # 单条总结仍由用户显式全量重跑刷新；只有当日分析按输入失效。
             existing = None if force else self.store.get_video_digest(ev.bvid)
             if existing and existing.get("status") == "done":
                 summary.skipped += 1
@@ -303,18 +365,26 @@ class DigestService:
                     ev.duration = meta_duration
 
         stats = compute_stats(events, digests, self.tz, date)
+        stats_payload = stats.as_dict()
+        items = build_items_payload(events, digests, metas)
         history: list[dict[str, Any]] = []
         if self.config.digest.include_trend:
             history = self.store.recent_digest_tags(self.config.digest.trend_days, date)
+        fingerprint = _daily_analysis_fingerprint(
+            date=date, stats=stats_payload, items=items, history=history, config=self.config,
+        )
 
         cached = None if force else self.store.get_daily_digest(date)
-        if cached and cached.get("status") == "done" and cached.get("overview_md"):
+        cache_metadata = _daily_cache_metadata(cached)
+        if (cached and cached.get("status") == "done" and cached.get("overview_md")
+                and cache_metadata.get("fingerprint") == fingerprint):
             analysis = {
                 "overview_md": cached["overview_md"],
                 "themes": cached["themes"],
                 "insights": cached["insights"],
+                "highlights": cache_metadata.get("highlights") or [],
+                "ads_note": cache_metadata.get("ads_note") or "",
                 "trends": cached.get("trends") or {},
-                "stats": cached["stats"] or stats.as_dict(),
             }
         elif not self.config.llm.has_key:
             # 没有配模型时仍然要出一份“纯统计”的日报：接上历史记录就能用，
@@ -332,7 +402,6 @@ class DigestService:
             }
         else:
             await self._write_cache_cover(events, metas)
-            items = build_items_payload(events, digests, metas)
             async with self._resources() as (_bili, llm):
                 analyzer = DailyAnalyzer(llm)
                 result = await analyzer.analyze(
@@ -352,7 +421,14 @@ class DigestService:
             }
             self.store.save_daily_digest(date, {
                 "status": "done" if not result.error else "partial",
-                "stats": stats.as_dict(),
+                "stats": {
+                    **stats_payload,
+                    _DAILY_CACHE_KEY: {
+                        "fingerprint": fingerprint,
+                        "highlights": result.highlights,
+                        "ads_note": result.ads_note,
+                    },
+                },
                 "overview_md": result.overview_md,
                 "themes": result.themes,
                 "insights": result.insights,
@@ -365,7 +441,7 @@ class DigestService:
         vocab_mod.sync_labels(self.store)
         tag_map = self.store.tags_for_bvids(bvids)
         bundle = build_bundle(
-            date=date, stats=stats.as_dict(), events=events, digests=digests, metas=metas,
+            date=date, stats=stats_payload, events=events, digests=digests, metas=metas,
             analysis=analysis, tz=self.tz,
             cover_dir=self.config.cache_dir / "covers",
             inline_thumbnails=self.config.render.inline_thumbnails,
@@ -379,7 +455,7 @@ class DigestService:
         )
         return {
             "files": {k: str(v) for k, v in written.items()},
-            "stats": stats.as_dict(),
+            "stats": stats_payload,
             "items": len(bundle.items),
             # 供 Webhook 推送复用，避免再算一遍
             "analysis": analysis,

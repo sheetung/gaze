@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import binascii
 import hmac
 import json
@@ -288,20 +289,57 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+PBKDF2_ROUNDS = 200_000
+
+
 def _panel_token() -> str:
+    """环境变量里的明文口令（Docker / 脚本场景优先）。"""
     return os.getenv("GAZE_PANEL_TOKEN", "").strip()
 
 
+def _web_auth_settings() -> dict[str, Any]:
+    """读取 config.toml 里的 [web] 安全设置。"""
+    try:
+        raw = _read_raw_config()
+    except ConfigError:
+        return {}
+    web = raw.get("web") or {}
+    return web if isinstance(web, dict) else {}
+
+
+def _hash_password(password: str, salt_hex: str | None = None) -> tuple[str, str]:
+    salt = bytes.fromhex(salt_hex) if salt_hex else os.urandom(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, PBKDF2_ROUNDS)
+    return salt.hex(), digest.hex()
+
+
+def _password_matches(password: str, salt_hex: str, expected_hex: str) -> bool:
+    if not (password and salt_hex and expected_hex):
+        return False
+    try:
+        _, digest = _hash_password(password, salt_hex)
+    except ValueError:
+        return False
+    return hmac.compare_digest(digest, expected_hex)
+
+
+def _config_password_enabled() -> bool:
+    auth = _web_auth_settings()
+    return bool(auth.get("auth_enabled") and auth.get("auth_hash") and auth.get("auth_salt"))
+
+
 def _panel_auth_required() -> bool:
+    """需要口令：环境变量给了口令，或在设置里开启了口令，或强制要求。"""
+    if _panel_token() or _config_password_enabled():
+        return True
     publish_host = os.environ.get("GAZE_PUBLISH_HOST", "127.0.0.1").strip()
     return (publish_host not in {"127.0.0.1", "::1", "[::1]"}
             or os.environ.get("GAZE_REQUIRE_PANEL_AUTH", "").strip().lower() in {"1", "true", "yes", "on"})
 
 
 def _panel_authorized(headers: Any) -> bool:
-    token = _panel_token()
-    if not token:
-        return not _panel_auth_required()
+    if not _panel_auth_required():
+        return True
     scheme, _, value = headers.get("Authorization", "").partition(" ")
     if scheme.lower() != "basic" or not value:
         return False
@@ -309,9 +347,17 @@ def _panel_authorized(headers: Any) -> bool:
         username, sep, password = base64.b64decode(value, validate=True).partition(b":")
     except (binascii.Error, ValueError):
         return False
-    user_ok = hmac.compare_digest(username, b"gaze")
-    password_ok = hmac.compare_digest(password, token.encode("utf-8"))
-    return bool(sep) and user_ok and password_ok
+    if not sep or not hmac.compare_digest(username, b"gaze"):
+        return False
+    token = _panel_token()
+    if token:
+        return hmac.compare_digest(password, token.encode("utf-8"))
+    auth = _web_auth_settings()
+    try:
+        text = password.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return _password_matches(text, str(auth.get("auth_salt") or ""), str(auth.get("auth_hash") or ""))
 
 
 class AppState:
@@ -388,6 +434,10 @@ def _config_payload(cfg: Config) -> dict[str, Any]:
             # 哪些配置项正被环境变量覆盖（前端据此提示「该项由环境变量控制」）
             "env_overrides": _env_overrides_metadata(),
             "docker_managed": "GAZE_PUBLISH_HOST" in os.environ,
+            # 面板口令：开启状态 + 是否由环境变量接管（环境变量优先，界面不可改）
+            "auth_enabled": _panel_auth_required(),
+            "auth_from_env": bool(_panel_token()),
+            "auth_by_config": _config_password_enabled(),
         },
         "webhook": {
             "enabled": cfg.webhook.enabled,
@@ -450,6 +500,27 @@ def _write_config(raw: dict[str, Any]) -> None:
             pass
     with path.open("w", encoding="utf-8") as fh:
         fh.write(text)
+
+
+def _apply_auth(web: dict[str, Any], raw: dict[str, Any]) -> None:
+    """开启/关闭面板口令。开启时必须给新口令，避免写出一个永远登不进去的配置。"""
+    if _panel_token():
+        raise ConfigError("面板口令由环境变量 GAZE_PANEL_TOKEN 控制，请在部署环境中修改")
+    enabled = bool(web.get("auth_enabled"))
+    password = str(web.get("auth_password") or "")
+    section = raw.setdefault("web", {})
+    if not enabled:
+        section["auth_enabled"] = False
+        section.pop("auth_hash", None)
+        section.pop("auth_salt", None)
+        return
+    if len(password) < 6:
+        if not (section.get("auth_enabled") and section.get("auth_hash")):
+            raise ConfigError("启用口令时，请设置至少 6 位的新口令")
+        section["auth_enabled"] = True
+        return
+    salt, digest = _hash_password(password)
+    section.update({"auth_enabled": True, "auth_salt": salt, "auth_hash": digest})
 
 
 def _apply_settings(body: dict[str, Any], current: Config) -> dict[str, Any]:
@@ -516,6 +587,8 @@ def _apply_settings(body: dict[str, Any], current: Config) -> dict[str, Any]:
         put("web", "allow_lan", bool(web["allow_lan"]))
     if web.get("port"):
         put("web", "port", int(web["port"]))
+    if "auth_enabled" in web:
+        _apply_auth(web, raw)
 
     hook = body.get("webhook") or {}
     if hook:
@@ -1145,7 +1218,7 @@ def serve(host: str = "127.0.0.1", port: int = 8787, data_dir: str | None = None
     """启动面板；监听配置变化时会自动重启并重新绑定。"""
     global _DATA_DIR_OVERRIDE, _BOUND_HOST, _BOUND_PORT, _SUPERVISED
 
-    if _panel_auth_required() and not _panel_token():
+    if _panel_auth_required() and not (_panel_token() or _config_password_enabled()):
         raise SystemExit("GAZE_REQUIRE_PANEL_AUTH 已启用，但未设置 GAZE_PANEL_TOKEN")
 
     if data_dir:

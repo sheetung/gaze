@@ -806,6 +806,7 @@
             <button type="button" class="set-tab on" data-stab="basic">基础配置</button>
             <button type="button" class="set-tab" data-stab="digest">采样与日报</button>
             <button type="button" class="set-tab" data-stab="network">面板与推送</button>
+            <button type="button" class="set-tab" data-stab="security">安全</button>
             <button type="button" class="set-tab" data-stab="about">关于</button>
           </div>
           <div class="set-savebar">
@@ -968,6 +969,33 @@
               <button id="btnHookTest">发送测试消息</button>
               <span id="hookTestMsg" class="muted" style="font-size:12.5px"></span>
             </div>
+          </div>
+        </div>
+
+        <div class="set-group" data-sgroup="security">
+          <div class="set-sec">
+            <h2>面板安全</h2>
+            <div class="desc">给面板加一道登录口令。开启后，用浏览器或飞牛 App 打开都要先输入用户名 <code>gaze</code> 和口令。</div>
+            <div class="fields">
+              <div class="f"><label>登录口令</label><div class="ctl">
+                <label class="switch"><input type="checkbox" id="authEnabled">
+                  <span class="track"></span><span>打开面板需要登录</span></label>
+                <div class="hint" id="authStatus"></div></div></div>
+              <div class="f" id="authPwRow"><label>设置新口令</label><div class="ctl">
+                <input type="password" id="authPassword" autocomplete="new-password"
+                       placeholder="至少 6 位，留空表示不修改">
+                <div class="hint">口令保存为加盐哈希，不会明文写进配置文件；用户名固定为 <code>gaze</code>。</div>
+              </div></div>
+              <div class="f" id="authPw2Row"><label>再输一次</label><div class="ctl">
+                <input type="password" id="authPassword2" autocomplete="new-password">
+                <div class="hint">两次输入需一致，防止手滑。</div>
+              </div></div>
+            </div>
+            <div class="warn" style="margin-top:14px">
+              口令通过 HTTP Basic 传输，<b>明文 HTTP 下不作为加密手段</b>。只在家用局域网使用足够；
+              若要经公网访问，请在前面套一层 HTTPS 反向代理。
+            </div>
+            <div class="hint" id="authEnvNote" style="margin-top:10px"></div>
           </div>
         </div>
 
@@ -1970,6 +1998,15 @@ function fillSettings(c){
     ? "已配置（末 4 位 "+h.secret.tail+"），留空不修改"
     : "钉钉/飞书机器人开了「加签」才需要填";
   var w=c.web||{};
+  $("authEnabled").checked=!!w.auth_enabled;
+  $("authEnabled").disabled=!!w.auth_from_env;
+  $("authPassword").value="";$("authPassword2").value="";
+  $("authStatus").textContent = w.auth_from_env
+    ? "已由环境变量开启，界面不可修改"
+    : (w.auth_enabled ? "已开启：打开面板需要登录" : "未开启：同网段设备可直接打开面板");
+  $("authEnvNote").textContent = w.auth_from_env
+    ? "当前口令来自部署环境变量 GAZE_PANEL_TOKEN，如需修改请改部署配置。"
+    : "";
   $("allowLan").checked=!!w.allow_lan;
   $("webPort").value=w.port||8787;
   var locked = (w.env_overrides||[]).filter(function(row){return row.active && row.section==="web";});
@@ -2011,12 +2048,19 @@ function saveSettings(){
       scene_detect:$("sceneDetect").checked},
     digest:{window:$("window").value,max_videos_per_day:parseInt($("maxVideos").value,10)||60,
       include_trend:$("includeTrend").checked},
-    web:{allow_lan:$("allowLan").checked, port:parseInt($("webPort").value,10)||8787},
+    web:{allow_lan:$("allowLan").checked, port:parseInt($("webPort").value,10)||8787,
+      auth_enabled:$("authEnabled").checked, auth_password:$("authPassword").value},
     webhook:{enabled:$("hookEnabled").checked, url:$("hookUrl").value.trim(),
       format:$("hookFormat").value, mode:$("hookMode").value,
       secret:$("hookSecret").value, report_url:$("hookReportUrl").value.trim()}
   };
   if($("allowLan").disabled) delete body.web.allow_lan;
+  if($("authEnabled").disabled) delete body.web.auth_enabled;
+  // 开启口令时前端先校验两次输入，避免把服务端的校验错误当成保存失败
+  if(body.web.auth_enabled && body.web.auth_password){
+    if(body.web.auth_password.length<6){ $("saveMsg").textContent="口令至少 6 位"; return; }
+    if(body.web.auth_password!==$("authPassword2").value){ $("saveMsg").textContent="两次输入的口令不一致"; return; }
+  }
   if($("webPort").disabled) delete body.web.port;
   $("saveMsg").textContent="保存中…";
   api("/api/config",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})

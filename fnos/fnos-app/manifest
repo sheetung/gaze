@@ -1,5 +1,5 @@
 appname=com.gaze
-version=0.3.16
+version=0.3.17
 display_name=观己 Gaze
 desc=把 B站观看记录变成每日回顾与个人画像。日报含单条总结、整体分析、时间戳章节与主题标签，数据只存本地。
 source=thirdparty
@@ -16,4 +16,4 @@ ctl_stop=true
 service_port=${wizard_port}
 checkport=true
 disable_authorization_path=true
-changelog=0.3.16：趋势页「自定义」改为弹出日历选范围，选完按钮上直接显示日期范围。0.3.15：趋势页顶部新增统计区间
+changelog=0.3.17：顶栏按钮统一为「生成」，去掉多余表述。0.3.16：趋势页「自定义」改为弹出日历选范围

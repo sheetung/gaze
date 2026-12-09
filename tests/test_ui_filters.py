@@ -34,3 +34,16 @@ def test_click_handler_filters_in_place_without_scroll_jump():
     # 以筛选栏为锚点恢复位置，避免跳回顶部
     assert "getBoundingClientRect().top" in html
     assert "window.scrollBy(0, delta)" in html
+
+
+def test_generate_button_label_is_short():
+    """顶栏按钮统一叫「生成」，不再出现「生成 / 批量…」。"""
+    import pathlib
+
+    root = pathlib.Path(__file__).resolve().parents[1]
+    ui = (root / "gaze" / "web" / "ui.html").read_text(encoding="utf-8")
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    for text in (ui, readme):
+        assert "生成 / 批量" not in text
+        assert "批量…" not in text
+    assert '<button id="btnBatch" class="primary"' in ui

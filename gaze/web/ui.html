@@ -1536,7 +1536,8 @@ function loadTrendStats(){
   });
 }
 
-function fmtDur(mins){
+/* 趋势页用：返回展示用字符串（Hero 用的是 fmtDur，返回 {v,u}，两者不能同名） */
+function fmtDurText(mins){
   var m = Math.round(mins || 0);
   if (m < 60) return m + " 分钟";
   var h = Math.floor(m / 60), rest = m % 60;
@@ -1561,9 +1562,9 @@ function trendKpis(data, summary){
   };
   return '<div class="kpi-row">' +
     card("有记录天数", days + " 天", "所选区间内") +
-    card("总时长", fmtDur(total), "所选区间合计") +
-    card("日均", fmtDur(avg), "按有记录的日子平均") +
-    card("单日峰值", fmtDur(peak), "最高的一天") +
+    card("总时长", fmtDurText(total), "所选区间合计") +
+    card("日均", fmtDurText(avg), "按有记录的日子平均") +
+    card("单日峰值", fmtDurText(peak), "最高的一天") +
     '</div>';
 }
 
@@ -1733,7 +1734,7 @@ function bindHeatmap(){
     var head = dt.getFullYear() + " 年 " + (dt.getMonth() + 1) + " 月 " + dt.getDate() + " 日 " + names[(dt.getDay() + 6) % 7];
     var body = rec
       ? '<div class="tctip-row"><span>视频</span><span>' + rec.videos + ' 条</span></div>' +
-        '<div class="tctip-row"><span>总时长</span><span>' + fmtDur(rec.minutes) + '</span></div>'
+        '<div class="tctip-row"><span>总时长</span><span>' + fmtDurText(rec.minutes) + '</span></div>'
       : '<div class="tctip-row"><span>视频</span><span>无记录</span></div>';
     tip.innerHTML = '<b>' + head + '</b>' + body;
     tip.hidden = false;
@@ -1767,7 +1768,7 @@ function trendTable(list){
   list.forEach(function(d){
     var pct = Math.max(2, Math.round((d.minutes || 0) / max * 100));
     html += '<tr class="trow" data-date="' + esc(d.date) + '" style="cursor:pointer">' +
-      '<td>' + esc(d.date) + '</td><td>' + d.videos + '</td><td>' + fmtDur(d.minutes) + '</td>' +
+      '<td>' + esc(d.date) + '</td><td>' + d.videos + '</td><td>' + fmtDurText(d.minutes) + '</td>' +
       '<td><div class="tbar"><i style="width:' + pct + '%"></i></div></td>' +
       '<td>' + d.summarized + '</td></tr>';
   });
@@ -1777,7 +1778,7 @@ function trendTable(list){
 function trendTipHtml(d){
   return '<b>' + esc(d.date) + '</b>' +
     '<div class="tctip-row"><span>条数</span><span>' + d.videos + ' 条</span></div>' +
-    '<div class="tctip-row"><span>时长</span><span>' + fmtDur(d.minutes) + '</span></div>' +
+    '<div class="tctip-row"><span>时长</span><span>' + fmtDurText(d.minutes) + '</span></div>' +
     '<div class="tctip-row"><span>已总结</span><span>' + d.summarized + ' 条</span></div>' +
     '<div class="tctip-row"><span>日报</span><span>' + (d.has_digest ? "已生成" : "未生成") + '</span></div>';
 }

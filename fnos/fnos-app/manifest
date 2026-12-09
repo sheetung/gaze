@@ -1,5 +1,5 @@
 appname=com.gaze
-version=0.3.18
+version=0.3.19
 display_name=观己 Gaze
 desc=把 B站观看记录变成每日回顾与个人画像。日报含单条总结、整体分析、时间戳章节与主题标签，数据只存本地。
 source=thirdparty
@@ -16,4 +16,4 @@ ctl_stop=true
 service_port=${wizard_port}
 checkport=true
 disable_authorization_path=true
-changelog=0.3.18：纳入 UI 设计规范与项目对比文档，登录页按规范重做样式，指标卡等高、数字统一等宽；新增三端 token 一致性测试。0.3.17：顶栏按钮改为「生成」
+changelog=0.3.19：修复日报顶部「估算观看时长」空白（函数重名相互覆盖），并加测试防止再次出现。0.3.18：纳入 UI 设计规范，登录页按规范重做

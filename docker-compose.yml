@@ -1,14 +1,10 @@
 services:
   gaze:
-    build:
-      context: .
-      # 构建期代理（用于 apt / pip）；值来自同目录 .env
-      args:
-        HTTP_PROXY: ${HTTP_PROXY:-}
-        HTTPS_PROXY: ${HTTPS_PROXY:-}
-        http_proxy: ${http_proxy:-}
-        https_proxy: ${https_proxy:-}
-    image: gaze:latest
+    # 官方多架构镜像（linux/amd64 + linux/arm64），由 GitHub Actions 在打 tag 时构建。
+    # 想固定版本就把 GAZE_IMAGE_TAG 设成 v0.3.23 这样的 tag；默认跟随 latest。
+    image: ghcr.io/sheetung/gaze:${GAZE_IMAGE_TAG:-latest}
+    # 不需要本地构建：docker compose up -d 会直接拉这个镜像。
+    # 要自己改代码构建，用 docker-compose.build.yml（见 README「本地构建镜像」）。
     container_name: gaze
     restart: unless-stopped
     ports:

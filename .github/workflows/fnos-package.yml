@@ -35,15 +35,30 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: 计算镜像标签
+        id: tags
+        run: |
+          set -euo pipefail
+          TAGS="${IMAGE}:latest"$'\n'"${IMAGE}:${GITHUB_SHA}"
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            # 打 tag 时额外推一个可固定引用的版本标签，例如 :v0.3.23
+            TAGS="${TAGS}"$'\n'"${IMAGE}:${GITHUB_REF_NAME}"
+          fi
+          {
+            echo "list<<TAGS_EOF"
+            echo "$TAGS"
+            echo "TAGS_EOF"
+          } >> "$GITHUB_OUTPUT"
+          echo "本次推送的标签："
+          echo "$TAGS"
+
       - name: 构建多架构镜像
         uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: |
-            ${{ env.IMAGE }}:latest
-            ${{ env.IMAGE }}:${{ github.sha }}
+          tags: ${{ steps.tags.outputs.list }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 

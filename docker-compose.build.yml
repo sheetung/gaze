@@ -1,0 +1,16 @@
+# 本地构建覆盖文件（开发用）。
+#
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+#
+# 基础文件仍然写死 image: ghcr.io/sheetung/gaze:latest，
+# 这里补上 build，于是构建产物会以同一个名字打到本地，运行不受影响。
+services:
+  gaze:
+    build:
+      context: .
+      # 构建期代理（用于 apt / pip）；值来自同目录 .env
+      args:
+        HTTP_PROXY: ${HTTP_PROXY:-}
+        HTTPS_PROXY: ${HTTPS_PROXY:-}
+        http_proxy: ${http_proxy:-}
+        https_proxy: ${https_proxy:-}

@@ -51,19 +51,28 @@
 
 ### Docker（推荐）
 
-```bash
-# 1) 克隆仓库
-git clone https://github.com/sheetung/gaze.git
-cd gaze
+**不用克隆仓库，也不用本地构建**——直接拉官方镜像（`linux/amd64` + `linux/arm64`）：
 
-# 2) 复制一份本地配置（.env 已被 .gitignore 忽略，不会进仓库）
+```bash
+mkdir gaze && cd gaze
+curl -fsSLO https://raw.githubusercontent.com/sheetung/gaze/main/docker-compose.yml
+curl -fsSLO https://raw.githubusercontent.com/sheetung/gaze/main/.env.example
 cp .env.example .env
 
-# 3) 启动（首次会自动创建 ./config 与 ./data）
-docker compose up -d --build
+docker compose up -d          # 会从 ghcr.io 拉镜像，首次自动创建 ./config 与 ./data
 
-# 4) 打开 http://127.0.0.1:8787，在「设置」里填写 B 站 Cookie。模型可稍后配置。
+# 打开 http://127.0.0.1:8787，在「设置」里填写 B 站 Cookie。模型可稍后配置。
 ```
+
+镜像来自 `ghcr.io/sheetung/gaze`，三种标签：
+
+| 标签 | 含义 | 什么时候用 |
+| --- | --- | --- |
+| `latest` | 最近一次 tag 发布 | 跟新版（默认） |
+| `v0.3.23` | 固定版本 | 想要稳定、不被新版本影响 |
+| `<commit sha>` | 某次提交 | 排查问题时对齐 |
+
+固定版本在 `.env` 里加一行即可：`GAZE_IMAGE_TAG=v0.3.23`。
 
 > 第 2 步可以先不动 `.env`：默认只发布到 `127.0.0.1`，不需要密码。
 > 要换端口或开放局域网时，改 `.env` 里的 `GAZE_HOST_PORT` / `GAZE_PUBLISH_HOST` 再 `docker compose up -d`。
@@ -96,33 +105,41 @@ ssh -L 8787:127.0.0.1:8787 用户名@NAS地址
 代码更新后，**数据不会丢**——数据库和配置都在宿主机的 `./data` 与 `./config` 目录里，容器只是被替换。
 
 ```bash
-# 1) 拉取新代码
-git pull
+# 1) 拉新镜像并重启容器（用官方镜像时的标准动作）
+docker compose pull
+docker compose up -d
 
-# 2) 重新构建镜像并重启容器（最常用）
-docker compose up -d --build
-
-# 3) 看有没有起来 / 看日志
+# 2) 看有没有起来 / 看日志
 docker compose ps
 docker compose logs -f --tail=100 gaze
 ```
 
 按改动类型选命令：
 
-| 改了什么 | 该执行 | 说明 |
+| 想做什么 | 该执行 | 说明 |
 | --- | --- | --- |
-| 只是业务代码 | `docker compose up -d --build` | 增量构建，最快 |
-| `pyproject.toml` 依赖变了 / 基础镜像要更新 | `docker compose build --pull --no-cache && docker compose up -d` | 忽略层缓存并拉新基础镜像 |
-| `docker-compose.yml` 改了（端口、挂载、环境变量） | `docker compose up -d` | Compose 会按新配置重建容器，端口映射随之变化 |
-| 只想重启，不重建 | `docker compose restart gaze` | 秒级，不改镜像 |
-| 完全重来（镜像残留奇怪问题） | `docker compose down && docker compose up -d --build` | `down` **不会**删除 `./data` |
+| 升级到新版本 | `docker compose pull && docker compose up -d` | 镜像从 ghcr 拉，秒级完成，不占本地构建时间 |
+| 固定到某个版本 | `.env` 里 `GAZE_IMAGE_TAG=v0.3.23` 后同上 | 之后 `pull` 不会跟随 latest |
+| `docker-compose.yml` 改了（端口、挂载、环境变量） | `docker compose up -d` | Compose 按新配置重建容器，端口映射随之变化 |
+| 只想重启 | `docker compose restart gaze` | 秒级，不改镜像 |
+| 改了代码，想跑自己那份 | 见下方「本地构建镜像」 | 需要 `--build` |
 
 几个要注意的点：
 
 - **别加 `-v`**：`docker compose down -v` 会删掉声明过的数据卷，如果你的数据放在具名 volume 里就等于清库。本项目数据直接挂在宿主机目录，`down` 本身是安全的。
 - **升级前备份一下更稳**：`cp -r data data.bak-$(date +%Y%m%d)`。
 - **镜像旧了占空间**：`docker image prune -f` 清掉悬空镜像（不会动正在用的）。
-- 如果你的镜像是从 registry 拉的（把 `build: .` 换成 `image: 某仓库/gaze:x.y`），那更新用 `docker compose pull && docker compose up -d`，不要用 `--build`。
+- 本项目默认就是从 registry 拉镜像，所以更新用 `pull` 而不是 `--build`——`--build` 会在本地重新编译，慢且没必要。
+
+### 本地构建镜像（改代码时）
+
+仓库里默认的 `docker-compose.yml` **只有 `image:`，没有 `build:`**，所以 `docker compose up -d` 不会在本地构建。想用自己的代码构建，叠加一份 override：
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+```
+
+`docker-compose.build.yml` 负责补上 `build:` 和构建期代理参数；不传 `-f` 就不会触发本地构建。
 
 > 飞牛 fnOS 原生应用（`.fpk`）：见 [fnos/README.md](fnos/README.md)。
 

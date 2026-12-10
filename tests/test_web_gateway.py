@@ -54,6 +54,26 @@ def test_duplicate_identity_rejected(key, value):
     assert request.response[0] in (401, 403)
 
 
+def test_authorized_regular_account_can_open_and_use_api(monkeypatch, tmp_path):
+    monkeypatch.setenv('GAZE_CONFIG_PATH', str(tmp_path / 'config.toml'))
+    allowed = tmp_path / 'gateway-users'
+    headers = {'X-Trim-Userid': '1001', 'X-Trim-Isadmin': 'false', 'X-Trim-Username': 'reader'}
+    for names, expected in [(None, 403), ('reader2\n', 403), ('reader\n', 200), ('', 403)]:
+        if names is not None:
+            allowed.write_text(names, encoding='utf-8')
+        req = Request(PREFIX + '/api/job', headers)
+        req.do_GET()
+        assert req.response[0] == expected
+    allowed.write_text('reader\n', encoding='utf-8')
+    req = Request(PREFIX, headers)
+    req.do_GET()
+    assert req.response == (302, PREFIX + '/')
+    req = Request(PREFIX + '/api/job', headers)
+    req.headers['X-Trim-Username'] = 'other'
+    req.do_GET()
+    assert req.response[0] == 403
+
+
 def test_entry_health_and_transport_boundary(monkeypatch):
     monkeypatch.setattr(app, '_panel_authorized', lambda headers: False)
     for path in (PREFIX, PREFIX + '/login'):

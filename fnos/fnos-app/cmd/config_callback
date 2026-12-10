@@ -1,3 +1,23 @@
 #!/bin/bash
-# 应用内保存设置，无需通过 fnOS 向导重启服务。
-exit 0
+set -eu
+umask 077
+: "${wizard_gaze_users?未收到观己授权设置}"
+exec /var/apps/python312/target/bin/python3 - <<'PYTHON'
+import os
+from pathlib import Path
+import tempfile
+
+path = Path(os.environ['TRIM_PKGETC']) / 'gateway-users'
+raw = os.environ['wizard_gaze_users']
+names = sorted(set(raw.replace('，', ',').replace(',', ' ').split()))
+if len(raw) > 4096 or any(len(name) > 128 or any(not c.isprintable() for c in name) for name in names):
+    Path(os.environ['TRIM_TEMP_LOGFILE']).write_text('飞牛账号列表无效。', encoding='utf-8')
+    raise SystemExit(1)
+with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as tmp:
+    tmp.write('\n'.join(names) + '\n')
+    staged = Path(tmp.name)
+try:
+    staged.replace(path)
+finally:
+    staged.unlink(missing_ok=True)
+PYTHON

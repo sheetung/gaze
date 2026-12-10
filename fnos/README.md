@@ -1,18 +1,18 @@
 # 观己 · fnOS 原生应用包
 
-从 0.4.0 起，以 **fnOS 管理员**登录，打开桌面「观己 Gaze」，或在同一系统域名访问 `/app/com.gaze`。独立端口及旧书签不再可用；无需端口转发。Docker 和独立 Python 部署不受影响。
+管理员和获授权的普通账号均可打开桌面「观己 Gaze」，或在同一系统域名访问 `/app/com.gaze`。独立端口及旧书签不再可用；无需端口转发。Docker 和独立 Python 部署不受影响。
 
 ## 安装、升级和卸载
 
-1. 本包保留最低系统版本 **fnOS 1.2.1200**。在应用中心安装依赖应用 `python312`，再手动安装 `.fpk`。安装向导只说明访问方式，不收集端口或密码。
-2. 用管理员入口打开设置，配置 B 站、大模型和推送。普通用户不可见该入口，直接请求也不能访问业务接口。
+1. 本包保留最低系统版本 **fnOS 1.2.1200**。在应用中心安装依赖应用 `python312`，再手动安装 `.fpk`。安装向导不收集端口或密码。
+2. 在应用中心的观己设置中填写允许访问的飞牛登录用户名（多个用逗号隔开），并在应用访问权限中给这些账号显示入口。授权一次后，用日常账号点桌面「观己」即可，不用另输口令。授权账号共享同一份观看记录和设置。
 3. 覆盖升级保留 `$TRIM_PKGVAR/data` 和 `$TRIM_PKGETC/config.toml`，不再使用旧 `port.conf`。卸载默认保留数据；明确选择删除才清理，建议先备份上述两处。
 
 ## 入口和运行环境
 
-- `fnos-app/app/ui/config` 声明一个 `iframe` 入口，`gatewayPrefix` / `url` 均为 `/app/com.gaze`，`gatewaySocket=app.sock`，`allUsers=false` 且 `control.accessPerm=readonly`。
+- `fnos-app/app/ui/config` 声明一个 `iframe` 入口，`gatewayPrefix` / `url` 均为 `/app/com.gaze`，`gatewaySocket=app.sock`，`allUsers=false` 且 `control.accessPerm=editable`。
 - `cmd/main` 用专用包用户 `gaze` 启动 `python3 -m gaze.cli serve`，导出 `GAZE_GATEWAY_SOCKET=$TRIM_APPDEST/app.sock`；只监听 Unix socket，不绑定 TCP。`python312` 提供解释器，应用代码与 Python 依赖在 `target/gaze` 和 `target/lib`，不需要 Docker。
-- fnOS 网关校验 NAS 登录态；观己在 Unix socket 上检查管理员身份。不要把 socket 公开给任意本机用户或其他代理，不要用 `chmod 666/777` 排错。
+- fnOS 网关校验 NAS 登录态；观己在 Unix socket 上检查管理员或用户名授权名单。不要把 socket 公开给任意本机用户或其他代理，不要用 `chmod 666/777` 排错。
 - 版本说明：官方为 `TRIM_SYS_TIMEZONE` 指定 fnOS 1.2.1200；统一网关文档未单列其最低系统版本，也未指定网关 worker 的用户或组。本包沿用原有版本下限，不将其当作真机验证结论。
 
 ## 验证与排错
@@ -25,7 +25,7 @@
    ```
 
    正常返回 `{"ok":true}`。若 socket 不存在，检查 `python312`、应用日志和 `target` 的包用户写权限。
-3. 用管理员从**实际 fnOS 桌面**打开页面、保存设置；再用普通用户确认入口不可见且访问业务接口被拒绝。若本地健康检查成功而系统入口报 502，核对网关注册、worker 身份、目录遍历权限和 socket ACL；只能授权经核实的系统网关身份。Linux/Docker 本地探针不能替代这一步。
+3. 在**实际 fnOS 桌面**用已授权的普通账号打开页面、保存设置，再确认未授权账号访问业务接口被拒绝。若本地健康检查成功而系统入口报 502，核对网关注册、worker 身份、目录遍历权限和 socket ACL；只能授权经核实的系统网关身份。Linux/Docker 本地探针不能替代这一步。
 
 ## 开发、签名与打包
 
@@ -47,4 +47,4 @@ python fnos/release.py --fnpack /path/to/fnpack --key /private/developer.key --c
 
 公开仓库的工作流不接触签名私钥，只用 `fnpack build --nosign` 生成供手动安装测试的包。正式签名由发布者在可信环境完成；如已准备好代码与依赖，也可直接运行 `fnpack build --key /private/developer.key --cert /private/developer.crt --directory fnos/fnos-app`。
 
-官方参考：[统一网关](https://developer.fnnas.com/docs/core-concepts/gateway-registration/) · [管理员入口](https://developer.fnnas.com/docs/core-concepts/app-entry/) · [Manifest](https://developer.fnnas.com/docs/core-concepts/manifest/) · [Python 运行时](https://developer.fnnas.com/docs/core-concepts/runtime/) · [生命周期](https://developer.fnnas.com/docs/core-concepts/framework/) · [环境变量](https://developer.fnnas.com/docs/core-concepts/environment-variables/)
+官方参考：[统一网关](https://developer.fnnas.com/docs/core-concepts/gateway-registration/) · [应用入口](https://developer.fnnas.com/docs/core-concepts/app-entry/) · [Manifest](https://developer.fnnas.com/docs/core-concepts/manifest/) · [Python 运行时](https://developer.fnnas.com/docs/core-concepts/runtime/) · [生命周期](https://developer.fnnas.com/docs/core-concepts/framework/) · [环境变量](https://developer.fnnas.com/docs/core-concepts/environment-variables/)

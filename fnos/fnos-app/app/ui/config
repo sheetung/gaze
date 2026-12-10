@@ -9,7 +9,7 @@
       "gatewaySocket": "app.sock",
       "url": "/app/com.gaze",
       "allUsers": false,
-      "control": { "accessPerm": "readonly" }
+      "control": { "accessPerm": "editable" }
     }
   }
 }

@@ -65,7 +65,7 @@ def _header_values(headers: Any, name: str) -> list[str]:
     return list(raw) if isinstance(raw, (list, tuple)) else [str(raw)]
 
 
-def _gateway_admin_status(headers: Any) -> tuple[int | None, str]:
+def _gateway_access_status(headers: Any) -> tuple[int | None, str]:
     """Validate fnOS gateway identity headers.
 
     Only called for requests accepted on the Unix socket. A duplicate or
@@ -75,9 +75,19 @@ def _gateway_admin_status(headers: Any) -> tuple[int | None, str]:
     uids = _header_values(headers, "X-Trim-Userid")
     if len(uids) != 1 or not uids[0].isascii() or not uids[0].isdecimal():
         return 401, "请从 fnOS 应用入口登录后访问"
-    if _header_values(headers, "X-Trim-Isadmin") != ["true"]:
-        return 403, "仅 NAS 管理员可访问本面板"
-    return None, ""
+    roles = _header_values(headers, "X-Trim-Isadmin")
+    if roles == ["true"]:
+        return None, ""
+    if roles != ["false"]:
+        return 403, "飞牛账号身份无法确认"
+    try:
+        allowed = _config_path().with_name("gateway-users").read_text(encoding="utf-8").split()
+    except (OSError, UnicodeError):
+        allowed = []
+    names = _header_values(headers, "X-Trim-Username")
+    if len(names) == 1 and names[0] in allowed:
+        return None, ""
+    return 403, "此飞牛账号尚未获得观己访问权限"
 
 
 
@@ -1067,9 +1077,9 @@ class Handler(BaseHTTPRequestHandler):
     def gateway_mode(self) -> bool:
         return bool(getattr(getattr(self, "server", None), "gateway_mode", False))
 
-    def _require_gateway_admin(self) -> bool:
-        """fnOS authenticates the session. The single watch history is admin-only."""
-        code, message = _gateway_admin_status(self.headers)
+    def _require_gateway_access(self) -> bool:
+        """fnOS authenticates the session. The shared history is restricted to authorized accounts."""
+        code, message = _gateway_access_status(self.headers)
         if code is None:
             return True
         self._error(message, code)
@@ -1190,7 +1200,7 @@ class Handler(BaseHTTPRequestHandler):
             if not path:
                 self._error("未找到", 404)
                 return
-            if not self._require_gateway_admin():
+            if not self._require_gateway_access():
                 return
             if parsed.path == GATEWAY_PREFIX or path in ("/login", "/login.html"):
                 self._redirect(GATEWAY_PREFIX + "/")
@@ -1372,7 +1382,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         path = route
         if self.gateway_mode:
-            if not self._require_gateway_admin():
+            if not self._require_gateway_access():
                 return
             if path in ("/api/login", "/api/logout"):
                 self._error("登录与退出由 fnOS 管理", 405)

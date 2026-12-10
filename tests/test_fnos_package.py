@@ -24,7 +24,7 @@ def test_gateway_is_only_desktop_entry():
     entry = entries[manifest['desktop_applaunchname']]
     assert entry['gatewayPrefix'] == entry['url'] == '/app/com.gaze'
     assert entry['gatewaySocket'] == 'app.sock' and 'port' not in entry
-    assert entry['allUsers'] is False and entry['control']['accessPerm'] == 'readonly'
+    assert entry['allUsers'] is False and entry['control']['accessPerm'] == 'editable'
     wizard = json.loads((PKG/'wizard/install').read_text('utf-8'))
     assert all(item['type'] == 'tips' for step in wizard for item in step['items'])
     main = (PKG/'cmd/main').read_text('utf-8')

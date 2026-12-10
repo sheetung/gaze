@@ -1571,6 +1571,27 @@ def _unlink_same_socket(path: Path, owned: os.stat_result) -> None:
         path.unlink()
 
 
+def _check_gateway_directory(parent: os.stat_result) -> None:
+    import grp
+    import pwd
+
+    uid = os.geteuid()
+    trusted = parent.st_uid in (0, uid) and not parent.st_mode & stat.S_IWOTH
+    if trusted and parent.st_mode & stat.S_IWGRP:
+        # fnOS gives the gaze account AppUsers as its primary group. Only the
+        # dedicated package group declared in config/privilege may also write.
+        try:
+            trusted = (pwd.getpwuid(uid).pw_name == "gaze"
+                       and grp.getgrnam("gaze").gr_gid == parent.st_gid
+                       and parent.st_gid in {os.getegid(), *os.getgroups()})
+        except KeyError:
+            trusted = False
+    if not trusted:
+        raise SystemExit(f"网关 socket 目录权限不受信任：mode={stat.S_IMODE(parent.st_mode):04o} "
+                         f"uid={parent.st_uid} gid={parent.st_gid}，服务 uid={uid}。"
+                         "仅允许 root 或包用户拥有目录，组写权限仅限 gaze 专用组。")
+
+
 def _serve_gateway(socket_path: str) -> None:
     # The package directory is trusted. Lock its inode across stale cleanup, bind
     # and serving so a concurrent start cannot unlink another instance's socket.
@@ -1582,9 +1603,7 @@ def _serve_gateway(socket_path: str) -> None:
     path = Path(socket_path)
     directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        parent = os.fstat(directory)
-        if parent.st_mode & 0o022 or parent.st_uid not in (0, os.geteuid()):
-            raise SystemExit("网关 socket 必须位于受信任用户拥有且不可由其他用户写入的目录")
+        _check_gateway_directory(os.fstat(directory))
         fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
             existing = path.lstat()

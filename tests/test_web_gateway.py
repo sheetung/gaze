@@ -80,6 +80,32 @@ def test_invalid_socket_env_never_falls_back_to_tcp(monkeypatch, invalid):
         app.serve()
 
 
+@pytest.mark.skipif(app._GATEWAY_SERVER_CLASS is None, reason='requires Unix account groups')
+@pytest.mark.parametrize('mode,owner,group,groups,allowed', [
+    (0o775, 965, 961, [901, 961], True),
+    (0o775, 965, 901, [901, 961], False),
+    (0o775, 965, 961, [901], False),
+    (0o777, 965, 961, [901, 961], False),
+    (0o775, 999, 961, [901, 961], False),
+    (0o755, 0, 901, [901, 961], True),
+])
+def test_fnos_gateway_directory_permissions(monkeypatch, mode, owner, group, groups, allowed):
+    import grp
+    import pwd
+
+    monkeypatch.setattr(os, 'geteuid', lambda: 965)
+    monkeypatch.setattr(os, 'getegid', lambda: 901)
+    monkeypatch.setattr(os, 'getgroups', lambda: groups)
+    monkeypatch.setattr(pwd, 'getpwuid', lambda uid: SimpleNamespace(pw_name='gaze'))
+    monkeypatch.setattr(grp, 'getgrnam', lambda name: SimpleNamespace(gr_gid=961))
+    parent = SimpleNamespace(st_mode=mode, st_uid=owner, st_gid=group)
+    if allowed:
+        app._check_gateway_directory(parent)
+    else:
+        with pytest.raises(SystemExit, match='网关 socket 目录权限不受信任'):
+            app._check_gateway_directory(parent)
+
+
 def _get(path, route, headers):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(3)

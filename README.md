@@ -6,7 +6,7 @@
 
 单条总结 → 每日回顾 → 长期画像 · 词表自己长 · 本地运行 · 只读访问
 
-![Version](https://img.shields.io/badge/version-0.3.25-fb5c8d?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.3.26-fb5c8d?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![Deps](https://img.shields.io/badge/运行时依赖-httpx%20%2B%20tzdata-fb5c8d?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-0f9d76?style=flat-square)
@@ -62,7 +62,7 @@ docker compose up -d
 
 打开 `http://127.0.0.1:8787`，在「设置」里填写 B 站 Cookie。模型可稍后配置。
 
-镜像默认跟随 `ghcr.io/sheetung/gaze:latest`。要固定版本，在 `.env` 里设 `GAZE_IMAGE_TAG=v0.3.25`。
+镜像默认跟随 `ghcr.io/sheetung/gaze:latest`。要固定版本，在 `.env` 里设 `GAZE_IMAGE_TAG=v0.3.26`。
 
 > `.env` 可以先不动：默认只发布到 `127.0.0.1`，不需要密码。要换端口或开放局域网，改 `GAZE_HOST_PORT` / `GAZE_PUBLISH_HOST` 后 `docker compose up -d`。
 > 不需要手动准备 `config.toml`，配置目录会自动创建。想启动前预置：`mkdir -p config && cp config.example.toml config/config.toml`
@@ -98,7 +98,7 @@ docker compose logs -f --tail=100 gaze
 | 想做什么 | 该执行 |
 | --- | --- |
 | 升级到新版本 | `docker compose pull && docker compose up -d` |
-| 固定到某个版本 | `.env` 里设 `GAZE_IMAGE_TAG=v0.3.25`，再同上 |
+| 固定到某个版本 | `.env` 里设 `GAZE_IMAGE_TAG=v0.3.26`，再同上 |
 | 改了 compose（端口、挂载、环境变量） | `docker compose up -d` |
 | 只想重启 | `docker compose restart gaze` |
 

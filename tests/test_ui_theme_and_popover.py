@@ -1,0 +1,49 @@
+"""深色模式滚动条、主题图标动画、自定义区间浮层随滚动关闭。"""
+
+import pathlib
+import re
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+UI = (ROOT / "gaze" / "web" / "ui.html").read_text(encoding="utf-8")
+
+
+def test_scrollbar_colors_are_per_theme_tokens():
+    # 明暗两套各自定义，不能再靠 --text 的透明度糊过去
+    assert UI.count("--sb-thumb:") == 2
+    assert UI.count("--sb-thumb-hover:") == 2
+    assert "scrollbar-color:var(--sb-thumb) transparent" in UI
+    assert "background:var(--sb-thumb)" in UI
+    assert "background:var(--sb-thumb-hover)" in UI
+    # 深色用浅色条
+    assert "rgba(241,245,249,.30)" in UI
+    assert "rgba(15,23,42,.24)" in UI
+
+
+def test_html_has_a_background_to_avoid_white_scrollbar_gutter():
+    assert "scrollbar-gutter:stable;background:var(--bg)" in UI
+
+
+def test_theme_button_has_two_icons_and_swaps_by_theme():
+    assert 'class="ico ico-moon"' in UI
+    assert 'class="ico ico-sun"' in UI
+    # 默认（浅色）显示月亮，深色显示太阳
+    assert '.theme-btn .ico-sun{opacity:0' in UI
+    assert 'html[data-theme="dark"] .theme-btn .ico-moon{opacity:0' in UI
+    assert 'html[data-theme="dark"] .theme-btn .ico-sun{opacity:1' in UI
+    # 有动画，不是瞬间切换
+    assert "transition:transform .38s" in UI
+
+
+def test_stat_range_popover_closes_on_scroll_and_resize():
+    block = UI[UI.index("bindStatRange"):]
+    block = block[: block.index("})();")]
+    assert 'window.addEventListener("scroll", close' in block
+    assert 'window.addEventListener("resize", close)' in block
+    assert "capture: true" in block, "要能捕捉内层容器的滚动"
+
+
+def test_stat_range_popover_still_ignores_inside_clicks():
+    block = UI[UI.index("bindStatRange"):]
+    block = block[: block.index("})();")]
+    assert 'pop.addEventListener("click", function (e) { e.stopPropagation(); });' in block
+    assert 'document.addEventListener("click"' in block

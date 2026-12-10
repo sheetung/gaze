@@ -1506,7 +1506,7 @@ function itemsSectionHtml(d){
     var ev=EV[it.evidence]||EV.unknown;
     html+='<article class="item fade">';
     html+='<div class="head">';
-    if(it.cover) html+='<img class="thumb" src="'+esc(it.cover)+'" referrerpolicy="no-referrer" loading="lazy" alt="">';
+    if(it.cover) html+='<img class="thumb" src="/thumb?u='+encodeURIComponent(it.cover)+'" loading="lazy" alt="" onerror="this.style.display=\'none\'">';
     html+='<div style="flex:1;min-width:0">';
     html+='<h3><span class="idx">'+(i+1)+'</span><a href="'+esc(it.url)+'" target="_blank" rel="noopener">'+esc(it.title)+'</a></h3>';
     var m=[esc(it.up||"—"),esc(it.watched_at),it.watch_minutes+" 分钟"];

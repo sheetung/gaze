@@ -292,6 +292,50 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 PBKDF2_ROUNDS = 200_000
 
 
+THUMB_HOST_SUFFIXES = (".hdslb.com", ".bilibili.com", ".bilivideo.com", ".biliimg.com")
+THUMB_MAX_BYTES = 6 * 1024 * 1024
+
+
+def _thumb_url_allowed(url: str) -> bool:
+    """只代理 B 站自己的图片域名，避免变成任意 URL 代理。"""
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https") or parts.username or parts.password:
+        return False
+    host = (parts.hostname or "").lower()
+    if not host:
+        return False
+    if parts.port not in (None, 80, 443):
+        return False
+    return any(host == s.lstrip(".") or host.endswith(s) for s in THUMB_HOST_SUFFIXES)
+
+
+def _thumb_cache_path(cache_dir: Path, url: str) -> Path:
+    digest = hashlib.sha256(url.encode("utf-8")).hexdigest()[:32]
+    return cache_dir / "covers" / f"thumb-{digest}.img"
+
+
+def _fetch_thumb(url: str) -> bytes | None:
+    """同步拉取封面；失败返回 None（前端会退回占位）。"""
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "Mozilla/5.0 (compatible; gaze/1.0)",
+        "Referer": "https://www.bilibili.com/",
+        "Accept": "image/avif,image/webp,image/png,image/jpeg,*/*;q=0.8",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            if resp.status != 200:
+                return None
+            data = resp.read(THUMB_MAX_BYTES + 1)
+    except Exception:
+        return None
+    if not data or len(data) > THUMB_MAX_BYTES:
+        return None
+    return data
+
+
 def _panel_token() -> str:
     """环境变量里的明文口令（Docker / 脚本场景优先）。"""
     return os.getenv("GAZE_PANEL_TOKEN", "").strip()
@@ -974,6 +1018,21 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_asset(self, code: int, body: bytes, content_type: str,
+                    cache_seconds: int = 0) -> None:
+        """静态资源响应：可给浏览器缓存（封面这类不变的内容）。"""
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        if cache_seconds > 0:
+            self.send_header("Cache-Control", f"public, max-age={cache_seconds}")
+        else:
+            self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.close_connection = True
+        self.end_headers()
+        self.wfile.write(body)
+
     def _json(self, data: Any, code: int = 200) -> None:
         self._send(code, json.dumps(data, ensure_ascii=False).encode("utf-8"),
                    "application/json; charset=utf-8")
@@ -1154,6 +1213,31 @@ class Handler(BaseHTTPRequestHandler):
                     mime = mimetypes.guess_type(candidate.name)[0] or "application/octet-stream"
                     self._send(200, candidate.read_bytes(), mime)
                     return
+            if path == "/thumb":
+                url = (query.get("u") or [""])[0]
+                if not url:
+                    self._error("缺少 u 参数", 400)
+                    return
+                if not _thumb_url_allowed(url):
+                    self._error("不支持的图片地址", 400)
+                    return
+                cfg = _load_cfg()
+                cached = _thumb_cache_path(cfg.cache_dir, url)
+                if not cached.exists():
+                    data = _fetch_thumb(url)
+                    if data is None:
+                        self._error("图片拉取失败", 502)
+                        return
+                    try:
+                        cached.parent.mkdir(parents=True, exist_ok=True)
+                        cached.write_bytes(data)
+                    except OSError:
+                        pass
+                else:
+                    data = cached.read_bytes()
+                mime = mimetypes.guess_type(cached.name)[0] or "image/jpeg"
+                self._send_asset(200, data, mime, cache_seconds=86400)
+                return
             if path.startswith("/cover/"):
                 cfg = _load_cfg()
                 name = Path(urllib.parse.unquote(path[len("/cover/"):])).name

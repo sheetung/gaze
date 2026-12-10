@@ -1,5 +1,5 @@
 appname=com.gaze
-version=0.3.22
+version=0.3.23
 display_name=观己 Gaze
 desc=把 B站观看记录变成每日回顾与个人画像。日报含单条总结、整体分析、时间戳章节与主题标签，数据只存本地。
 source=thirdparty
@@ -16,4 +16,4 @@ ctl_stop=true
 service_port=${wizard_port}
 checkport=true
 disable_authorization_path=true
-changelog=0.3.22：生成弹窗改为自适应无滚动布局——整个弹窗不滚动，只有字段区内部滚动，底部按钮永远可见。0.3.21：手机端设置页适配
+changelog=0.3.23：修复远程（HTTPS）访问时封面不显示——封面改为服务端代理并本地缓存，不再受浏览器混合内容限制。0.3.22：生成弹窗自适应无滚动

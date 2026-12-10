@@ -73,8 +73,8 @@ SHA256: c8ab3b3e...c0e73
 
 > **发新版一定要升版本号**（`--bump`），否则 fnOS 认为版本没变，装不上/不会触发升级。
 
-CI 方式：推 `v*` tag（例如 `v0.1.1`）→ 自动构建镜像 + 签名打包 + 挂到 Release。
-前提是仓库已配置 `FN_APP_KEY` / `FN_APP_CERT` 两个 Secrets。
+CI 方式：推 `v*` tag（例如 `v0.3.23`）→ 自动构建镜像 + 打包**未签名** `.fpk` 并挂到 Release。
+CI 不持有签名私钥，原因见下文「CI 为什么不签名」。
 
 ## 本地打包
 
@@ -123,15 +123,15 @@ fnpack cert import -key ~/developer.key -crt ~/developer.crt
 cd /path/to/gaze/fnos/fnos-app && fnpack build
 ```
 
-## 在 GitHub Actions 里签名
+## CI 为什么不签名
 
-仓库 Settings → Secrets 增加：
+仓库是公开的，所以**签名私钥不进 CI**。
 
-- `FN_APP_KEY`：`developer.key` 全文（含 `-----BEGIN PRIVATE KEY-----`）
-- `FN_APP_CERT`：`developer.crt` 全文
+Actions Secrets 虽然加密，但一个公开仓库里任何人都能提 PR。只要某个被合并的
+workflow 能读到 secrets，私钥就可以被打出来——而拿到私钥就能以本项目的名义
+签发任意安装包。这笔风险不值得用「省一次手动打包」去换。
 
-然后手动运行 **fnOS Package** 工作流，勾选 `sign`。未配置 Secrets 或未勾选时，自动退回
-`--nosign` 并给出警告——这种包只能本地调试，不能上架。
+因此 CI 只产出**未签名包**（文件名带 `-unsigned`），用于可打包性验证与内容预览。
 
 ## 持续集成
 
@@ -139,16 +139,36 @@ cd /path/to/gaze/fnos/fnos-app && fnpack build
 
 | 触发 | 行为 |
 | --- | --- |
-| 推 `main` 且改 `fnos/**` | **只校验能否打包**（`fnpack build --nosign`），产物立即丢弃 |
-| 手动运行 | 构建 amd64+arm64 镜像并推送到 GHCR |
-| 推送 `v*` tag | 构建镜像 + **签名打包，并把 `.fpk` 作为 Release 附件发布** |
+| 推 `main` 且改 `fnos/**` 或该 workflow | **只校验能否打包**（`fnpack build --nosign`），产物立即丢弃 |
+| 手动运行 | 构建 amd64 + arm64 镜像并推送到 GHCR |
+| 推送 `v*` tag | 构建镜像 + 打包**未签名** `.fpk` 并挂到 Release |
 
-打 tag 前需要先在仓库配置两个 Secrets（Settings → Secrets and variables → Actions）：
+Release 作业会额外做三件事，避免误发：核对 tag 与代码里的版本号一致、
+确认包内**没有** `META-INF/signature.json`、在 Release 正文写明「未签名，勿直接安装」。
 
-- `FN_APP_KEY`：`developer.key` 全文（含 `-----BEGIN PRIVATE KEY-----`）
-- `FN_APP_CERT`：`developer.crt` 全文（含 `-----BEGIN CERTIFICATE-----`）
+## 想要能装的包
 
-没配置时 Release 作业会**直接失败并提示**，不会发出未签名的包。
+未签名包没法直接在应用中心安装，任选一条：
+
+**A. 自己签名**（推荐，私钥只在你手上）
+
+```bash
+git clone https://github.com/sheetung/gaze && cd gaze
+python3 fnos/prepare.py
+fnpack build --key developer.key --cert developer.crt --directory fnos/fnos-app
+```
+
+产出的 `com.gaze.fpk` 里会有 `META-INF/developer.crt` 与 `META-INF/signature.json`，
+可以正常安装。
+
+**B. 开发者模式**
+
+用 `fnpack build --nosign` 的产物配合设备的开发者模式安装。不同 fnOS 版本入口不同，
+且不保证可长期使用。
+
+**C. 用 Docker**
+
+完全绕开 fpk，见仓库根目录 README 的 Docker 部署一节。
 
 ## 安装测试
 
@@ -160,5 +180,5 @@ cd /path/to/gaze/fnos/fnos-app && fnpack build
 
 - `app/ui/config` 里的桌面入口用的是 `type: url` + `port: ${wizard_port}`。不同 fnOS 版本对
   端口型入口的字段支持可能不同，首次在真机安装时请确认图标能正常打开页面。
-- 首次启动会拉取 `ghcr.io/sheetung/gaze:latest`，需要设备能访问外网；国内网络慢时可先在
-  NAS 上 `docker pull` 一次。
+- 这个 fpk 是**源码直跑**：依赖 `python312`，包内自带 `app/gaze` 与 `app/lib`，
+  启动时不拉取任何镜像，也不需要外网。

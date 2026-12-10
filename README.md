@@ -51,36 +51,21 @@
 
 ### Docker（推荐）
 
-**不用克隆仓库，也不用本地构建**——直接拉官方镜像（`linux/amd64` + `linux/arm64`）：
-
 ```bash
 mkdir gaze && cd gaze
 curl -fsSLO https://raw.githubusercontent.com/sheetung/gaze/main/docker-compose.yml
 curl -fsSLO https://raw.githubusercontent.com/sheetung/gaze/main/.env.example
 cp .env.example .env
 
-docker compose up -d          # 会从 ghcr.io 拉镜像，首次自动创建 ./config 与 ./data
-
-# 打开 http://127.0.0.1:8787，在「设置」里填写 B 站 Cookie。模型可稍后配置。
+docker compose up -d
 ```
 
-镜像来自 `ghcr.io/sheetung/gaze`，三种标签：
+打开 `http://127.0.0.1:8787`，在「设置」里填写 B 站 Cookie。模型可稍后配置。
 
-| 标签 | 含义 | 什么时候用 |
-| --- | --- | --- |
-| `latest` | 最近一次 tag 发布 | 跟新版（默认） |
-| `v0.3.23` | 固定版本 | 想要稳定、不被新版本影响 |
-| `<commit sha>` | 某次提交 | 排查问题时对齐 |
+镜像默认跟随 `ghcr.io/sheetung/gaze:latest`。要固定版本，在 `.env` 里设 `GAZE_IMAGE_TAG=v0.3.23`。
 
-固定版本在 `.env` 里加一行即可：`GAZE_IMAGE_TAG=v0.3.23`。
-
-> 第 2 步可以先不动 `.env`：默认只发布到 `127.0.0.1`，不需要密码。
-> 要换端口或开放局域网时，改 `.env` 里的 `GAZE_HOST_PORT` / `GAZE_PUBLISH_HOST` 再 `docker compose up -d`。
-
-> 不需要手动准备 `config.toml`：配置目录会自动创建，面板保存后写到宿主机的 `./config/config.toml`。
-> 想**在启动前**就预置配置，再执行：`mkdir -p config && cp config.example.toml config/config.toml`
-
-`docker-compose.yml` 已经把该配的都配好了：
+> `.env` 可以先不动：默认只发布到 `127.0.0.1`，不需要密码。要换端口或开放局域网，改 `GAZE_HOST_PORT` / `GAZE_PUBLISH_HOST` 后 `docker compose up -d`。
+> 不需要手动准备 `config.toml`，配置目录会自动创建。想启动前预置：`mkdir -p config && cp config.example.toml config/config.toml`
 
 | 项 | 说明 |
 | --- | --- |
@@ -88,9 +73,7 @@ docker compose up -d          # 会从 ghcr.io 拉镜像，首次自动创建 ./
 | **局域网访问** | 容器内监听 `0.0.0.0`，但宿主机默认不开放局域网访问 |
 | **数据持久化** | `./data` → `/app/data`（数据库/字幕/日报）；`./config` → `/app/config`（配置，面板保存直接写回宿主机） |
 
-- 配置路径由 `GAZE_CONFIG_PATH=/app/config/config.toml` 指定；不设时用项目根的 `config.toml`；
-- 密钥也可以只走环境变量（`BILI_SESSDATA`、`GAZE_LLM_API_KEY`），不落进 `config.toml`；
-- 镜像自带 `ffmpeg`；不需要画面采样/转写的话删掉 Dockerfile 里那行 `apt-get`，镜像会小很多。
+密钥也可以只走环境变量（`BILI_SESSDATA`、`GAZE_LLM_API_KEY`），不落进 `config.toml`。
 
 如果 Docker 装在 NAS 上，可先通过 SSH 隧道访问（把 `NAS地址` 换成实际地址）：
 
@@ -98,50 +81,29 @@ docker compose up -d          # 会从 ghcr.io 拉镜像，首次自动创建 ./
 ssh -L 8787:127.0.0.1:8787 用户名@NAS地址
 ```
 
-需要局域网共享时，先把 `.env.example` 复制为 `.env`（`cp .env.example .env`），在其中设置 `GAZE_PUBLISH_HOST` 为宿主机局域网 IP，并设置 `GAZE_PANEL_TOKEN` 为强密码，然后重新执行 `docker compose up -d`。非回环发布未设置密码时应用拒绝启动。浏览器登录用户名为 `gaze`。HTTP Basic 不加密，跨不可信网络请使用 HTTPS 反代或 SSH 隧道，不要把服务端口直接暴露到公网。网页内监听与端口设置由 Compose 管理，不可编辑。
+需要局域网共享时，在 `.env` 里把 `GAZE_PUBLISH_HOST` 设为宿主机局域网 IP，并设置 `GAZE_PANEL_TOKEN` 为强密码，然后 `docker compose up -d`。非回环发布未设密码时应用拒绝启动。浏览器登录用户名固定为 `gaze`。HTTP Basic 不加密，跨不可信网络请用 HTTPS 反代或 SSH 隧道，不要把端口直接暴露到公网。
 
-### 更新与重建
+### 更新
 
-代码更新后，**数据不会丢**——数据库和配置都在宿主机的 `./data` 与 `./config` 目录里，容器只是被替换。
+数据不会丢——数据库和配置都在 `./data` 与 `./config` 里，容器只是被替换。
 
 ```bash
-# 1) 拉新镜像并重启容器（用官方镜像时的标准动作）
 docker compose pull
 docker compose up -d
 
-# 2) 看有没有起来 / 看日志
 docker compose ps
 docker compose logs -f --tail=100 gaze
 ```
 
-按改动类型选命令：
+| 想做什么 | 该执行 |
+| --- | --- |
+| 升级到新版本 | `docker compose pull && docker compose up -d` |
+| 固定到某个版本 | `.env` 里设 `GAZE_IMAGE_TAG=v0.3.23`，再同上 |
+| 改了 compose（端口、挂载、环境变量） | `docker compose up -d` |
+| 只想重启 | `docker compose restart gaze` |
 
-| 想做什么 | 该执行 | 说明 |
-| --- | --- | --- |
-| 升级到新版本 | `docker compose pull && docker compose up -d` | 镜像从 ghcr 拉，秒级完成，不占本地构建时间 |
-| 固定到某个版本 | `.env` 里 `GAZE_IMAGE_TAG=v0.3.23` 后同上 | 之后 `pull` 不会跟随 latest |
-| `docker-compose.yml` 改了（端口、挂载、环境变量） | `docker compose up -d` | Compose 按新配置重建容器，端口映射随之变化 |
-| 只想重启 | `docker compose restart gaze` | 秒级，不改镜像 |
-| 改了代码，想跑自己那份 | 见下方「本地构建镜像」 | 需要 `--build` |
-
-几个要注意的点：
-
-- **别加 `-v`**：`docker compose down -v` 会删掉声明过的数据卷，如果你的数据放在具名 volume 里就等于清库。本项目数据直接挂在宿主机目录，`down` 本身是安全的。
-- **升级前备份一下更稳**：`cp -r data data.bak-$(date +%Y%m%d)`。
-- **镜像旧了占空间**：`docker image prune -f` 清掉悬空镜像（不会动正在用的）。
-- 本项目默认就是从 registry 拉镜像，所以更新用 `pull` 而不是 `--build`——`--build` 会在本地重新编译，慢且没必要。
-
-### 本地构建镜像（改代码时）
-
-仓库里默认的 `docker-compose.yml` **只有 `image:`，没有 `build:`**，所以 `docker compose up -d` 不会在本地构建。想用自己的代码构建，叠加一份 override：
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
-```
-
-`docker-compose.build.yml` 负责补上 `build:` 和构建期代理参数；不传 `-f` 就不会触发本地构建。
-
-> 飞牛 fnOS 原生应用（`.fpk`）：见 [fnos/README.md](fnos/README.md)。
+- **别加 `-v`**：`docker compose down -v` 会删掉数据卷。本项目数据挂在宿主机目录，`down` 本身是安全的。
+- **升级前备份**：`cp -r data data.bak-$(date +%Y%m%d)`。
 
 ### 本地运行
 
@@ -424,6 +386,12 @@ tests/               79 个离线测试
 python -m pip install -e ".[dev]"
 python -m pytest tests -q        # 197 个用例，全部离线
 python scripts/check_privacy.py  # 发布前自查：不泄漏凭据/真实 bvid/本地数据
+```
+
+改了自己的代码要跑容器时，叠加构建覆盖文件（默认的 `docker-compose.yml` 只拉镜像、不构建）：
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 ```
 
 测试不联网、不调用真实模型（用假客户端与假 LLM 覆盖端到端链路），涵盖 WBI 签名、字幕选轨与错轨拦截、历史字段语义、时长统计、词表生长与复用、画像加权、Webhook 载荷与加签、SQLite 幂等、Markdown/HTML 渲染、配置读写，以及面板侧的登录/会话、批量任务契约、日报缓存指纹、界面交互回归（筛选标签、模型下拉、统计区间、热力图自适应）与打包一致性。

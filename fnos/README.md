@@ -115,23 +115,16 @@ fnpack build --key .\developer.key --cert .\developer.crt --directory fnos/fnos-
 | `developer.key` | 生成 CSR 时本地产生，**不要外传** |
 | `developer.crt` | 在 [开发者中心](https://developer.fnnas.com/console) 用 CSR 申请后签发 |
 
-目前打包用的 NAS 上只有 `~/developer.key` 与 `~/developer.csr`，**还没有签发的 `.crt`**。
-拿到 `.crt` 后放到同一目录，在 NAS 上执行：
+签发后把 `.crt` 与 `.key` 放在同一目录，执行：
 
 ```bash
 fnpack cert import -key ~/developer.key -crt ~/developer.crt
 cd /path/to/gaze/fnos/fnos-app && fnpack build
 ```
 
-## CI 为什么不签名
+## CI 只出未签名包
 
-仓库是公开的，所以**签名私钥不进 CI**。
-
-Actions Secrets 虽然加密，但一个公开仓库里任何人都能提 PR。只要某个被合并的
-workflow 能读到 secrets，私钥就可以被打出来——而拿到私钥就能以本项目的名义
-签发任意安装包。这笔风险不值得用「省一次手动打包」去换。
-
-因此 CI 只产出**未签名包**（文件名带 `-unsigned`），用于可打包性验证与内容预览。
+仓库是公开的，签名私钥不进 CI。CI 产出的包名带 `-unsigned`，仅用于验证能否打包，不能直接安装。
 
 ## 持续集成
 
@@ -142,9 +135,6 @@ workflow 能读到 secrets，私钥就可以被打出来——而拿到私钥就
 | 推 `main` 且改 `fnos/**` 或该 workflow | **只校验能否打包**（`fnpack build --nosign`），产物立即丢弃 |
 | 手动运行 | 构建 amd64 + arm64 镜像并推送到 GHCR |
 | 推送 `v*` tag | 构建镜像 + 打包**未签名** `.fpk` 并挂到 Release |
-
-Release 作业会额外做三件事，避免误发：核对 tag 与代码里的版本号一致、
-确认包内**没有** `META-INF/signature.json`、在 Release 正文写明「未签名，勿直接安装」。
 
 ## 想要能装的包
 

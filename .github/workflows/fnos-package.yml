@@ -96,14 +96,44 @@ jobs:
           FN_APP_CERT: ${{ secrets.FN_APP_CERT }}
         run: |
           set -euo pipefail
+
           if [ -z "${FN_APP_KEY:-}" ] || [ -z "${FN_APP_CERT:-}" ]; then
-            echo "::error::发布包必须签名。请在仓库 Settings → Secrets and variables → Actions 添加 FN_APP_KEY 与 FN_APP_CERT（分别是 developer.key / developer.crt 的全文）。"
+            echo "::error::发布包必须签名，但缺少签名密钥（FN_APP_KEY / FN_APP_CERT）。"
+            echo "请在仓库 Settings → Secrets and variables → Actions 添加："
+            echo "  FN_APP_KEY  = developer.key 的全文（含 BEGIN/END 行）"
+            echo "  FN_APP_CERT = developer.crt 的全文（含 BEGIN/END 行）"
+            echo "多行粘贴不便时，也可以把文件 base64 后整体存入同名 Secret。"
             exit 1
           fi
+
           mkdir -p "$RUNNER_TEMP/fn"
-          printf '%s\n' "$FN_APP_KEY" > "$RUNNER_TEMP/fn/developer.key"
-          printf '%s\n' "$FN_APP_CERT" > "$RUNNER_TEMP/fn/developer.crt"
-          echo "证书已写入 runner 临时目录"
+
+          # 兼容两种存法：完整 PEM 文本，或 base64 编码后的单行文本
+          write_secret() {
+            local value="$1" out="$2"
+            if printf '%s' "$value" | grep -q 'BEGIN'; then
+              printf '%s\n' "$value" > "$out"
+            else
+              printf '%s' "$value" | base64 -d > "$out" 2>/dev/null \
+                || { echo "::error::$out 既不是 PEM 也不是合法 base64"; exit 1; }
+            fi
+            [ -s "$out" ] || { echo "::error::$out 为空"; exit 1; }
+          }
+
+          write_secret "$FN_APP_KEY"  "$RUNNER_TEMP/fn/developer.key"
+          write_secret "$FN_APP_CERT" "$RUNNER_TEMP/fn/developer.crt"
+          chmod 600 "$RUNNER_TEMP/fn/developer.key"
+
+          # 证书与私钥必须成对，否则签名会失败且报错难懂
+          key_mod=$(openssl rsa  -in "$RUNNER_TEMP/fn/developer.key"  -noout -modulus 2>/dev/null | openssl md5)
+          crt_mod=$(openssl x509 -in "$RUNNER_TEMP/fn/developer.crt" -noout -modulus 2>/dev/null | openssl md5)
+          if [ -z "$key_mod" ] || [ "$key_mod" != "$crt_mod" ]; then
+            echo "::error::developer.key 与 developer.crt 不匹配（模数不一致）"
+            exit 1
+          fi
+
+          openssl x509 -in "$RUNNER_TEMP/fn/developer.crt" -noout -subject -dates
+          echo "::notice::证书与私钥匹配，已写入 runner 临时目录"
 
       - name: 准备源码与依赖
         run: python3 fnos/prepare.py

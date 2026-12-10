@@ -19,6 +19,10 @@ import hmac
 import json
 import os
 import mimetypes
+import signal
+import socket
+import socketserver
+import stat
 import threading
 import time
 import traceback
@@ -47,6 +51,36 @@ from .tomlwrite import dump_toml
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = PACKAGE_DIR.parent.parent
+GATEWAY_PREFIX = "/app/com.gaze"
+
+
+def _header_values(headers: Any, name: str) -> list[str]:
+    """Read repeated headers from either ``email.message.Message`` or a plain dict."""
+    get_all = getattr(headers, "get_all", None)
+    if callable(get_all):
+        return list(get_all(name) or [])
+    raw = headers.get(name) if hasattr(headers, "get") else None
+    if raw is None:
+        return []
+    return list(raw) if isinstance(raw, (list, tuple)) else [str(raw)]
+
+
+def _gateway_admin_status(headers: Any) -> tuple[int | None, str]:
+    """Validate fnOS gateway identity headers.
+
+    Only called for requests accepted on the Unix socket. A duplicate or
+    non-numeric UID is rejected rather than trusted, so a local caller cannot
+    smuggle a second identity header past a lenient upstream.
+    """
+    uids = _header_values(headers, "X-Trim-Userid")
+    if len(uids) != 1 or not uids[0].isascii() or not uids[0].isdecimal():
+        return 401, "请从 fnOS 应用入口登录后访问"
+    if _header_values(headers, "X-Trim-Isadmin") != ["true"]:
+        return 403, "仅 NAS 管理员可访问本面板"
+    return None, ""
+
+
+
 def _config_path() -> Path:
     """配置文件位置：优先 GAZE_CONFIG_PATH（容器里挂目录更稳），否则用项目根。
 
@@ -107,6 +141,8 @@ _BOUND_HOST: str = "127.0.0.1"
 _BOUND_PORT: int = 8787
 _RESTART_EVENT = threading.Event()
 _SUPERVISED = False
+# 统一网关（fnOS）模式：监听 Unix Socket，身份只信网关转发 Header
+_GATEWAY_MODE = False
 
 
 def request_restart(delay: float = 0.4) -> None:
@@ -390,6 +426,9 @@ def _session_secret() -> str:
     env = os.getenv("{{PASSWORD_bkvs3s4c}}", "").strip()
     if env:
         return env
+    token = _panel_token()
+    if token:
+        return hmac.new(token.encode("utf-8"), b"gaze-session", hashlib.sha256).hexdigest()
     auth = _web_auth_settings()
     material = f"{auth.get('auth_salt', '')}:{auth.get('auth_hash', '')}"
     return hmac.new(b"gaze-session", material.encode("utf-8"), hashlib.sha256).hexdigest()
@@ -532,17 +571,23 @@ def _config_payload(cfg: Config) -> dict[str, Any]:
             "allow_lan": cfg.allow_lan,
             "port": cfg.web_port,
             # 当前进程实际监听的地址；与 allow_lan 不一致说明「改了还没重启」
-            "listening_lan": _BOUND_HOST not in ("127.0.0.1", "localhost"),
-            "bound_host": _BOUND_HOST,
-            "bound_port": _BOUND_PORT,
-            "urls": [f"http://{ip}:{cfg.web_port}" for ip in _local_ipv4()],
+            "listening_lan": (not _GATEWAY_MODE) and _BOUND_HOST not in ("127.0.0.1", "localhost"),
+            "bound_host": None if _GATEWAY_MODE else _BOUND_HOST,
+            "bound_port": None if _GATEWAY_MODE else _BOUND_PORT,
+            "urls": ([] if _GATEWAY_MODE
+                     else [f"http://{ip}:{cfg.web_port}" for ip in _local_ipv4()]),
+            # 统一网关模式：由 fnOS 转发到 Unix Socket，不再有独立端口/口令
+            "gateway_managed": _GATEWAY_MODE,
+            "gateway_url": (GATEWAY_PREFIX + "/") if _GATEWAY_MODE else "",
             # 哪些配置项正被环境变量覆盖（前端据此提示「该项由环境变量控制」）
             "env_overrides": _env_overrides_metadata(),
             "docker_managed": "GAZE_PUBLISH_HOST" in os.environ,
             # 面板口令：开启状态 + 是否由环境变量接管（环境变量优先，界面不可改）
-            "auth_enabled": _panel_auth_required(),
-            "auth_from_env": bool(_panel_token()),
-            "auth_by_config": _config_password_enabled(),
+            # 网关模式下鉴权由 fnOS 负责，本面板不再有口令。
+            "auth_enabled": _GATEWAY_MODE or _panel_auth_required(),
+            "auth_from_env": (not _GATEWAY_MODE) and bool(_panel_token()),
+            "auth_by_config": (not _GATEWAY_MODE) and _config_password_enabled(),
+            "auth_mode": "gateway" if _GATEWAY_MODE else "password",
         },
         "webhook": {
             "enabled": cfg.webhook.enabled,
@@ -693,12 +738,17 @@ def _apply_settings(body: dict[str, Any], current: Config) -> dict[str, Any]:
         put("digest", "include_trend", bool(digest["include_trend"]))
 
     web = body.get("web") or {}
-    if "allow_lan" in web:
-        put("web", "allow_lan", bool(web["allow_lan"]))
-    if web.get("port"):
-        put("web", "port", int(web["port"]))
-    if "auth_enabled" in web:
-        _apply_auth(web, raw)
+    if _GATEWAY_MODE:
+        # 网关模式下没有独立端口，也没有面板口令；这些控件不应被写回配置。
+        if "auth_enabled" in web and bool(web.get("auth_enabled")):
+            raise ConfigError("统一网关模式不支持面板口令，登录由 fnOS 负责")
+    else:
+        if "allow_lan" in web:
+            put("web", "allow_lan", bool(web["allow_lan"]))
+        if web.get("port"):
+            put("web", "port", int(web["port"]))
+        if "auth_enabled" in web:
+            _apply_auth(web, raw)
 
     hook = body.get("webhook") or {}
     if hook:
@@ -999,9 +1049,42 @@ def _run_job(dates: list[str], do_ingest: bool, do_summarize: bool, force: bool,
 
 
 # --------------------------------------------------------------------- HTTP
+_GATEWAY_SERVER_CLASS: type | None = None
+if hasattr(socketserver, "UnixStreamServer") and hasattr(socket, "AF_UNIX"):
+    class _GatewayHTTPServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+        daemon_threads = True
+        allow_reuse_address = False
+        gateway_mode = True
+
+    _GATEWAY_SERVER_CLASS = _GatewayHTTPServer
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "gaze"
     protocol_version = "HTTP/1.1"
+
+    @property
+    def gateway_mode(self) -> bool:
+        return bool(getattr(getattr(self, "server", None), "gateway_mode", False))
+
+    def _require_gateway_admin(self) -> bool:
+        """fnOS authenticates the session. The single watch history is admin-only."""
+        code, message = _gateway_admin_status(self.headers)
+        if code is None:
+            return True
+        self._error(message, code)
+        return False
+
+    def _route_path(self) -> str:
+        path = urllib.parse.urlparse(self.path).path
+        if self.gateway_mode:
+            if path == GATEWAY_PREFIX:
+                return "/"
+            prefix = GATEWAY_PREFIX + "/"
+            if path.startswith(prefix):
+                return "/" + path[len(prefix):]
+            return ""
+        return path
 
     def log_message(self, fmt: str, *args: Any) -> None:  # 安静一点
         return
@@ -1024,7 +1107,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        if cache_seconds > 0:
+        if cache_seconds > 0 and not self.gateway_mode:
             self.send_header("Cache-Control", f"public, max-age={cache_seconds}")
         else:
             self.send_header("Cache-Control", "no-store")
@@ -1041,7 +1124,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": False, "error": message}, code)
 
     def _handle_session(self, path: str) -> None:
-        """登录 / 登出。登录成功下发 HttpOnly cookie，避免每次输密码。"""
+        """TCP 面板登录 / 登出。"""
         if path == "/api/logout":
             if _panel_auth_required():
                 _bump_auth_epoch()
@@ -1089,27 +1172,46 @@ class Handler(BaseHTTPRequestHandler):
         return body
 
     # -- 路由
+    def _redirect(self, location: str) -> None:
+        self.send_response(302)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+
     def do_GET(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
-        path = parsed.path
-        if path == "/healthz":
+        path = self._route_path()
+        if parsed.path == "/healthz" or path == "/healthz":
             self._json({"ok": True})
             return
-        if path in ("/login", "/login.html"):
-            self._send(200, (PACKAGE_DIR / "login.html").read_bytes(),
-                       "text/html; charset=utf-8")
-            return
-        if not _panel_authorized(self.headers):
-            if path in ("/", "/index.html"):
-                self.send_response(302)
-                self.send_header("Location", "/login")
-                self.send_header("Content-Length", "0")
-                self.send_header("Connection", "close")
-                self.end_headers()
-                self.close_connection = True
+        if self.gateway_mode:
+            if not path:
+                self._error("未找到", 404)
                 return
-            self._error("未登录", 401)
-            return
+            if not self._require_gateway_admin():
+                return
+            if parsed.path == GATEWAY_PREFIX or path in ("/login", "/login.html"):
+                self._redirect(GATEWAY_PREFIX + "/")
+                return
+        else:
+            if path in ("/login", "/login.html"):
+                self._send(200, (PACKAGE_DIR / "login.html").read_bytes(),
+                           "text/html; charset=utf-8")
+                return
+            # 登录页自身的 logo：页面要在未登录时就能显示品牌图标
+            if path == "/assets/logo.png":
+                logo = PACKAGE_DIR / "assets" / "logo.png"
+                if logo.is_file():
+                    self._send_asset(200, logo.read_bytes(), "image/png", cache_seconds=86400)
+                    return
+            if not _panel_authorized(self.headers):
+                if path in ("/", "/index.html"):
+                    self._redirect("/login")
+                    return
+                self._error("未登录", 401)
+                return
         query = urllib.parse.parse_qs(parsed.query)
         try:
             if path in ("/", "/index.html"):
@@ -1199,8 +1301,17 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/report":
                 date = (query.get("date") or [""])[0]
                 cfg = _load_cfg()
-                target = cfg.export_dir / f"{cfg.render.filename.format(date=date)}.html"
-                if target.exists():
+                try:
+                    if datetime.strptime(date, "%Y-%m-%d").date().isoformat() != date:
+                        raise ValueError
+                except ValueError:
+                    self._error("date 必须是 YYYY-MM-DD 日期")
+                    return
+                target = (cfg.export_dir / f"{cfg.render.filename.format(date=date)}.html").resolve()
+                if not target.is_relative_to(cfg.export_dir.resolve()):
+                    self._error("日报路径超出导出目录", 400)
+                    return
+                if target.is_file():
                     self._send(200, target.read_bytes(), "text/html; charset=utf-8")
                 else:
                     self._error("该日期还没有生成 HTML 日报", 404)
@@ -1255,18 +1366,27 @@ class Handler(BaseHTTPRequestHandler):
             self._error(f"服务端错误：{exc}", 500)
 
     def do_POST(self) -> None:  # noqa: N802
-        path = urllib.parse.urlparse(self.path).path
-        if path in ("/api/login", "/api/logout"):
+        route = self._route_path()
+        if self.gateway_mode and not route:
+            self._error("未找到", 404)
+            return
+        path = route
+        if self.gateway_mode:
+            if not self._require_gateway_admin():
+                return
+            if path in ("/api/login", "/api/logout"):
+                self._error("登录与退出由 fnOS 管理", 405)
+                return
+        elif path in ("/api/login", "/api/logout"):
             self._handle_session(path)
             return
-        if not _panel_authorized(self.headers):
+        elif not _panel_authorized(self.headers):
             self._error("未登录", 401)
             return
         content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
         if content_type != "application/json":
             self._error("仅接受 application/json 请求", 415)
             return
-        path = urllib.parse.urlparse(self.path).path
         try:
             body = self._read_json()
             if path == "/api/config":
@@ -1276,13 +1396,15 @@ class Handler(BaseHTTPRequestHandler):
                 cfg, store = _store_and_config()
                 try:
                     after_bind = (cfg.allow_lan, cfg.web_port)
-                    restarting = after_bind != before_bind and _SUPERVISED
+                    restarting = (after_bind != before_bind and _SUPERVISED
+                                  and not _GATEWAY_MODE)
                     host = "0.0.0.0" if cfg.allow_lan else "127.0.0.1"
                     payload = {
                         "ok": True,
                         "config": _config_payload(cfg),
                         "restarting": restarting,
-                        "restart_url": f"http://127.0.0.1:{cfg.web_port}",
+                        "restart_url": (GATEWAY_PREFIX + "/" if _GATEWAY_MODE
+                                        else f"http://127.0.0.1:{cfg.web_port}"),
                     }
                     if restarting:
                         payload["restart_host"] = host
@@ -1431,15 +1553,93 @@ def _announce(host: str, port: int) -> None:
             print("警告：面板没有登录鉴权，且含 Cookie / API Key 配置，请只在可信网络下开启。", flush=True)
 
 
-def serve(host: str = "127.0.0.1", port: int = 8787, data_dir: str | None = None) -> None:
-    """启动面板；监听配置变化时会自动重启并重新绑定。"""
-    global _DATA_DIR_OVERRIDE, _BOUND_HOST, _BOUND_PORT, _SUPERVISED
+def _gateway_socket_arg_from_env() -> str | None:
+    raw = os.environ.get("GAZE_GATEWAY_SOCKET")
+    if raw is None:
+        return None
+    if not Path(raw).is_absolute():
+        raise SystemExit("GAZE_GATEWAY_SOCKET 必须是绝对路径")
+    return raw
 
-    if _panel_auth_required() and not (_panel_token() or _config_password_enabled()):
-        raise SystemExit("GAZE_REQUIRE_PANEL_AUTH 已启用，但未设置 GAZE_PANEL_TOKEN")
+
+def _unlink_same_socket(path: Path, owned: os.stat_result) -> None:
+    try:
+        current = path.lstat()
+    except FileNotFoundError:
+        return
+    if stat.S_ISSOCK(current.st_mode) and os.path.samestat(current, owned):
+        path.unlink()
+
+
+def _serve_gateway(socket_path: str) -> None:
+    # The package directory is trusted. Lock its inode across stale cleanup, bind
+    # and serving so a concurrent start cannot unlink another instance's socket.
+    if _GATEWAY_SERVER_CLASS is None:
+        raise SystemExit("当前平台不支持 fnOS Unix socket")
+    import fcntl
+
+    global _GATEWAY_MODE
+    path = Path(socket_path)
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        parent = os.fstat(directory)
+        if parent.st_mode & 0o022 or parent.st_uid not in (0, os.geteuid()):
+            raise SystemExit("网关 socket 必须位于受信任用户拥有且不可由其他用户写入的目录")
+        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            existing = path.lstat()
+        except FileNotFoundError:
+            existing = None
+        if existing is not None:
+            if not stat.S_ISSOCK(existing.st_mode) or existing.st_uid != os.geteuid():
+                raise SystemExit("拒绝覆盖非 socket 或不属于本应用的 socket")
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                probe.settimeout(0.5)
+                try:
+                    probe.connect(socket_path)
+                except ConnectionRefusedError:
+                    _unlink_same_socket(path, existing)
+                else:
+                    raise SystemExit("网关 socket 已在使用")
+        mask = os.umask(0o177)
+        try:
+            server = _GATEWAY_SERVER_CLASS(socket_path, Handler)
+        finally:
+            os.umask(mask)
+        owned = path.lstat()
+        try:
+            _GATEWAY_MODE = True
+            print(f"gaze fnOS 网关：{GATEWAY_PREFIX}/ → {socket_path}", flush=True)
+            server.serve_forever()
+        finally:
+            _GATEWAY_MODE = False
+            server.server_close()
+            _unlink_same_socket(path, owned)
+    finally:
+        os.close(directory)
+
+
+def serve(host: str = "127.0.0.1", port: int = 8787, data_dir: str | None = None) -> None:
+    """启动面板；GAZE_GATEWAY_SOCKET 设置时使用 fnOS Unix socket。"""
+    global _DATA_DIR_OVERRIDE, _BOUND_HOST, _BOUND_PORT, _SUPERVISED
 
     if data_dir:
         _DATA_DIR_OVERRIDE = str(Path(data_dir).resolve())
+    gateway_socket = _gateway_socket_arg_from_env()
+    if gateway_socket is None and _panel_auth_required() and not (
+            _panel_token() or _config_password_enabled()):
+        raise SystemExit("GAZE_REQUIRE_PANEL_AUTH 已启用，但未设置 GAZE_PANEL_TOKEN 或面板口令")
+    if gateway_socket:
+        # SIGTERM from the package supervisor should unwind socket ownership.
+        def terminate(signum, frame):
+            raise SystemExit(0)
+
+        previous = signal.signal(signal.SIGTERM, terminate)
+        try:
+            _serve_gateway(gateway_socket)
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+        return
     _SUPERVISED = True
     current = (host, port)
     last_good = (host, port)

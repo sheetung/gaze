@@ -36,9 +36,6 @@ def _find_bash() -> str | None:
 BASH = _find_bash()
 
 
-TMPDIR = pathlib.Path(os.environ.get("TEMP") or os.environ.get("TMP") or "C:/Windows/Temp")
-
-
 def _bash_env() -> dict[str, str]:
     """Git-for-Windows bash needs its own bin dir on PATH for rm/mkdir/etc."""
     env = dict(os.environ)
@@ -55,18 +52,10 @@ def _bash_path(path: pathlib.Path) -> str:
     return path.as_posix()
 
 
-def _mk(name: str, *rel: str) -> pathlib.Path:
-    base = TMPDIR / f"gaze-un-{name}"
-    for part in rel:
-        (base / part).mkdir(parents=True, exist_ok=True)
-    return base
-
-
-def _posix_tree(name: str) -> pathlib.Path:
-    """Create the fake volume and return its POSIX path."""
-    shutil.rmtree(TMPDIR / f"gaze-un-{name}", ignore_errors=True)
-    root = _mk(name, "@appdata/com.gaze/data", "@appconf/com.gaze",
-               "@apphome/com.gaze", "@appdata/other.app", "@appcenter/com.gaze")
+def _posix_tree(root: pathlib.Path) -> pathlib.Path:
+    for directory in ('@appdata/com.gaze/data', '@appconf/com.gaze', '@apphome/com.gaze',
+                      '@appdata/other.app', '@appcenter/com.gaze'):
+        (root / directory).mkdir(parents=True, exist_ok=True)
     for rel, text in {
         "@appdata/com.gaze/data/gaze.sqlite3": "db",
         "@appdata/com.gaze/app.log": "log",
@@ -84,17 +73,7 @@ def _posix_tree(name: str) -> pathlib.Path:
 def tree(tmp_path):
     if BASH is None:
         pytest.skip("bash not available")
-    name = tmp_path.name.replace("\\", "_").replace("/", "_")[-24:]
-    created = []
-
-    def build() -> pathlib.Path:
-        root = _posix_tree(name)
-        created.append(root)
-        return root
-
-    yield build
-    for root in created:
-        shutil.rmtree(root, ignore_errors=True)
+    return lambda: _posix_tree(tmp_path)
 
 
 def _run(root: pathlib.Path, *, choice: str | None, appname: str = "com.gaze",

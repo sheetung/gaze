@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gaze"
-version = "0.3.26"
+version = "0.4.0"
 description = "观己 gaze：B站观看日报与个人画像（单条总结 + 每日回顾 + 长期兴趣画像）"
 readme = "README.md"
 requires-python = ">=3.11"

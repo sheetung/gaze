@@ -113,7 +113,7 @@
 
 <form class="card" id="loginForm" autocomplete="on">
   <div class="brand">
-    <img src="/assets/logo.png" alt="观己">
+    <img src="./assets/logo.png" alt="观己">
     <div><b>观己</b><span>gaze · 观看日报</span></div>
   </div>
   <h1>登录面板</h1>
@@ -156,9 +156,15 @@
   var btn = document.getElementById("submitBtn");
 
   function next() {
+    var home = new URL("./", location.href);
     var target = q.get("next");
-    if (target && target.charAt(0) === "/" && target.charAt(1) !== "/") return target;
-    return "/";
+    if (target && /^\/(?![\/\\])/.test(target)) {
+      var destination = new URL(target, home);
+      if (destination.origin === home.origin && destination.pathname.startsWith(home.pathname)) {
+        return destination.href;
+      }
+    }
+    return home.href;
   }
 
   form.addEventListener("submit", function (e) {
@@ -168,7 +174,7 @@
     err.hidden = true;
     btn.disabled = true;
     btn.textContent = "登录中…";
-    fetch("/api/login", {
+    fetch("./api/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ password: pw })

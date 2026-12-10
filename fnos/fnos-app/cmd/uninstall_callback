@@ -1,51 +1,25 @@
 #!/bin/bash
-# 只有明确选择删除时，才清理观己自己的数据与配置。
+# 默认保留，只在明确选择删除时清理本应用。此回调运行时 target 可能已被系统移除。
 set -u
-
-notice() {
-  if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
-    printf '%s\n' "$1" > "$TRIM_TEMP_LOGFILE" 2>/dev/null || true
+[ "${wizard_keep_data:-keep}" = delete ] || exit 0
+fail() { printf '%s\n' "$1" > "$TRIM_TEMP_LOGFILE"; exit 1; }
+owned_dir() {
+  local path="$1" kind="$2" real
+  case "$path" in */../*|*/..|*\\*) return 1 ;; /*|[A-Za-z]:/*) ;; *) return 1 ;; esac
+  if [[ -d "$path" ]]; then
+    real=$(cd -P -- "$path" && pwd -P) || return 1
+    [[ "$real" == */"$kind"/com.gaze ]] || return 1
+    printf '%s\n' "$real"
+  elif [[ ! -e "$path" && ! -L "$path" && "$path" == */"$kind"/com.gaze ]]; then
+    : # 已被系统删除，无需操作
+  else
+    return 1
   fi
 }
-
-[ "${wizard_keep_data:-keep}" = delete ] || exit 0
-
-# 只允许 fnOS 分配的 <volume>/@appdata|@appconf|@appcenter/com.gaze 目录。
-# 前缀可以是 Linux 根路径 /…，也可以是盘符路径 C:/… 或 C:\…；
-# 含 .. 的输入一律拒绝。
-owned_dir() {
-  local path="$1" kind="$2" tail
-  [ -n "$path" ] || return 1
-  tail="$path"
-  tail="${tail#/}"
-  tail="${tail#?:}"      # 去掉盘符的形式：C:/
-  case "$tail" in
-    *"/../"*|*"/..") return 1 ;;
-  esac
-  case "$path" in
-    /[A-Za-z]/*|[A-Za-z]:[\\/]*) ;;
-    *) return 1 ;;
-  esac
-  case "$path" in
-    *"/$kind/com.gaze"|*"\\$kind\\com.gaze") ;;
-    *) return 1 ;;
-  esac
-  [ -d "$path" ] || return 1
-  printf '%s\n' "$path"
-}
-
-if [ "${TRIM_APPNAME:-}" != com.gaze ] ||
-   ! data_root=$(owned_dir "${TRIM_PKGVAR:-}" @appdata) ||
-   ! config_root=$(owned_dir "${TRIM_PKGETC:-}" @appconf) ||
-   ! code_root=$(owned_dir "${TRIM_APPDEST:-}" @appcenter); then
-  notice '无法确认观己的数据或配置目录，未执行删除。'
-  exit 1
-fi
-
-if ! rm -rf -- "$data_root/data" "$data_root/app.log" "$data_root/install.log" ||
-   ! rm -f -- "$config_root/config.toml" "$config_root/port.conf" ||
-   ! rm -rf -- "$code_root"; then
-  notice '部分数据或配置未能删除，请检查目录权限。'
-  exit 1
-fi
-exit 0
+[[ ${TRIM_APPNAME:-} == com.gaze ]] &&
+  data=$(owned_dir "${TRIM_PKGVAR:-}" @appdata) &&
+  etc=$(owned_dir "${TRIM_PKGETC:-}" @appconf) &&
+  app=$(owned_dir "${TRIM_APPDEST:-}" @appcenter) || fail '无法确认观己的专属目录，未执行删除。'
+if [[ -n "$data" ]]; then rm -rf -- "$data/data" "$data/app.log" "$data/install.log" "$data/app.pid" || fail '清除运行数据失败，请检查权限。'; fi
+if [[ -n "$etc" ]]; then rm -f -- "$etc/config.toml" "$etc/port.conf" || fail '清除配置失败，请检查权限。'; fi
+if [[ -n "$app" ]]; then rm -rf -- "$app" || fail '清除程序目录失败，请检查权限。'; fi

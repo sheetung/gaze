@@ -1,20 +1,25 @@
 #!/bin/bash
-# 安装后：确认源码与依赖就位
-set -u
+# 安装后：确认源码、依赖就位，生成默认配置。
+set -eu
+umask 077
 
 APP="$TRIM_APPDEST"
-LOG="$TRIM_PKGVAR/install.log"
+VAR="$TRIM_PKGVAR"
+ETC="$TRIM_PKGETC"
+LOG="$VAR/install.log"
+
+notice() { [ -n "${TRIM_TEMP_LOGFILE:-}" ] && printf '%s\n' "$1" > "$TRIM_TEMP_LOGFILE"; }
+
+mkdir -p "$VAR/data" "$ETC" || { notice "无法创建观己的数据目录，请检查存储空间权限。"; exit 1; }
 : > "$LOG"
 
-mkdir -p "$TRIM_PKGVAR/data" "$TRIM_PKGETC"
+[ -d "$APP/gaze" ] || { notice "安装包缺少源代码目录（$APP/gaze）。"; exit 1; }
+[ -d "$APP/lib" ] || { notice "安装包缺少依赖目录（$APP/lib）。"; exit 1; }
 
-if [ ! -d "$APP/gaze" ]; then
-  echo "安装包缺少源代码目录（$APP/gaze）" > "$TRIM_TEMP_LOGFILE"
-  exit 1
-fi
-if [ ! -d "$APP/lib" ]; then
-  echo "安装包缺少依赖目录（$APP/lib）" > "$TRIM_TEMP_LOGFILE"
-  exit 1
+# 首次安装写一份空配置；升级不覆盖已有配置。
+if [ ! -f "$ETC/config.toml" ]; then
+  printf '# 观己配置：也可以在应用页面里修改后保存。\n' > "$ETC/config.toml" ||
+    { notice "无法写入配置文件，请检查配置目录权限。"; exit 1; }
 fi
 
 echo "install ok: $(date)" >> "$LOG"

@@ -1,6 +1,3 @@
 #!/bin/bash
-# 配置变更后：重启服务让新端口生效
-set -u
-"$TRIM_APPDEST/cmd/main" stop >/dev/null 2>&1 || true
-"$TRIM_APPDEST/cmd/main" start
+# 应用内保存设置，无需通过 fnOS 向导重启服务。
 exit 0

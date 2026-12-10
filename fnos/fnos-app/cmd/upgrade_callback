@@ -1,5 +1,4 @@
 #!/bin/bash
-# 升级后：保留数据与配置，无需额外动作
+# 交给 fnOS 恢复升级前的运行状态；旧的独立端口设置不再使用。
 set -u
-echo "upgrade ok: $(date)" >> "$TRIM_PKGVAR/install.log" 2>/dev/null || true
-exit 0
+rm -f -- "${TRIM_PKGETC:?}/port.conf" || { echo '无法清理旧端口配置，请检查应用配置目录权限。' > "$TRIM_TEMP_LOGFILE"; exit 1; }

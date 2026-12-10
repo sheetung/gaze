@@ -851,7 +851,7 @@
   <!-- ============ 侧栏 ============ -->
   <aside class="sidebar">
     <div class="brand">
-      <img class="logo" src="/assets/logo.svg" alt="观己" width="36" height="36">
+      <img class="logo" src="./assets/logo.svg" alt="观己" width="36" height="36">
       <div class="txt"><b>观己</b><span>gaze · 观看日报</span></div>
     </div>
     <nav class="nav">
@@ -1057,9 +1057,10 @@
         <div class="set-group" data-sgroup="network">
           <div class="set-sec">
             <h2>网页面板</h2>
-            <div class="desc">默认只监听本机。开启局域网后，同网段的手机/平板也能访问——共享访问前，请按部署说明启用鉴权；容器端口映射由 Compose 管理。</div>
+            <div class="desc" id="tcpNetworkDesc">默认只监听本机。开启局域网后，同网段的手机/平板也能访问——共享访问前，请按部署说明启用鉴权；容器端口映射由 Compose 管理。</div>
+            <div class="desc" id="gatewayNetworkDesc" hidden>网页入口和访问范围由飞牛网关管理。</div>
             <div class="fields">
-              <div class="f-row2">
+              <div class="f-row2" id="tcpNetworkControls">
                 <div class="f"><label>允许局域网访问</label><div class="ctl">
                   <label class="switch"><input type="checkbox" id="allowLan">
                     <span class="track"></span><span>监听 0.0.0.0（改完需重启）</span></label></div></div>
@@ -1122,30 +1123,32 @@
         <div class="set-group" data-sgroup="security">
           <div class="set-sec">
             <h2>面板安全</h2>
-            <div class="desc">给面板加一道登录口令。开启后，用浏览器或飞牛 App 打开都要先输入用户名 <code>gaze</code> 和口令。</div>
-            <div class="fields">
-              <div class="f"><label>登录口令</label><div class="ctl">
-                <label class="switch"><input type="checkbox" id="authEnabled">
-                  <span class="track"></span><span>打开面板需要登录</span></label>
-                <div class="hint" id="authStatus"></div></div></div>
-              <div class="f" id="authPwRow"><label>设置新口令</label><div class="ctl">
-                <input type="password" id="authPassword" autocomplete="new-password"
-                       placeholder="至少 6 位，留空表示不修改">
-                <div class="hint">口令保存为加盐哈希，不会明文写进配置文件；用户名固定为 <code>gaze</code>。</div>
-              </div></div>
-              <div class="f" id="authPw2Row"><label>再输一次</label><div class="ctl">
-                <input type="password" id="authPassword2" autocomplete="new-password">
-                <div class="hint">两次输入需一致，防止手滑。</div>
-              </div></div>
-            </div>
-            <div class="warn" style="margin-top:14px">
-              口令通过 HTTP Basic 传输，<b>明文 HTTP 下不作为加密手段</b>。只在家用局域网使用足够；
-              若要经公网访问，请在前面套一层 HTTPS 反向代理。
-            </div>
-            <div class="hint" id="authEnvNote" style="margin-top:10px"></div>
-            <div style="margin-top:14px">
-              <button type="button" id="btnLogout" class="ghost" style="display:none">退出登录</button>
-              <span class="hint" style="margin-left:8px">清除本机保存的登录状态</span>
+            <div class="desc" id="gatewayAuthDesc" hidden>登录由飞牛系统管理，飞牛管理员可以访问面板。</div>
+            <div id="tcpAuth">
+              <div class="desc">可为面板启用登录口令。开启后，需要使用用户名 <code>gaze</code> 和口令登录。</div>
+              <div class="fields">
+                <div class="f"><label>登录口令</label><div class="ctl">
+                  <label class="switch"><input type="checkbox" id="authEnabled">
+                    <span class="track"></span><span>打开面板需要登录</span></label>
+                  <div class="hint" id="authStatus"></div></div></div>
+                <div class="f" id="authPwRow"><label>设置新口令</label><div class="ctl">
+                  <input type="password" id="authPassword" autocomplete="new-password"
+                         placeholder="至少 6 位，留空表示不修改">
+                  <div class="hint">口令保存为加盐哈希，用户名固定为 <code>gaze</code>。</div>
+                </div></div>
+                <div class="f" id="authPw2Row"><label>再输一次</label><div class="ctl">
+                  <input type="password" id="authPassword2" autocomplete="new-password">
+                  <div class="hint">两次输入需一致，防止手滑。</div>
+                </div></div>
+              </div>
+              <div class="warn" style="margin-top:14px">
+                明文 HTTP 不会加密登录口令。若要经公网访问，请使用 HTTPS 反向代理。
+              </div>
+              <div class="hint" id="authEnvNote" style="margin-top:10px"></div>
+              <div id="logoutControls" hidden style="margin-top:14px">
+                <button type="button" id="btnLogout" class="ghost">退出登录</button>
+                <span class="hint" style="margin-left:8px">清除本机保存的登录状态</span>
+              </div>
             </div>
           </div>
         </div>
@@ -1171,11 +1174,11 @@
             <div class="desc">如果这个小工具帮你省下了时间，可以请我喝杯咖啡。完全自愿，不影响任何功能。</div>
             <div class="qr-row">
               <figure class="qr">
-                <img src="/assets/wechat.png" alt="微信赞赏码" loading="lazy">
+                <img src="./assets/wechat.png" alt="微信赞赏码" loading="lazy">
                 <figcaption>微信</figcaption>
               </figure>
               <figure class="qr">
-                <img src="/assets/alipay.png" alt="支付宝赞赏码" loading="lazy">
+                <img src="./assets/alipay.png" alt="支付宝赞赏码" loading="lazy">
                 <figcaption>支付宝</figcaption>
               </figure>
             </div>
@@ -1523,7 +1526,7 @@ function itemsSectionHtml(d){
     var ev=EV[it.evidence]||EV.unknown;
     html+='<article class="item fade">';
     html+='<div class="head">';
-    if(it.cover) html+='<img class="thumb" src="/thumb?u='+encodeURIComponent(it.cover)+'" loading="lazy" alt="" onerror="this.style.display=\'none\'">';
+    if(it.cover) html+='<img class="thumb" src="./thumb?u='+encodeURIComponent(it.cover)+'" loading="lazy" alt="" onerror="this.style.display=\'none\'">';
     html+='<div style="flex:1;min-width:0">';
     html+='<h3><span class="idx">'+(i+1)+'</span><a href="'+esc(it.url)+'" target="_blank" rel="noopener">'+esc(it.title)+'</a></h3>';
     var m=[esc(it.up||"—"),esc(it.watched_at),it.watch_minutes+" 分钟"];
@@ -1633,12 +1636,12 @@ function trendRangeBar(){
 
 function loadTrendStats(){
   var r = trendRangeDates(TREND.range);
-  var url = "/api/stats?from=" + encodeURIComponent(r[0]) + "&to=" + encodeURIComponent(r[1]);
+  var url = "./api/stats?from=" + encodeURIComponent(r[0]) + "&to=" + encodeURIComponent(r[1]);
   // 热力图固定看最近一年，与顶部区间无关
   var today = S.today || r[1];
   var yearAgo = new Date(today + "T00:00:00");
   yearAgo.setDate(yearAgo.getDate() - 370);
-  var heatUrl = "/api/stats?from=" + encodeURIComponent(yearAgo.toISOString().slice(0, 10)) +
+  var heatUrl = "./api/stats?from=" + encodeURIComponent(yearAgo.toISOString().slice(0, 10)) +
     "&to=" + encodeURIComponent(today);
 
   Promise.all([
@@ -2122,7 +2125,7 @@ function barList(buckets,opts){
 
 function renderProfile(){
   $("profile").innerHTML='<div class="empty">加载中…</div>';
-  api("/api/profile?days=30").then(function(p){
+  api("./api/profile?days=30").then(function(p){
     S.profile=p;
     var html='';
     var nDays=p.days_with_data||0;
@@ -2292,7 +2295,7 @@ $("dpToday").addEventListener("click", function () {
 });
 
 function loadState(){
-  return api("/api/state").then(function(st){
+  return api("./api/state").then(function(st){
     S.state=st;
     renderDates(st.dates||[], {yesterday: st.yesterday, today: st.today});
     fillSettings(st.config);
@@ -2306,8 +2309,8 @@ function loadState(){
 }
 function loadDigest(date){
   $("report").innerHTML='<div class="empty">加载中…</div>';
-  $("rawLink").href="/api/report?date="+encodeURIComponent(date);
-  api("/api/digest?date="+encodeURIComponent(date))
+  $("rawLink").href="./api/report?date="+encodeURIComponent(date);
+  api("./api/digest?date="+encodeURIComponent(date))
     .then(function(d){ S.digest=d; renderReport(d); })
     .catch(function(e){ $("report").innerHTML='<div class="empty">'+esc(e.message)+'</div>'; });
 }
@@ -2343,13 +2346,27 @@ function fillSettings(c){
     ? "已配置（末 4 位 "+h.secret.tail+"），留空不修改"
     : "钉钉/飞书机器人开了「加签」才需要填";
   var w=c.web||{};
+  var gatewayManaged=!!w.gateway_managed;
+  $("tcpNetworkDesc").hidden=gatewayManaged;
+  $("tcpNetworkControls").style.display=gatewayManaged?"none":"";
+  $("gatewayNetworkDesc").hidden=!gatewayManaged;
+  $("tcpAuth").hidden=gatewayManaged;
+  $("gatewayAuthDesc").hidden=!gatewayManaged;
+  if (gatewayManaged) {
+    $("lanUrls").textContent=new URL("./", location.href).href;
+    $("lanNote").textContent="";
+    $("managedWebHint").textContent="";
+    $("authPassword").value="";
+    $("authPassword2").value="";
+    return;
+  }
   $("authEnabled").checked=!!w.auth_enabled;
   $("authEnabled").disabled=!!w.auth_from_env;
   $("authPassword").value="";$("authPassword2").value="";
   $("authStatus").textContent = w.auth_from_env
     ? "已由环境变量开启，界面不可修改"
     : (w.auth_enabled ? "已开启：打开面板需要登录" : "未开启：同网段设备可直接打开面板");
-  $("btnLogout").style.display = w.auth_enabled ? "" : "none";
+  $("logoutControls").hidden = !w.auth_enabled;
   $("authEnvNote").textContent = w.auth_from_env
     ? "当前口令来自部署环境变量 GAZE_PANEL_TOKEN，如需修改请改部署配置。"
     : "";
@@ -2400,16 +2417,20 @@ function saveSettings(){
       format:$("hookFormat").value, mode:$("hookMode").value,
       secret:$("hookSecret").value, report_url:$("hookReportUrl").value.trim()}
   };
-  if($("allowLan").disabled) delete body.web.allow_lan;
-  if($("authEnabled").disabled) delete body.web.auth_enabled;
-  // 开启口令时前端先校验两次输入，避免把服务端的校验错误当成保存失败
-  if(body.web.auth_enabled && body.web.auth_password){
-    if(body.web.auth_password.length<6){ $("saveMsg").textContent="口令至少 6 位"; return; }
-    if(body.web.auth_password!==$("authPassword2").value){ $("saveMsg").textContent="两次输入的口令不一致"; return; }
+  if($("tcpAuth").hidden){
+    delete body.web;
+  }else{
+    if($("allowLan").disabled) delete body.web.allow_lan;
+    if($("authEnabled").disabled) delete body.web.auth_enabled;
+    // 开启口令时先校验两次输入
+    if(body.web.auth_enabled && body.web.auth_password){
+      if(body.web.auth_password.length<6){ $("saveMsg").textContent="口令至少 6 位"; return; }
+      if(body.web.auth_password!==$("authPassword2").value){ $("saveMsg").textContent="两次输入的口令不一致"; return; }
+    }
+    if($("webPort").disabled) delete body.web.port;
   }
-  if($("webPort").disabled) delete body.web.port;
   $("saveMsg").textContent="保存中…";
-  api("/api/config",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
+  api("./api/config",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
     .then(function(r){
       fillSettings(r.config);
       $("sessdata").value="";$("bilijct").value="";$("apiKey").value="";$("hookSecret").value="";
@@ -2431,15 +2452,17 @@ function waitForRestart(target){
   var tries=0, maxTries=25;
   function ping(){
     tries++;
-    fetch("/api/state",{cache:"no-store"})
+    fetch("./api/state",{cache:"no-store"})
       .then(function(r){ return r.ok ? r.json() : null; })
       .then(function(){
         $("saveMsg").textContent="面板已重启 ✓";
         toast("面板已重启");
-        var cur=location.origin;
-        if(target && target!==cur){
-          $("saveMsg").textContent="面板已重启，即将跳转到 "+target;
-          setTimeout(function(){ location.href=target+"#settings"; }, 800);
+        var base=new URL("./", location.href);
+        var dest=null;
+        try{ if(target) dest=new URL(target, base); }catch(e){ dest=null; }
+        if(dest && dest.origin!==location.origin){
+          $("saveMsg").textContent="面板已重启，即将跳转到 "+dest.origin+base.pathname;
+          setTimeout(function(){ location.href=dest.origin+base.pathname+"#settings"; }, 800);
         }else{
           setTimeout(function(){ location.reload(); }, 700);
         }
@@ -2642,8 +2665,8 @@ if ($("modelSearch")) {
 $("btnSave").addEventListener("click", saveSettings);
 
 $("btnLogout").addEventListener("click", function () {
-  fetch("/api/logout", { method: "POST", headers: { "Content-Type": "application/json" } })
-    .finally(function () { location.href = "/login"; });
+  fetch("./api/logout", { method: "POST", headers: { "Content-Type": "application/json" } })
+    .finally(function () { location.href = new URL("./login", location.href).href; });
 });
 
 var scanning = null;
@@ -2655,7 +2678,7 @@ function scanModels() {
   if (scanning) return scanning;
   $("scanMsg").textContent = "扫描中…";
   $("btnScanModels").disabled = true;
-  scanning = api("/api/llm/models", {
+  scanning = api("./api/llm/models", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ base_url: base, api_key: $("apiKey").value })
   }).then(function (r) {
@@ -2687,7 +2710,7 @@ $("btnHookTest").addEventListener("click", function () {
   var url = ($("hookUrl").value || "").trim();
   if (!url && !$("hookUrl").dataset.configured) { $("hookTestMsg").textContent = "请先填写 Webhook 地址"; return; }
   $("hookTestMsg").textContent = "发送中…";
-  api("/api/webhook/test", {
+  api("./api/webhook/test", {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ url: url, format: $("hookFormat").value, secret: $("hookSecret").value })
   }).then(function (r) {
@@ -2711,7 +2734,7 @@ function pollJob(loop){
   if(jobPolling) return;
   jobPolling=true;
   function tick(){
-    api("/api/job").then(function(j){
+    api("./api/job").then(function(j){
       var logs=j.logs||[], p=j.progress||{}, result=j.last_result;
       $("logBox").textContent=logs.join("\n");
       if(j.running || (result && !result.ok)) $("logWrap").style.display="block";
@@ -2742,7 +2765,7 @@ function openTranscript(bvid){
   $("modalMeta").textContent="加载中…";
   $("modalBody").innerHTML="";
   $("modal").classList.add("on");
-  api("/api/transcript?bvid="+encodeURIComponent(bvid)).then(function(t){
+  api("./api/transcript?bvid="+encodeURIComponent(bvid)).then(function(t){
     $("modalMeta").textContent="来源 "+t.source+" · 语言 "+(t.language||"—")+
       " · "+t.chars+" 字 · 覆盖率 "+Math.round((t.coverage||0)*100)+"%"+
       (t.notes?" · "+t.notes:"");
@@ -2781,7 +2804,7 @@ document.querySelectorAll(".nav-item").forEach(function(el){
 
 /* 进入「日志」页时补一次当前日志，并滚到末尾 */
 function refreshLogs(){
-  api("/api/job").then(function(j){
+  api("./api/job").then(function(j){
     var box=$("logBox");
     var lines=j.logs||[];
     box.textContent=lines.length?lines.join("\n")
@@ -3029,7 +3052,7 @@ $("btnBatchStart").addEventListener("click",function(){
   var force=$("batchForce").checked;
   $("btnBatchStart").disabled=true;
   $("batchHint").textContent="已提交，运行日志见下方…";
-  api("/api/run",{method:"POST",headers:{"Content-Type":"application/json"},
+  api("./api/run",{method:"POST",headers:{"Content-Type":"application/json"},
     body:JSON.stringify({from:from,to:to,ingest:true,summarize:true,force:force})})
     .then(function(r){
       $("batchModal").classList.remove("on");

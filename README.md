@@ -6,7 +6,7 @@
 
 单条总结 → 每日回顾 → 长期画像 · 词表自己长 · 本地运行 · 只读访问
 
-![Version](https://img.shields.io/badge/version-0.3.26-fb5c8d?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.4.0-fb5c8d?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![Deps](https://img.shields.io/badge/运行时依赖-httpx%20%2B%20tzdata-fb5c8d?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-0f9d76?style=flat-square)
@@ -104,6 +104,10 @@ docker compose logs -f --tail=100 gaze
 
 - **别加 `-v`**：`docker compose down -v` 会删掉数据卷。本项目数据挂在宿主机目录，`down` 本身是安全的。
 - **升级前备份**：`cp -r data data.bak-$(date +%Y%m%d)`。
+
+### 飞牛 fnOS
+
+在应用中心手动安装 `.fpk`，再用管理员账号从飞牛桌面打开「观己」。应用复用飞牛的访问地址和登录状态，不需要单独映射端口。见 [fnOS 安装说明](fnos/README.md)。
 
 ### 本地运行
 

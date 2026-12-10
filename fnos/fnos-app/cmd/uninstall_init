@@ -1,12 +1,3 @@
 #!/bin/bash
-# 卸载前：停止服务
-set -u
-PIDFILE="$TRIM_PKGVAR/app.pid"
-if [ -f "$PIDFILE" ]; then
-  pid="$(head -n1 "$PIDFILE" | tr -d '[:space:]')"
-  [ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null || true
-  sleep 1
-  [ -n "$pid" ] && kill -KILL "$pid" 2>/dev/null || true
-  rm -f "$PIDFILE"
-fi
-exit 0
+# 先停服务，再按卸载向导的选择处理用户数据。
+exec /bin/bash "${BASH_SOURCE[0]%/*}/main" stop

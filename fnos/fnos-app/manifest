@@ -1,5 +1,5 @@
 appname=com.gaze
-version=0.3.26
+version=0.4.0
 display_name=观己 Gaze
 desc=把 B站观看记录变成每日回顾与个人画像。日报含单条总结、整体分析、时间戳章节与主题标签，数据只存本地。
 source=thirdparty
@@ -13,7 +13,5 @@ install_dep_apps=python312
 desktop_uidir=ui
 desktop_applaunchname=com.gaze.Application
 ctl_stop=true
-service_port=${wizard_port}
-checkport=true
 disable_authorization_path=true
-changelog=0.3.26：深色模式滚动条改为浅色细条并去掉白边；主题切换按钮加了日/月图标切换动画；趋势页自定义区间弹窗改为滚动或点击外部即收起。0.3.25：安装包发布说明改为「更新内容 + 安装方式」
+changelog=0.4.0：原生 fnOS 应用改走统一网关 /app/com.gaze，只允许管理员从桌面打开，不再占用或监听独立端口。0.3.26：深色模式滚动条改为浅色细条并去掉白边；主题切换按钮加了日/月图标切换动画；趋势页自定义区间弹窗改为滚动或点击外部即收起。0.3.25：安装包发布说明改为「更新内容 + 安装方式」

@@ -1,167 +1,50 @@
-# 飞牛 fnOS 原生应用包
+# 观己 · fnOS 原生应用包
 
-把「观己」打包成 fnOS 原生应用（`.fpk`）。安装时只会问一件事：**对外服务端口**；
-其余配置（B站登录、大模型、Webhook）安装后在应用页面里填写。
+从 0.4.0 起，以 **fnOS 管理员**登录，打开桌面「观己 Gaze」，或在同一系统域名访问 `/app/com.gaze`。独立端口及旧书签不再可用；无需端口转发。Docker 和独立 Python 部署不受影响。
 
-参考：<https://developer.fnnas.com/docs/guide/>
+## 安装、升级和卸载
 
-## 目录
+1. 本包保留最低系统版本 **fnOS 1.2.1200**。在应用中心安装依赖应用 `python312`，再手动安装 `.fpk`。安装向导只说明访问方式，不收集端口或密码。
+2. 用管理员入口打开设置，配置 B 站、大模型和推送。普通用户不可见该入口，直接请求也不能访问业务接口。
+3. 覆盖升级保留 `$TRIM_PKGVAR/data` 和 `$TRIM_PKGETC/config.toml`，不再使用旧 `port.conf`。卸载默认保留数据；明确选择删除才清理，建议先备份上述两处。
 
-```
-fnos/
-├── README.md
-└── fnos-app/                # fnpack 项目根目录
-    ├── manifest             # 应用元信息（端口用 ${wizard_port}）
-    ├── ICON.PNG             # 64×64
-    ├── ICON_256.PNG         # 256×256
-    ├── config/
-    │   ├── privilege        # 以专用用户 gaze 运行
-    │   └── resource         # 声明 gaze/exports 共享目录
-    ├── wizard/install       # 安装向导：只问端口
-    ├── cmd/                 # 生命周期脚本（install/upgrade/uninstall/config/main）
-    └── app/
-        ├── docker/docker-compose.yaml
-        └── ui/{config,images/}
-```
+## 入口和运行环境
 
-## 运行方式
+- `fnos-app/app/ui/config` 声明一个 `iframe` 入口，`gatewayPrefix` / `url` 均为 `/app/com.gaze`，`gatewaySocket=app.sock`，`allUsers=false` 且 `control.accessPerm=readonly`。
+- `cmd/main` 用专用包用户 `gaze` 启动 `python3 -m gaze.cli serve`，导出 `GAZE_GATEWAY_SOCKET=$TRIM_APPDEST/app.sock`；只监听 Unix socket，不绑定 TCP。`python312` 提供解释器，应用代码与 Python 依赖在 `target/gaze` 和 `target/lib`，不需要 Docker。
+- fnOS 网关校验 NAS 登录态；观己在 Unix socket 上检查管理员身份。不要把 socket 公开给任意本机用户或其他代理，不要用 `chmod 666/777` 排错。
+- 版本说明：官方为 `TRIM_SYS_TIMEZONE` 指定 fnOS 1.2.1200；统一网关文档未单列其最低系统版本，也未指定网关 worker 的用户或组。本包沿用原有版本下限，不将其当作真机验证结论。
 
-**原生 Python 应用，不使用 Docker。**
+## 验证与排错
 
-- 依赖 fnOS 的 `python312`（`manifest: install_dep_apps=python312`）
-- 打包时把 `gaze` 源码和 `httpx/tzdata` 依赖一起装进包里（`app/gaze`、`app/lib`）
-- 生命周期脚本直接用 `python3 -m gaze.cli serve --host 0.0.0.0 --port <端口>` 起服务
-- 端口来自安装向导；入口用 `type: iframe` + `port: ${wizard_port}`
-- 数据在 `$TRIM_PKGVAR/data`，配置在 `$TRIM_PKGETC/config.toml`，日志在 `$TRIM_PKGVAR/app.log`
+1. 应用中心启动、停止、再次启动观己：启动和状态都检查进程及 `GET /app/com.gaze/healthz` 的 JSON 响应，不仅仅查看 socket 是否存在。安装时检查源码、依赖；启动失败在应用中心给出建议，详细日志位于 `/var/apps/com.gaze/var/app.log`。
+2. 在 NAS 上用包用户或管理员检查服务端本身：
 
-启动失败时最后 30 行日志会写入 `TRIM_TEMP_LOGFILE`，应用中心会直接展示。
+   ```sh
+   curl --unix-socket /var/apps/com.gaze/target/app.sock http://localhost/app/com.gaze/healthz
+   ```
 
-## 改完源码怎么发签名包
+   正常返回 `{"ok":true}`。若 socket 不存在，检查 `python312`、应用日志和 `target` 的包用户写权限。
+3. 用管理员从**实际 fnOS 桌面**打开页面、保存设置；再用普通用户确认入口不可见且访问业务接口被拒绝。若本地健康检查成功而系统入口报 502，核对网关注册、worker 身份、目录遍历权限和 socket ACL；只能授权经核实的系统网关身份。Linux/Docker 本地探针不能替代这一步。
 
-一条命令搞定（准备依赖 → 打包 → 校验签名 → 打印体积/SHA256）：
+## 开发、签名与打包
 
-```powershell
-# Windows 本地（自备 fnpack 可执行文件）
-python fnos/release.py --bump patch `
-  --key C:\path\developer.key --cert C:\path\developer.crt `
-  --fnpack .tools\fnpack.exe
+在仓库根目录运行包配置和向导测试（不打包）：
+
+```sh
+python -m pytest tests/test_fnos_package.py tests/test_uninstall_wizard.py
 ```
 
-```bash
-# 在 NAS 上（推荐，私钥不外传；NAS 已装 fnpack）
-cd ~/gaze && git pull
-python3 fnos/release.py --bump patch \
-  --key ~/developer.key --cert ~/developer.crt
+由发布者在版本、依赖和测试确认后生成 `.fpk`：
+
+```sh
+python fnos/release.py --fnpack /path/to/fnpack --key /private/developer.key --cert /private/developer.crt
 ```
 
-脚本做的事：
+脚本准备源码与依赖、同步 manifest 版本并调用 fnpack。本包是源码直跑，不使用容器镜像。
 
-1. `--bump patch|minor|major`（可选）同时改 `gaze/__init__.py` 与 `pyproject.toml`
-2. 跑 `fnos/prepare.py`：拷源码 + 装 `httpx/tzdata` 到 `app/`，并把 manifest 版本写成项目版本
-3. `fnpack build --key --cert` 生成 `com.gaze.fpk`
-4. 校验包里存在 `META-INF/signature.json`，打印体积与 SHA-256
+### CI 为什么不签名
 
-输出示例：
+公开仓库的工作流不接触签名私钥，只用 `fnpack build --nosign` 生成供手动安装测试的包。正式签名由发布者在可信环境完成；如已准备好代码与依赖，也可直接运行 `fnpack build --key /private/developer.key --cert /private/developer.crt --directory fnos/fnos-app`。
 
-```
-产物 : com.gaze.fpk
-体积 : 1.66 MB
-SHA256: c8ab3b3e...c0e73
-版本 : 0.1.0
-签名 : 已签名 ✓
-```
-
-> **发新版一定要升版本号**（`--bump`），否则 fnOS 认为版本没变，装不上/不会触发升级。
-
-CI 方式：推 `v*` tag（例如 `v0.3.23`）→ 自动构建镜像 + 打包**未签名** `.fpk` 并挂到 Release。
-CI 不持有签名私钥，原因见下文「CI 为什么不签名」。
-
-## 本地打包
-
-```bash
-# 0) 先准备源码与依赖（生成 app/gaze 与 app/lib，已在 .gitignore 中忽略）
-python3 fnos/prepare.py
-
-# 1) 下载 fnpack（按开发机系统）
-#    Linux x86: https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64
-#    Windows  : https://static2.fnnas.com/fnpack/fnpack-1.3.4-windows-amd64
-
-# 2) 无签名（仅本地测试，不能上架）
-fnpack build --nosign --directory fnos/fnos-app
-
-# 3) 有证书时签名打包
-fnpack cert import -key ./developer.key -crt ./developer.crt
-fnpack build --directory fnos/fnos-app
-```
-
-产物是当前目录下的 `Gaze.fpk`。
-
-Windows 上 `fnpack cert import` 会往 `%APPDATA%\fnpack` 写证书，遇到权限问题时可直接在打包时指定密钥：
-
-```powershell
-fnpack build --key .\developer.key --cert .\developer.crt --directory fnos/fnos-app
-```
-
-签好名的包会多出 `META-INF/`（`developer.crt` + `signature.json`），可用于正常安装。
-
-> Windows 上如果报 `Create tmp dir ... Access is denied`，把 `TEMP`/`TMP` 指到一个可写目录再执行。
-
-## 签名证书
-
-需要的两个文件：
-
-| 文件 | 来源 |
-| --- | --- |
-| `developer.key` | 生成 CSR 时本地产生，**不要外传** |
-| `developer.crt` | 在 [开发者中心](https://developer.fnnas.com/console) 用 CSR 申请后签发 |
-
-签发后把 `.crt` 与 `.key` 放在同一目录，执行：
-
-```bash
-fnpack cert import -key ~/developer.key -crt ~/developer.crt
-cd /path/to/gaze/fnos/fnos-app && fnpack build
-```
-
-## CI 只出未签名包
-
-仓库是公开的，签名私钥不进 CI。CI 产出的包名带 `-unsigned`，仅用于验证能否打包，不能直接安装。
-
-## 持续集成
-
-`.github/workflows/fnos-package.yml`：
-
-| 触发 | 行为 |
-| --- | --- |
-| 推 `main` 且改 `fnos/**` 或该 workflow | **只校验能否打包**（`fnpack build --nosign`），产物立即丢弃 |
-| 手动运行 | 构建 amd64 + arm64 镜像并推送到 GHCR |
-| 推送 `v*` tag | 构建镜像 + 打包**未签名** `.fpk` 并挂到 Release |
-
-## 安装
-
-Release 里的包是未签名的，**可以直接装**：
-
-1. 把 `.fpk` 传到设备
-2. 应用中心 → 手动安装 → 选择该文件
-
-想让包带上自己的签名（例如要给别人装、或走正式安装流程）：
-
-```bash
-git clone https://github.com/sheetung/gaze && cd gaze
-python3 fnos/prepare.py
-fnpack build --key developer.key --cert developer.crt --directory fnos/fnos-app
-```
-
-签好的包会多出 `META-INF/`（`developer.crt` + `signature.json`）。
-
-## 安装测试
-
-1. 把 `Gaze.fpk` 放到 fnOS 设备
-2. 应用中心 → 手动安装（本地安装入口）
-3. 端口填你想用的（默认 8787），安装完成后从桌面图标打开
-
-## 已知待验证
-
-- `app/ui/config` 里的桌面入口用的是 `type: url` + `port: ${wizard_port}`。不同 fnOS 版本对
-  端口型入口的字段支持可能不同，首次在真机安装时请确认图标能正常打开页面。
-- 这个 fpk 是**源码直跑**：依赖 `python312`，包内自带 `app/gaze` 与 `app/lib`，
-  启动时不拉取任何镜像，也不需要外网。
+官方参考：[统一网关](https://developer.fnnas.com/docs/core-concepts/gateway-registration/) · [管理员入口](https://developer.fnnas.com/docs/core-concepts/app-entry/) · [Manifest](https://developer.fnnas.com/docs/core-concepts/manifest/) · [Python 运行时](https://developer.fnnas.com/docs/core-concepts/runtime/) · [生命周期](https://developer.fnnas.com/docs/core-concepts/framework/) · [环境变量](https://developer.fnnas.com/docs/core-concepts/environment-variables/)

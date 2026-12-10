@@ -1,80 +1,53 @@
 #!/bin/bash
-# 启停/状态：直接跑 Python 服务
+# fnOS 原生包不启用 TCP；socket 的创建、权限与清理由服务端负责。
 set -u
-
-APP="$TRIM_APPDEST"
-ETC="$TRIM_PKGETC"
-VAR="$TRIM_PKGVAR"
+umask 077
+APP="${TRIM_APPDEST:?}"
+VAR="${TRIM_PKGVAR:?}"
+ETC="${TRIM_PKGETC:?}"
 LOG="$VAR/app.log"
 PIDFILE="$VAR/app.pid"
-PYBIN="/var/apps/python312/target/bin"
+PYTHON=/var/apps/python312/target/bin/python3
+export GAZE_GATEWAY_SOCKET="$TRIM_APPDEST/app.sock"
 
-PORT="$(cat "$ETC/port.conf" 2>/dev/null || echo 8787)"
-case "$PORT" in ''|*[!0-9]*) PORT=8787 ;; esac
-
-log() { echo "$(date '+%F %T') $*" >> "$LOG"; }
-
-running() {
-  [ -f "$PIDFILE" ] || return 1
-  pid="$(head -n1 "$PIDFILE" 2>/dev/null | tr -d '[:space:]')"
-  [ -n "$pid" ] || return 1
-  kill -0 "$pid" 2>/dev/null
+fail() { printf '%s\n' "$1" > "$TRIM_TEMP_LOGFILE"; exit 1; }
+owned_process() {
+  local p="$1"; local -a argv
+  [[ "$p" =~ ^[1-9][0-9]*$ ]] && [[ -r /proc/$p/cmdline ]] || return 1
+  mapfile -d '' -t argv < "/proc/$p/cmdline" || return 1
+  [[ "${argv[1]:-}" == -m && "${argv[2]:-}" == gaze.cli && "${argv[3]:-}" == serve ]]
 }
-
-start_app() {
-  if running; then exit 0; fi
-  mkdir -p "$VAR/data"
-  export PATH="$PYBIN:$PATH"
-  export PYTHONPATH="$APP/lib:$APP"
-  export PYTHONUNBUFFERED=1
-  export GAZE_DATA_DIR="$VAR/data"
-  export GAZE_CONFIG_PATH="$ETC/config.toml"
-  export GAZE_ALLOW_LAN=1
-  export GAZE_PORT="$PORT"
-  export TZ=Asia/Shanghai
-
-  if ! command -v python3 >/dev/null 2>&1; then
-    echo "缺少 Python 运行环境（python312），请先安装依赖应用。" > "$TRIM_TEMP_LOGFILE"
-    exit 1
-  fi
-
-  log "start: port=$PORT"
-  nohup python3 -m gaze.cli serve --host 0.0.0.0 --port "$PORT" >> "$LOG" 2>&1 &
-  echo $! > "$PIDFILE"
-
-  # 等端口就绪（最多 20 秒）
-  if python3 "$APP/portcheck.py" "$PORT" 20; then
-    log "started: pid=$(cat "$PIDFILE")"
-    exit 0
-  fi
-
-  tail -n 30 "$LOG" > "$TRIM_TEMP_LOGFILE" 2>/dev/null || true
-  log "start timeout"
-  exit 1
-}
-
+running() { [[ -f "$PIDFILE" ]] && read -r pid < "$PIDFILE" && owned_process "$pid"; }
+ready() { "$PYTHON" "$APP/gatewaycheck.py" "$GAZE_GATEWAY_SOCKET" /app/com.gaze/healthz "$1"; }
 stop_app() {
   if running; then
-    pid="$(head -n1 "$PIDFILE" | tr -d '[:space:]')"
-    kill -TERM "$pid" 2>/dev/null || true
-    i=0
-    while kill -0 "$pid" 2>/dev/null && [ $i -lt 10 ]; do sleep 1; i=$((i + 1)); done
-    kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null || true
-    log "stopped: pid=$pid"
+    local target="$pid"
+    kill -TERM "$target" 2>/dev/null || true
+    for ((i=0; i<50; i++)); do owned_process "$target" || break; sleep 0.2; done
+    if owned_process "$target"; then kill -KILL "$target" || return 1; fi
   fi
-  rm -f "$PIDFILE"
-  exit 0
+  rm -f -- "$PIDFILE"
 }
-
-case "$1" in
-  start) start_app ;;
+case "${1:-}" in
+  start)
+    [[ -x "$PYTHON" ]] || fail '请在应用中心安装或修复 Python 3.12（python312）后重试。'
+    if running; then
+      ready 2 && exit 0
+      fail "观己进程存在，但网关健康检查失败。请在应用中心停止后重启，并检查 $LOG。"
+    fi
+    [[ -w "$APP" && -x "$APP" ]] || fail "应用目录不可写，无法创建 app.sock。请修复 $APP 的包用户权限。"
+    mkdir -p "$VAR/data" || fail '无法创建数据目录，请检查应用存储空间与包用户权限。'
+    cd "$APP" || fail '无法进入应用目录。'
+    export PATH="${PYTHON%/*}:$PATH" PYTHONPATH="$APP/lib:$APP" PYTHONUNBUFFERED=1
+    export GAZE_DATA_DIR="$VAR/data" GAZE_CONFIG_PATH="$ETC/config.toml" TZ="${TRIM_SYS_TIMEZONE:-Asia/Shanghai}"
+    nohup "$PYTHON" -m gaze.cli serve </dev/null >> "$LOG" 2>&1 &
+    child=$!
+    printf '%s\n' "$child" > "$PIDFILE" || { kill "$child"; fail '无法写入服务 PID 文件。'; }
+    if ready 20 >> "$LOG" 2>&1 && running; then exit 0; fi
+    stop_app
+    fail "观己未能通过 app.sock 健康检查。请检查应用目录写权限、python312 和 $LOG 后重试。"
+    ;;
   stop) stop_app ;;
-  status)
-    if running; then exit 0; fi
-    exit 3
-    ;;
-  *)
-    echo "Unknown command: $1" > "$TRIM_TEMP_LOGFILE"
-    exit 1
-    ;;
+  status) running && ready 1 >/dev/null 2>&1 && exit 0; exit 3 ;;
+  *) fail '支持的操作：start、stop、status。' ;;
 esac

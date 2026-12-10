@@ -136,11 +136,14 @@ cd /path/to/gaze/fnos/fnos-app && fnpack build
 | 手动运行 | 构建 amd64 + arm64 镜像并推送到 GHCR |
 | 推送 `v*` tag | 构建镜像 + 打包**未签名** `.fpk` 并挂到 Release |
 
-## 想要能装的包
+## 安装
 
-未签名包没法直接在应用中心安装，任选一条：
+Release 里的包是未签名的，**可以直接装**：
 
-**A. 自己签名**（推荐，私钥只在你手上）
+1. 把 `.fpk` 传到设备
+2. 应用中心 → 手动安装 → 选择该文件
+
+想让包带上自己的签名（例如要给别人装、或走正式安装流程）：
 
 ```bash
 git clone https://github.com/sheetung/gaze && cd gaze
@@ -148,17 +151,7 @@ python3 fnos/prepare.py
 fnpack build --key developer.key --cert developer.crt --directory fnos/fnos-app
 ```
 
-产出的 `com.gaze.fpk` 里会有 `META-INF/developer.crt` 与 `META-INF/signature.json`，
-可以正常安装。
-
-**B. 开发者模式**
-
-用 `fnpack build --nosign` 的产物配合设备的开发者模式安装。不同 fnOS 版本入口不同，
-且不保证可长期使用。
-
-**C. 用 Docker**
-
-完全绕开 fpk，见仓库根目录 README 的 Docker 部署一节。
+签好的包会多出 `META-INF/`（`developer.crt` + `signature.json`）。
 
 ## 安装测试
 

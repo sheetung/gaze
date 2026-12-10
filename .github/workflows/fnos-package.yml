@@ -148,6 +148,24 @@ jobs:
           files: "*.fpk"
           fail_on_unmatched_files: true
           body: |
+            CI 构建的未签名包（不含 `META-INF/` 签名文件）。
+
+            ### 安装
+
+            fnOS 应用中心 → 手动安装，选择本附件。
+
+            想让包带上你自己的签名：
+
+            ```bash
+            fnpack build --key developer.key --cert developer.crt --directory fnos/fnos-app
+            ```
+
+      - name: 上传到 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: "*.fpk"
+          fail_on_unmatched_files: true
+          body: |
             ## ⚠️ 这是**未签名**安装包
 
             本仓库是公开仓库，CI 不持有签名私钥，因此这里发布的是未签名包：

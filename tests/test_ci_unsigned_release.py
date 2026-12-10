@@ -40,9 +40,20 @@ def test_release_checks_tag_matches_version():
     assert "请先统一版本号" in release
 
 
-def test_release_body_warns_it_is_unsigned():
-    assert "未签名" in WF
-    assert "请勿直接双击安装" in WF or "请勿直接安装" in WF
+def test_release_body_is_short_and_mentions_manual_install():
+    """未签名包也能手动安装，正文只留必要信息。"""
+    body = WF[WF.index("body: |"):]
+    body = body[: body.index("      - name:")] if "      - name:" in body else body
+    assert "未签名" in body
+    assert "手动安装" in body
+    # 不再有吓人的「请勿安装」和长篇三条方案
+    assert "请勿直接" not in body
+    assert len(body.splitlines()) < 20
+
+
+def test_fnos_readme_says_unsigned_packages_can_be_installed():
+    assert "可以直接装" in FNOS_README
+    assert "开发者模式" not in FNOS_README
 
 
 def test_release_artifact_name_is_marked_unsigned():

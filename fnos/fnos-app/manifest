@@ -1,5 +1,5 @@
 appname=com.gaze
-version=0.3.24
+version=0.3.25
 display_name=观己 Gaze
 desc=把 B站观看记录变成每日回顾与个人画像。日报含单条总结、整体分析、时间戳章节与主题标签，数据只存本地。
 source=thirdparty
@@ -16,4 +16,4 @@ ctl_stop=true
 service_port=${wizard_port}
 checkport=true
 disable_authorization_path=true
-changelog=0.3.24：Docker 部署改为拉取官方镜像（ghcr.io，amd64/arm64），本地构建拆到 docker-compose.build.yml；CI 改为发布未签名安装包。0.3.23：修复远程 HTTPS 访问时封面不显示
+changelog=0.3.25：安装包发布说明改为「更新内容 + 安装方式」，由 manifest 的 changelog 自动生成。0.3.24：Docker 部署改为拉取官方镜像，本地构建拆到 docker-compose.build.yml；CI 发布未签名安装包

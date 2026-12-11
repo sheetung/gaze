@@ -35,13 +35,13 @@
 
 <div align="center">
 
-**日报页（浅色）**
+**日报概览 · 浅色**
 
-<img src="docs/images/report-light.png" width="820" alt="日报页浅色主题">
+<img src="docs/images/report-light.png" alt="日报页浅色主题">
 
-**日报页（深色）**
+**日报概览 · 深色**
 
-<img src="docs/images/report-dark.png" width="820" alt="日报页深色主题">
+<img src="docs/images/report-dark.png" alt="日报页深色主题">
 
 </div>
 
@@ -110,6 +110,8 @@ docker compose logs -f --tail=100 gaze
 在「设置 → 备份与恢复」选择 **仅数据**（默认）、**仅设置**或 **数据和设置**。用户数据包含观看记录、总结、已导出日报和缓存。设置可选择包含 B 站 Cookie、模型密钥和 Webhook 凭据，勾选后必须设置加密口令。部署权限、面板登录状态及环境变量保持在原设备上。
 
 恢复时上传文件，预览范围、时间和来源版本，选好要覆盖的部分再确认。备份及解包上限均为 128 MiB。飞牛已授权账号可操作数据，设置和凭据限管理员；Docker 和手动部署需先启用面板口令。请在生成任务结束后操作。
+
+<img src="docs/images/backup-preview.png" alt="从设置备份恢复：预览备份内容并选择覆盖范围">
 
 ### 飞牛 fnOS
 
@@ -190,7 +192,7 @@ analyze_frames()    看图：回答「画面在展示什么 / 与字幕是否一
 
 <div align="center">
 
-<img src="docs/images/profile.png" width="820" alt="个人画像页">
+<img src="docs/images/profile.png" alt="个人画像页">
 
 </div>
 
@@ -220,7 +222,7 @@ analyze_frames()    看图：回答「画面在展示什么 / 与字幕是否一
 
 <div align="center">
 
-<img src="docs/images/settings.png" width="820" alt="设置页">
+<img src="docs/images/settings.png" alt="设置页">
 
 </div>
 
@@ -236,6 +238,10 @@ analyze_frames()    看图：回答「画面在展示什么 / 与字幕是否一
 
 **跑起来之后**：会自动跳到左侧「日志」页，逐日进度和失败原因都在那儿实时追加。单日失败不会中断后续日期。
 
+**单条视频总结**
+
+<img src="docs/images/report-items.png" alt="单条视频详情中的主题筛选、摘要和依据">
+
 ### 趋势页
 
 顶部一排统计区间：**今天 / 24 小时 / 7 天 / 30 天 / 全部 / 自定义**，默认 7 天。下面的指标卡、曲线、明细表都按所选区间统计；「自定义」可以指定任意起止日期。
@@ -247,7 +253,7 @@ analyze_frames()    看图：回答「画面在展示什么 / 与字幕是否一
 
 <div align="center">
 
-<img src="docs/images/trend.png" width="820" alt="趋势页">
+<img src="docs/images/trend.png" alt="趋势页">
 
 </div>
 

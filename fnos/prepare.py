@@ -81,13 +81,18 @@ def vendor_binary_deps() -> None:
         target = ARCH_DIR / key
         target.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory() as tmp:
-            cmd = [
-                sys.executable, "-m", "pip", "download", "--quiet",
-                "--only-binary=:all:", "--platform", platform_tag,
-                "--python-version", "3.12", "--implementation", "cp",
-                "--abi", "cp312", "--dest", tmp, *BINARY_VENDOR,
-            ]
-            subprocess.run(cmd, check=True)
+            # One package at a time with --no-deps: otherwise pip resolves against
+            # the host interpreter (cp313/cp314 on CI) while targeting cp312/aarch64
+            # and fails with a resolution conflict.
+            for package in BINARY_VENDOR:
+                cmd = [
+                    sys.executable, "-m", "pip", "download", "--quiet",
+                    "--only-binary=:all:", "--no-deps",
+                    "--platform", platform_tag,
+                    "--python-version", "3.12", "--implementation", "cp",
+                    "--abi", "cp312", "--dest", tmp, package,
+                ]
+                subprocess.run(cmd, check=True)
             wheels = sorted(Path(tmp).glob("*.whl"))
             if not wheels:
                 raise SystemExit(f"没有取到 {key} 架构的 wheel")

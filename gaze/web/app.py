@@ -556,6 +556,7 @@ def _config_payload(cfg: Config) -> dict[str, Any]:
         },
         "llm": {
             "base_url": cfg.llm.base_url,
+            "base_url_configured": bool(cfg.llm.base_url),
             "api_key": _mask(cfg.llm.api_key),
             "item_model": cfg.llm.item_model,
             "digest_model": cfg.llm.digest_model,

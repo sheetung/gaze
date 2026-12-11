@@ -1186,7 +1186,7 @@
                 <div class="f"><label for="backupPassword">加密口令</label><div class="ctl">
                   <input type="password" id="backupPassword" autocomplete="new-password" placeholder="留空则不加密">
                   <div class="hint">请单独保存口令；遗忘后无法解密备份。远程访问请使用 HTTPS。</div></div></div>
-                <div class="f"><span>敏感凭据</span><label class="backup-choice"><input type="checkbox" id="backupCredentials">包含已保存的 Cookie、API Key 等凭据（需要加密口令）</label></div>
+                <div class="f"><span>敏感凭据</span><label class="backup-choice"><input type="checkbox" id="backupCredentials">包含已保存的 Cookie、API Key 等凭据（需要加密口令）</label><div class="hint">不勾选时，模型地址和推送地址只在目标设备没有对应密钥时随备份恢复；目标已有密钥则保留现值，避免把旧密钥发到新地址。</div></div>
               </div>
               <div class="backup-actions"><button type="button" id="backupCreate" class="primary">创建并下载</button><span role="status" id="backupCreateMsg"></span></div>
             </div>

@@ -576,6 +576,7 @@ def _merge_settings(raw, incoming):
     if not isinstance(raw, Mapping):
         raise BackupError("当前配置无效")
     changed = copy.deepcopy(incoming)
+    _omit(changed, ("general", "data_dir"))
     protected = {path for env, path in _ENV_OVERRIDES.items() if os.environ.get(env)}
     for parent in (("llm",), ("transcript", "asr", "cloud")):
         selector = (_at(raw, parent + ("api_key_env",))
@@ -593,12 +594,17 @@ def _merge_settings(raw, incoming):
     ):
         address, secret = parent + (endpoint,), parent + (key,)
         new_address, new_key = _at(incoming, address), _at(incoming, secret)
+        current_key = _at(raw, secret)
         paired = new_address is not None and bool(new_key)
+        # Restoring the address is safe when neither side carries a key: there is
+        # nothing that could be sent to the wrong endpoint. Otherwise the address
+        # is only imported together with its own key.
+        unkeyed = bool(new_address) and not new_key and not current_key
         # Webhook URLs are themselves credentials; unsigned destinations may
         # be imported only if they cannot inherit an existing signing secret.
-        if endpoint == "url" and new_address and not _at(raw, secret):
+        if endpoint == "url" and new_address and not current_key:
             paired = True
-        if address in protected or secret in protected or not paired:
+        if address in protected or secret in protected or not (paired or unkeyed):
             _omit(changed, address)
             _omit(changed, secret)
             if endpoint == "url":

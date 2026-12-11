@@ -392,6 +392,16 @@
   .set-savebar{display:flex;align-items:center;gap:12px}
   .set-group{display:none;animation:fade .2s ease both}
   .set-group.on{display:block}
+  .set-savebar[hidden]{display:none}
+  #backupControls{border:0;margin:0;padding:0;min-width:0}
+  #backupStatus:not(:empty){margin-bottom:14px}
+  .backup-actions{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:16px;font-size:13px;color:var(--text-2)}
+  #backupPreview,.backup-actions span{overflow-wrap:anywhere}
+  #backupPreview{border-top:1px solid var(--line);margin-top:18px;font-size:13px}
+  #backupPreview dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 12px}
+  #backupPreview dt{color:var(--muted)} #backupPreview dd{margin:0}
+  .backup-choice{display:inline-flex;align-items:center;gap:6px;margin-right:12px}
+  @media (max-width:720px){.backup-actions button,#backupRestore{width:100%}#backupFile{width:100%;min-width:0}}
   .set-sec{
     background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);
     padding:22px 26px;box-shadow:var(--shadow);margin-bottom:16px
@@ -954,6 +964,7 @@
             <button type="button" class="set-tab" data-stab="digest">采样与日报</button>
             <button type="button" class="set-tab" data-stab="network">面板与推送</button>
             <button type="button" class="set-tab" data-stab="security">安全</button>
+            <button type="button" class="set-tab" data-stab="backup">备份与恢复</button>
             <button type="button" class="set-tab" data-stab="about">关于</button>
           </div>
           <div class="set-savebar">
@@ -1151,6 +1162,43 @@
               </div>
             </div>
           </div>
+        </div>
+
+        <div class="set-group" data-sgroup="backup">
+          <div id="backupStatus" role="status" class="hint"></div>
+          <fieldset id="backupControls" disabled>
+            <div class="set-sec">
+              <h2>下载备份</h2>
+              <div class="desc">备份当前已保存的数据或设置。文件可能包含私人观看记录，请妥善保管。</div>
+              <div class="fields">
+                <div class="f"><label for="backupScope">备份范围</label><div class="ctl">
+                  <select id="backupScope"><option value="data" selected>仅数据</option><option value="settings">仅设置</option><option value="all">数据和设置</option></select></div></div>
+                <div class="f"><label for="backupPassword">加密口令</label><div class="ctl">
+                  <input type="password" id="backupPassword" autocomplete="new-password" placeholder="留空则不加密">
+                  <div class="hint">请单独保存口令；遗忘后无法解密备份。远程访问请使用 HTTPS。</div></div></div>
+                <div class="f"><span>敏感凭据</span><label class="backup-choice"><input type="checkbox" id="backupCredentials">包含已保存的 Cookie、API Key 等凭据（需要加密口令）</label></div>
+              </div>
+              <div class="backup-actions"><button type="button" id="backupCreate" class="primary">创建并下载</button><span role="status" id="backupCreateMsg"></span></div>
+            </div>
+            <div class="set-sec">
+              <h2>从文件恢复</h2>
+              <div class="desc">先上传备份查看内容，再选择要覆盖的范围。仅预览不会修改当前数据。</div>
+              <div class="fields">
+                <div class="f"><label for="backupFile">备份文件</label><div class="ctl"><input type="file" id="backupFile"></div></div>
+                <div class="f"><label for="backupUnlock">解密口令</label><div class="ctl"><input type="password" id="backupUnlock" autocomplete="off" placeholder="未加密的文件请留空"></div></div>
+              </div>
+              <div class="backup-actions"><button type="button" id="backupInspect">上传并预览</button><span role="status" id="backupInspectMsg"></span></div>
+              <div id="backupPreview" hidden>
+                <h3>备份预览</h3>
+                <dl><dt>备份范围</dt><dd id="backupScopeText"></dd><dt>创建时间</dt><dd id="backupCreated"></dd><dt>应用版本</dt><dd id="backupVersion"></dd><dt>加密状态</dt><dd id="backupEncrypted"></dd><dt>包含凭据</dt><dd id="backupHasCredentials"></dd></dl>
+                <p>选择要恢复的内容：</p>
+                <label class="backup-choice"><input type="checkbox" id="backupDataPart">数据</label>
+                <label class="backup-choice"><input type="checkbox" id="backupSettingsPart">设置</label>
+                <p class="warn">恢复会覆盖当前选中的内容，而不是合并。建议先下载当前备份。</p>
+                <button type="button" id="backupRestore">覆盖并恢复…</button>
+              </div>
+            </div>
+          </fieldset>
         </div>
 
         <div class="set-group" data-sgroup="about">
@@ -2795,6 +2843,9 @@ function switchView(name){
   if(name==="trend") renderTrend();
   if(name==="profile") renderProfile();
   if(name==="logs") refreshLogs();
+  if(document.querySelector('[data-stab="backup"].on')){
+    if(name==="settings") enterBackup(); else leaveBackup();
+  }
   document.body.scrollTop=0;window.scrollTo(0,0);
   history.replaceState(null,"",name==="report"?"#":"#"+name);
 }
@@ -2981,10 +3032,150 @@ $("rpToday").addEventListener("click", function () {
   });
 })();
 
+// A preview token belongs only to the displayed file; never persist tokens or passwords.
+var backupState={allowed:false,busy:false,epoch:0,token:null};
+var backupScopes={all:"数据和设置",data:"数据",settings:"设置"};
+function resetBackupPreview(){
+  backupState.token=null;
+  $("backupPreview").hidden=true;
+  $("backupInspectMsg").textContent="";
+}
+function leaveBackup(){
+  backupState.epoch++;
+  backupState.allowed=false;
+  $("backupControls").disabled=true;
+  $("backupPassword").value=$("backupUnlock").value=$("backupFile").value="";
+  $("backupCreateMsg").textContent="";
+  resetBackupPreview();
+}
+async function enterBackup(){
+  var epoch=++backupState.epoch;
+  backupState.allowed=false;
+  $("backupControls").disabled=true;
+  $("backupStatus").textContent="正在检查备份权限…";
+  try{
+    var status=await api("./api/backup/status",{cache:"no-store"});
+    if(epoch!==backupState.epoch) return;
+    backupState.allowed=status.allowed===true;
+    $("backupStatus").textContent=backupState.allowed?"":(status.reason||"当前账户不可备份或恢复。");
+    var allowedScopes=status.scopes||[];
+    Array.from($("backupScope").options).forEach(function(option){option.disabled=!allowedScopes.includes(option.value);});
+    if(!allowedScopes.includes($("backupScope").value)) $("backupScope").value="data";
+    backupSyncScope();
+    $("backupControls").disabled=!backupState.allowed||backupState.busy;
+  }catch(e){if(epoch===backupState.epoch) $("backupStatus").textContent="无法检查备份权限："+e.message;}
+}
+function beginBackup(){
+  if(!backupState.allowed||backupState.busy) return false;
+  backupState.busy=true;
+  $("backupControls").disabled=true;
+  return true;
+}
+function finishBackup(){
+  backupState.busy=false;
+  $("backupControls").disabled=!backupState.allowed;
+}
+function backupSyncScope(){
+  var scope=$("backupScope").value;
+  $("backupCredentials").disabled=scope==="data";
+  if(scope==="data") $("backupCredentials").checked=false;
+}
+backupSyncScope();
+$("backupScope").addEventListener("change",function(){
+  backupSyncScope();
+});
+$("backupCreate").addEventListener("click",async function(){
+  var password=$("backupPassword").value, credentials=$("backupCredentials").checked;
+  if(credentials&&!password){$("backupCreateMsg").textContent="包含凭据时必须设置加密口令。";$("backupPassword").focus();return;}
+  if(!beginBackup()) return;
+  $("backupPassword").value="";
+  var epoch=backupState.epoch;
+  $("backupCreateMsg").textContent="正在打包…";
+  try{
+    var r=await fetch("./api/backup/create",{method:"POST",redirect:"error",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({scope:$("backupScope").value,credentials:credentials,password:password})});
+    if(!r.ok){var err=await r.json();throw new Error(err.error||("HTTP "+r.status));}
+    var blob=await r.blob();
+    if(epoch!==backupState.epoch) return;
+    var url=URL.createObjectURL(blob), a=document.createElement("a");
+    var filename=/filename="?([\w.\-]+)"?/i.exec(r.headers.get("Content-Disposition")||"");
+    a.href=url;a.download=filename?filename[1]:"gaze-backup.gazebak";
+    document.body.appendChild(a);a.click();a.remove();
+    setTimeout(function(){URL.revokeObjectURL(url);},30000);
+    $("backupCreateMsg").textContent="已开始下载，请妥善保管备份文件。";
+  }catch(e){if(epoch===backupState.epoch) $("backupCreateMsg").textContent="创建失败："+backupError(e,password);}
+  finally{finishBackup();}
+});
+function backupError(e,password){
+  var msg=String(e.message||"请求失败");
+  if(e instanceof URIError) return "口令包含无法编码的字符。";
+  if(password){
+    var encoded;
+    try{encoded=encodeURIComponent(password);}catch(ignore){}
+    if(msg.includes(password)||(encoded&&msg.includes(encoded))) return "请检查备份口令。";
+  }
+  return msg;
+}
+$("backupFile").addEventListener("change",function(){$("backupUnlock").value="";resetBackupPreview();});
+$("backupUnlock").addEventListener("input",resetBackupPreview);
+$("backupInspect").addEventListener("click",async function(){
+  resetBackupPreview();
+  var file=$("backupFile").files[0],password=$("backupUnlock").value;
+  if(!file){$("backupInspectMsg").textContent="请先选择备份文件。";return;}
+  if(!beginBackup()) return;
+  var epoch=backupState.epoch;
+  $("backupUnlock").value="";
+  $("backupInspectMsg").textContent="正在上传并校验备份…";
+  try{
+    var result=await api("./api/backup/preview",{method:"POST",redirect:"error",headers:{"Content-Type":"application/octet-stream",
+      "X-Gaze-Backup-Password":encodeURIComponent(password)},body:file});
+    if(epoch!==backupState.epoch) return;
+    var m=result.manifest;
+    if(!m||!["data","settings","all"].includes(m.scope)||!result.token) throw new Error("预览响应无效");
+    $("backupScopeText").textContent=backupScopes[m.scope];
+    $("backupCreated").textContent=m.created_at||"未知";
+    $("backupVersion").textContent=m.app_version||"未知";
+    $("backupEncrypted").textContent=m.encrypted?"已加密":"未加密";
+    $("backupHasCredentials").textContent=m.credentials?"是":"否";
+    var available=result.restorable_parts||[];
+    var hasData=available.some(function(part){return ["database","cache","exports"].includes(part);});
+    var hasSettings=available.includes("settings");
+    $("backupDataPart").checked=hasData;$("backupDataPart").disabled=!hasData;
+    $("backupSettingsPart").checked=hasSettings;$("backupSettingsPart").disabled=!hasSettings;
+    backupState.token=result.token;
+    $("backupPreview").hidden=false;$("backupInspectMsg").textContent="校验完成；尚未恢复。";
+  }catch(e){if(epoch===backupState.epoch) $("backupInspectMsg").textContent="预览失败："+backupError(e,password);}
+  finally{finishBackup();}
+});
+$("backupRestore").addEventListener("click",async function(){
+  if(!backupState.token||!backupState.allowed||backupState.busy) return;
+  var parts=[];
+  if($("backupDataPart").checked) parts.push("data");
+  if($("backupSettingsPart").checked) parts.push("settings");
+  if(!parts.length){$("backupInspectMsg").textContent="请至少选择一项要恢复的内容。";return;}
+  var names=parts.map(function(p){return backupScopes[p];}).join("和");
+  if(!window.confirm("确认用此备份覆盖当前的"+names+"？此操作不能撤销。")) return;
+  if(!beginBackup()) return;
+  var token=backupState.token;
+  resetBackupPreview();
+  $("backupInspectMsg").textContent="正在恢复，请勿关闭页面…";
+  try{
+    var r=await api("./api/backup/restore",{method:"POST",redirect:"error",headers:{"Content-Type":"application/json"},body:JSON.stringify({token:token,parts:parts})});
+    if(r.ok!==true) throw new Error("未收到恢复成功确认");
+    $("backupInspectMsg").textContent="已恢复："+names+"。";
+    $("backupFile").value="";
+    toast("恢复完成");loadState();
+  }catch(e){$("backupInspectMsg").textContent="恢复未确认："+e.message+"。请检查当前内容，重新预览后再试。";}
+  finally{finishBackup();}
+});
+
 $("setTabs").addEventListener("click",function(e){
   var b=e.target.closest(".set-tab");
   if(!b) return;
   var k=b.getAttribute("data-stab");
+  if(b.classList.contains("on")) return;
+  document.querySelector(".set-savebar").hidden=k==="backup";
+  if(k==="backup") enterBackup(); else leaveBackup();
   document.querySelectorAll("#setTabs .set-tab").forEach(function(el){
     el.classList.toggle("on", el===b);
   });

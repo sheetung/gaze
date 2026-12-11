@@ -27,7 +27,7 @@ RUN mkdir -p /app/config /app/data
 COPY pyproject.toml README.md LICENSE ./
 COPY gaze ./gaze
 
-RUN pip install --no-cache-dir httpx tzdata
+RUN pip install --no-cache-dir httpx tzdata cryptography
 
 EXPOSE 8787
 VOLUME ["/app/data"]

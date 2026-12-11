@@ -813,6 +813,98 @@ def _store_and_config() -> tuple[Config, Store]:
     return cfg, store
 
 
+_BACKUP_TICKETS: dict[str, dict[str, Any]] = {}
+_BACKUP_LOCK = threading.Lock()
+_BACKUP_TICKET_TTL = 600.0
+_BACKUP_MAX_TICKETS = 1
+_RESTORE_LOCK = threading.Lock()
+_PANEL_ACTIVITY_LOCK = threading.Lock()
+_PANEL_ACTIVE = 0
+_PREVIEW_LOCK = threading.Lock()
+
+
+def _guard_panel_storage(method):
+    """Exclude in-flight reads, settings writes and new jobs during a snapshot or restore."""
+    from functools import wraps
+
+    @wraps(method)
+    def guarded(self):
+        global _PANEL_ACTIVE
+        route = self._route_path()
+        if route == "/healthz":
+            return method(self)
+        exclusive = method.__name__ == "do_POST" and route in (
+            "/api/backup/create", "/api/backup/restore",
+        )
+        with _PANEL_ACTIVITY_LOCK:
+            busy = _RESTORE_LOCK.locked() or (exclusive and _PANEL_ACTIVE > 0)
+            if not busy:
+                if exclusive:
+                    _RESTORE_LOCK.acquire()
+                else:
+                    _PANEL_ACTIVE += 1
+        if busy:
+            self._error("面板正忙，请稍后重试备份或恢复", 409)
+            return
+        try:
+            return method(self)
+        finally:
+            with _PANEL_ACTIVITY_LOCK:
+                if exclusive:
+                    _RESTORE_LOCK.release()
+                else:
+                    _PANEL_ACTIVE -= 1
+
+    return guarded
+
+
+def _backup_module():
+    """惰性导入，避免未装 cryptography 时影响其它功能。"""
+    from .. import backup
+
+    return backup
+
+
+def _gateway_is_admin(headers: Any) -> bool:
+    return _header_values(headers, "X-Trim-Isadmin") == ["true"]
+
+
+
+
+
+def _issue_backup_ticket(checked: Any, actor: str) -> str:
+    import secrets
+
+    token = secrets.token_urlsafe(24)
+    now = time.monotonic()
+    with _BACKUP_LOCK:
+        expired = [k for k, v in _BACKUP_TICKETS.items() if now - v["created"] > _BACKUP_TICKET_TTL]
+        for key in expired:
+            _BACKUP_TICKETS.pop(key, None)
+        while len(_BACKUP_TICKETS) >= _BACKUP_MAX_TICKETS:
+            _BACKUP_TICKETS.pop(next(iter(_BACKUP_TICKETS)))
+        _BACKUP_TICKETS[token] = {"checked": checked, "actor": actor, "created": now}
+    expiry = threading.Timer(_BACKUP_TICKET_TTL, _expire_backup_ticket, args=(token,))
+    expiry.daemon = True
+    expiry.start()
+    return token
+
+
+def _expire_backup_ticket(token: str) -> None:
+    with _BACKUP_LOCK:
+        _BACKUP_TICKETS.pop(token, None)
+
+
+def _take_backup_ticket(token: str, actor: str) -> Any:
+    now = time.monotonic()
+    with _BACKUP_LOCK:
+        entry = _BACKUP_TICKETS.get(token)
+        if entry is None or entry["actor"] != actor or now - entry["created"] > _BACKUP_TICKET_TTL:
+            return None
+        del _BACKUP_TICKETS[token]
+        return entry["checked"]
+
+
 def _dates_payload(cfg: Config, store: Store) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for date in store.dates_with_events(60):
@@ -1085,6 +1177,92 @@ class Handler(BaseHTTPRequestHandler):
         self._error(message, code)
         return False
 
+    def _handle_backup_create(self, body: dict[str, Any]) -> None:
+        backup = _backup_module()
+        admin = self._backup_admin()
+        scope = str(body.get("scope") or "data").strip().lower()
+        credentials = bool(body.get("credentials"))
+        password = str(body.get("password") or "")
+        if admin:
+            allowed = ("data", "settings", "all")
+        else:
+            allowed = ("data",)
+        if scope not in allowed:
+            self._error("备份设置与凭据需要管理员权限", 403)
+            return
+        if credentials and not admin:
+            self._error("备份凭据需要管理员权限", 403)
+            return
+        if STATE.running:
+            self._error("有任务正在运行，请等它结束后再备份", 409)
+            return
+        cfg = _load_cfg()
+        raw = _read_raw_config() if scope != "data" else {}
+        try:
+            blob = backup.create(cfg, raw, scope, credentials, password)
+        except backup.BackupError as exc:
+            self._error(str(exc), 400)
+            return
+        stamp = datetime.now(ZoneInfo(cfg.timezone)).strftime("%Y%m%d-%H%M%S")
+        extension = "gazebak" if password else "zip"
+        content_type = "application/octet-stream" if password else "application/zip"
+        self._send_file(blob, f"gaze-backup-{scope}-{stamp}.{extension}", content_type)
+
+    def _handle_backup_preview(self) -> None:
+        backup = _backup_module()
+        raw = self._read_raw_body(backup.MAX_ARCHIVE_BYTES)
+        if raw is None:
+            return
+        password = urllib.parse.unquote(self.headers.get("X-Gaze-Backup-Password") or "")
+        try:
+            manifest, checked = backup.inspect(raw, password)
+        except backup.BackupError as exc:
+            self._error(str(exc), 400)
+            return
+        admin = self._backup_admin()
+        parts = manifest.get("parts") or []
+        restorable = [p for p in parts if p != "settings" or admin]
+        if not restorable:
+            self._error("这份备份包含设置，需要管理员权限才能恢复", 403)
+            return
+        token = _issue_backup_ticket(checked, self._backup_actor())
+        self._json({"ok": True, "token": token, "manifest": manifest,
+                    "restorable_parts": restorable})
+
+    def _handle_backup_restore(self, body: dict[str, Any]) -> None:
+        backup = _backup_module()
+        admin = self._backup_admin()
+        token = str(body.get("token") or "")
+        wanted = body.get("parts")
+        if (not isinstance(wanted, list) or not wanted
+                or any(not isinstance(part, str) or part not in (*backup.PARTS, "data") for part in wanted)):
+            self._error("请选择有效的恢复范围")
+            return
+        if "settings" in wanted and not admin:
+            self._error("恢复设置需要管理员权限", 403)
+            return
+        if STATE.running:
+            self._error("有任务正在运行，请等它结束后再恢复", 409)
+            return
+        checked = _take_backup_ticket(token, self._backup_actor())
+        if checked is None:
+            self._error("预览已过期，请重新选择备份文件", 400)
+            return
+        cfg = _load_cfg()
+        current = _read_raw_config() if "settings" in wanted else {}
+        try:
+            result = backup.restore(checked, cfg, current, _config_path(), wanted)
+        except backup.BackupError as exc:
+            self._error(str(exc), 400)
+            return
+        except OSError:
+            self._error("无法写入备份，请检查可用空间和目录权限", 500)
+            return
+        with STATE.lock:
+            STATE.logs = []
+            STATE.last_result = None
+        self._json({"ok": True, "restored": list(result.restored), "skipped": list(result.skipped)})
+
     def _route_path(self) -> str:
         path = urllib.parse.urlparse(self.path).path
         if self.gateway_mode:
@@ -1125,6 +1303,43 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
         self.end_headers()
         self.wfile.write(body)
+
+    def _send_file(self, body: bytes, filename: str, content_type: str = "application/zip") -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.close_connection = True
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_raw_body(self, limit: int) -> bytes | None:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self._error("请求体长度无效", 400)
+            return None
+        if length <= 0:
+            self._error("请求体为空", 400)
+            return None
+        if length > limit:
+            self._error("备份文件过大", 413)
+            return None
+        raw = self.rfile.read(length)
+        if len(raw) != length:
+            self._error("请求体不完整", 400)
+            return None
+        return raw
+
+    def _backup_actor(self) -> str:
+        if self.gateway_mode:
+            return "gateway:" + _header_values(self.headers, "X-Trim-Userid")[0]
+        return "panel"
+
+    def _backup_admin(self) -> bool:
+        return (not self.gateway_mode) or _gateway_is_admin(self.headers)
 
     def _json(self, data: Any, code: int = 200) -> None:
         self._send(code, json.dumps(data, ensure_ascii=False).encode("utf-8"),
@@ -1190,6 +1405,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.close_connection = True
 
+    @_guard_panel_storage
     def do_GET(self) -> None:  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
         path = self._route_path()
@@ -1227,6 +1443,28 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/", "/index.html"):
                 html = (PACKAGE_DIR / "ui.html").read_bytes()
                 self._send(200, html, "text/html; charset=utf-8")
+                return
+            if path == "/api/backup/status":
+                backup = _backup_module()
+                admin = self._backup_admin()
+                allowed = self.gateway_mode or _panel_auth_required()
+                try:
+                    from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: F401
+
+                    crypto = True
+                except Exception:
+                    crypto = False
+                self._json({
+                    "ok": True,
+                    "allowed": allowed,
+                    "reason": "" if allowed else "请先在安全设置中启用面板口令。",
+                    "admin": admin,
+                    "can_settings": admin,
+                    "encryption_available": crypto,
+                    "scopes": (["data", "settings", "all"] if admin else ["data"]) if allowed else [],
+                    "max_archive_bytes": backup.MAX_ARCHIVE_BYTES,
+                    "rationale": "" if admin else "设置与凭据仅限管理员备份",
+                })
                 return
             if path == "/api/state":
                 cfg, store = _store_and_config()
@@ -1322,7 +1560,18 @@ class Handler(BaseHTTPRequestHandler):
                     self._error("日报路径超出导出目录", 400)
                     return
                 if target.is_file():
-                    self._send(200, target.read_bytes(), "text/html; charset=utf-8")
+                    report = target.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(report)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Content-Security-Policy", "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; default-src 'none'; "
+                                     "script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: https: http:")
+                    self.send_header("Referrer-Policy", "no-referrer")
+                    self.send_header("Connection", "close")
+                    self.close_connection = True
+                    self.end_headers()
+                    self.wfile.write(report)
                 else:
                     self._error("该日期还没有生成 HTML 日报", 404)
                 return
@@ -1364,7 +1613,10 @@ class Handler(BaseHTTPRequestHandler):
                 name = Path(urllib.parse.unquote(path[len("/cover/"):])).name
                 candidate = cfg.cache_dir / "covers" / name
                 if candidate.exists():
-                    mime = mimetypes.guess_type(candidate.name)[0] or "image/jpeg"
+                    mime = mimetypes.guess_type(candidate.name)[0]
+                    if mime not in {"image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"}:
+                        self._error("不支持的封面格式", 404)
+                        return
                     self._send(200, candidate.read_bytes(), mime)
                     return
             self._error("未找到", 404)
@@ -1375,6 +1627,7 @@ class Handler(BaseHTTPRequestHandler):
             print("[ERROR] " + traceback.format_exc(limit=6), flush=True)
             self._error(f"服务端错误：{exc}", 500)
 
+    @_guard_panel_storage
     def do_POST(self) -> None:  # noqa: N802
         route = self._route_path()
         if self.gateway_mode and not route:
@@ -1394,11 +1647,32 @@ class Handler(BaseHTTPRequestHandler):
             self._error("未登录", 401)
             return
         content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        if path.startswith("/api/backup/") and not (self.gateway_mode or _panel_auth_required()):
+            self._error("请先在安全设置中启用面板口令", 403)
+            return
+        if path == "/api/backup/preview":
+            if content_type != "application/octet-stream":
+                self._error("请选择备份文件", 415)
+                return
+            if not _PREVIEW_LOCK.acquire(blocking=False):
+                self._error("另一个备份正在校验", 409)
+                return
+            try:
+                self._handle_backup_preview()
+            finally:
+                _PREVIEW_LOCK.release()
+            return
         if content_type != "application/json":
             self._error("仅接受 application/json 请求", 415)
             return
         try:
             body = self._read_json()
+            if path == "/api/backup/create":
+                self._handle_backup_create(body)
+                return
+            if path == "/api/backup/restore":
+                self._handle_backup_restore(body)
+                return
             if path == "/api/config":
                 before = _load_cfg()
                 before_bind = (before.allow_lan, before.web_port)

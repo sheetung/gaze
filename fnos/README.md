@@ -11,6 +11,7 @@
 ## 入口和运行环境
 
 - `fnos-app/app/ui/config` 声明一个 `iframe` 入口，`gatewayPrefix=/app/com-gaze`，`url=/app/com-gaze/`，`gatewaySocket=app.sock`，`allUsers=false` 且 `control.accessPerm=editable`。
+- 二进制依赖（cryptography/cffi，供加密备份使用）按架构各装一份到 `app/lib-arch/arm64` 与 `app/lib-arch/x86_64`，`cmd/main` 按 `uname -m` 选择；纯 Python 依赖在 `app/lib`。
 - `cmd/main` 用专用包用户 `gaze` 启动 `python3 -m gaze.cli serve`，导出 `GAZE_GATEWAY_SOCKET=$TRIM_APPDEST/app.sock`；只监听 Unix socket，不绑定 TCP。`python312` 提供解释器，应用代码与 Python 依赖在 `target/gaze` 和 `target/lib`，不需要 Docker。
 - fnOS 网关校验 NAS 登录态；观己在 Unix socket 上检查管理员或用户名授权名单。不要把 socket 公开给任意本机用户或其他代理，不要用 `chmod 666/777` 排错。
 - 版本说明：官方为 `TRIM_SYS_TIMEZONE` 指定 fnOS 1.2.1200；统一网关文档未单列其最低系统版本，也未指定网关 worker 的用户或组。本包沿用原有版本下限，不将其当作真机验证结论。

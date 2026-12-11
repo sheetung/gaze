@@ -38,7 +38,14 @@ case "${1:-}" in
     [[ -w "$APP" && -x "$APP" ]] || fail "应用目录不可写，无法创建 app.sock。请修复 $APP 的包用户权限。"
     mkdir -p "$VAR/data" || fail '无法创建数据目录，请检查应用存储空间与包用户权限。'
     cd "$APP" || fail '无法进入应用目录。'
-    export PATH="${PYTHON%/*}:$PATH" PYTHONPATH="$APP/lib:$APP" PYTHONUNBUFFERED=1
+    # 二进制依赖按架构分包放在 lib-arch/，按本机 uname 选择
+    arch="$(uname -m)"
+    case "$arch" in
+      aarch64|arm64) arch=arm64 ;;
+      x86_64|amd64) arch=x86_64 ;;
+    esac
+    archlib="$APP/lib-arch/$arch"
+    export PATH="${PYTHON%/*}:$PATH" PYTHONPATH="$archlib:$APP/lib:$APP" PYTHONUNBUFFERED=1
     export GAZE_DATA_DIR="$VAR/data" GAZE_CONFIG_PATH="$ETC/config.toml" TZ="${TRIM_SYS_TIMEZONE:-Asia/Shanghai}"
     nohup "$PYTHON" -m gaze.cli serve </dev/null >> "$LOG" 2>&1 &
     child=$!

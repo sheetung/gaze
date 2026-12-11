@@ -6,7 +6,7 @@
 
 单条总结 → 每日回顾 → 长期画像 · 词表自己长 · 本地运行 · 只读访问
 
-![Version](https://img.shields.io/badge/version-0.4.3-fb5c8d?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.5.0-fb5c8d?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![Deps](https://img.shields.io/badge/运行时依赖-httpx%20%2B%20tzdata-fb5c8d?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-0f9d76?style=flat-square)
@@ -105,6 +105,12 @@ docker compose logs -f --tail=100 gaze
 - **别加 `-v`**：`docker compose down -v` 会删掉数据卷。本项目数据挂在宿主机目录，`down` 本身是安全的。
 - **升级前备份**：`cp -r data data.bak-$(date +%Y%m%d)`。
 
+### 备份与恢复
+
+在「设置 → 备份与恢复」选择 **仅数据**（默认）、**仅设置**或 **数据和设置**。用户数据包含观看记录、总结、已导出日报和缓存。设置可选择包含 B 站 Cookie、模型密钥和 Webhook 凭据，勾选后必须设置加密口令。部署权限、面板登录状态及环境变量保持在原设备上。
+
+恢复时上传文件，预览范围、时间和来源版本，选好要覆盖的部分再确认。备份及解包上限均为 128 MiB。飞牛已授权账号可操作数据，设置和凭据限管理员；Docker 和手动部署需先启用面板口令。请在生成任务结束后操作。
+
 ### 飞牛 fnOS
 
 在应用中心手动安装 `.fpk`，授权后用日常账号从飞牛桌面直接打开「观己」。应用复用飞牛的访问地址和登录状态，不需要单独映射端口。见 [fnOS 安装说明](fnos/README.md)。
@@ -116,8 +122,8 @@ docker compose logs -f --tail=100 gaze
 ```bash
 cd gaze
 
-# 只装两个运行时依赖（Windows 上 tzdata 用于 IANA 时区）
-python -m pip install httpx "tzdata; sys.platform == 'win32'"
+# 安装项目与运行时依赖
+python -m pip install .
 
 # 可选：本地语音转写
 python -m pip install faster-whisper
@@ -424,7 +430,7 @@ docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 - 感谢 [**xiaoyaya191/bilibili_learning_bot**](https://github.com/xiaoyaya191/bilibili_learning_bot)：它在字幕轨优先级、`player/wbi/v2` 与 `player/v2` 的取舍、观看时长字段口径上的实战经验，直接影响了本项目字幕层的可靠性设计。
 - 感谢 [**minsixhao/bilibil_summarize**](https://github.com/minsixhao/bilibil_summarize)：它把「视频 → 文字 → 摘要 → 深研」这条链路讲得很清楚，本项目的分块 map→reduce 与结构化 Markdown 输出受它启发。
 - 感谢 [httpx](https://www.python-httpx.org/)、[faster-whisper](https://github.com/SYSTRAN/faster-whisper)、[FFmpeg](https://ffmpeg.org/)、[tzdata](https://github.com/python/tzdata)、[pytest](https://pytest.org/) 这些开源项目。
-- 感谢 Python 标准库的 `sqlite3`、`http.server`、`tomllib`——它们让整个项目只需要一个第三方运行时依赖。
+- 数据存储、Web 服务和 TOML 配置使用 Python 标准库。加密备份使用 `cryptography`。
 
 ### 免责声明
 

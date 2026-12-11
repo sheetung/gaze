@@ -22,6 +22,13 @@ LIB = APP / "lib"
 GAZE_DST = APP / "gaze"
 
 VENDOR = ["httpx", "tzdata"]
+# 带 C 扩展的依赖：fnOS 同时支持 x86_64 与 aarch64，必须按架构各装一份
+BINARY_VENDOR = ["cryptography", "cffi", "pycparser"]
+WHEEL_PLATFORMS = {
+    "arm64": "manylinux_2_28_aarch64",
+    "x86_64": "manylinux_2_28_x86_64",
+}
+ARCH_DIR = APP / "lib-arch"
 
 
 
@@ -56,6 +63,43 @@ def install_deps() -> None:
     subprocess.run(cmd, check=True)
     count = sum(1 for _ in LIB.iterdir())
     print(f"依赖已落到 {LIB.relative_to(REPO)}（{count} 个条目）")
+
+
+def vendor_binary_deps() -> None:
+    """按目标架构各下一份二进制依赖到 app/lib-arch/<arch>。
+
+    cryptography 依赖 cffi，两者都是编译产物：在 Windows 上装出来的 pyd 不能给
+    Linux 用，所以这里用 pip download 明确指定目标平台，再解包到对应目录。
+    运行期由 cmd/main 按 uname -m 选择目录，不需要用户额外装依赖。
+    """
+    import tempfile
+    import zipfile
+
+    if ARCH_DIR.exists():
+        shutil.rmtree(ARCH_DIR)
+    for key, platform_tag in WHEEL_PLATFORMS.items():
+        target = ARCH_DIR / key
+        target.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            cmd = [
+                sys.executable, "-m", "pip", "download", "--quiet",
+                "--only-binary=:all:", "--platform", platform_tag,
+                "--python-version", "3.12", "--implementation", "cp",
+                "--abi", "cp312", "--dest", tmp, *BINARY_VENDOR,
+            ]
+            subprocess.run(cmd, check=True)
+            wheels = sorted(Path(tmp).glob("*.whl"))
+            if not wheels:
+                raise SystemExit(f"没有取到 {key} 架构的 wheel")
+            for wheel in wheels:
+                with zipfile.ZipFile(wheel) as zf:
+                    for name in zf.namelist():
+                        # 必须整包解压：cffi 的 _cffi_backend 是顶层模块，
+                        # 只按包名过滤会把它漏掉，运行时报 ModuleNotFoundError
+                        if not name.endswith("/") and "/licenses/" not in name:
+                            zf.extract(name, target)
+        size = sum(f.stat().st_size for f in target.rglob("*") if f.is_file())
+        print(f"二进制依赖 -> {target.relative_to(REPO)}（{size / 1024 / 1024:.1f} MB）")
 
 
 def read_version() -> str:
@@ -121,6 +165,7 @@ if __name__ == "__main__":
     strip_demo()
     strip_docs()
     install_deps()
+    vendor_binary_deps()
     write_meta()
     sync_manifest_version(read_version())
     print("准备完成")

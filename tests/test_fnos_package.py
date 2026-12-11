@@ -22,7 +22,9 @@ def test_gateway_is_only_desktop_entry():
     entries = json.loads((PKG/'app/ui/config').read_text('utf-8'))['.url']
     assert list(entries) == [manifest['desktop_applaunchname']]
     entry = entries[manifest['desktop_applaunchname']]
-    assert entry['gatewayPrefix'] == entry['url'] == '/app/com.gaze'
+    assert entry['gatewayPrefix'] == '/app/' + manifest['appname'].replace('.', '-')
+    assert entry['url'] == entry['gatewayPrefix'] + '/'
+    assert entry['gatewayPrefix'] + '/healthz' in (PKG/'cmd/main').read_text('utf-8')
     assert entry['gatewaySocket'] == 'app.sock' and 'port' not in entry
     assert entry['allUsers'] is False and entry['control']['accessPerm'] == 'editable'
     wizard = json.loads((PKG/'wizard/install').read_text('utf-8'))
@@ -50,11 +52,11 @@ def test_health_probe_checks_http_and_json(code, body, expected):
         thread = threading.Thread(target=reply)
         thread.start()
         try:
-            result = subprocess.run([sys.executable, str(PROBE), path, '/app/com.gaze/healthz', '0.15'], timeout=5)
+            result = subprocess.run([sys.executable, str(PROBE), path, '/app/com-gaze/healthz', '0.15'], timeout=5)
         finally:
             thread.join(4)
             listener.close()
             if os.path.exists(path):
                 os.unlink(path)
-        assert requests and requests[0].startswith(b'GET /app/com.gaze/healthz ')
+        assert requests and requests[0].startswith(b'GET /app/com-gaze/healthz ')
         assert result.returncode == expected

@@ -51,7 +51,7 @@ from .tomlwrite import dump_toml
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = PACKAGE_DIR.parent.parent
-GATEWAY_PREFIX = "/app/com.gaze"
+GATEWAY_PREFIX = "/app/com-gaze"
 
 
 def _header_values(headers: Any, name: str) -> list[str]:

@@ -16,7 +16,7 @@ import pytest
 
 from gaze.web import app
 
-PREFIX = '/app/com.gaze'
+PREFIX = '/app/com-gaze'
 ADMIN = {'X-Trim-Userid': '1000', 'X-Trim-Isadmin': 'true'}
 
 

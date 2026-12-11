@@ -1,6 +1,6 @@
 # 观己 · fnOS 原生应用包
 
-管理员和获授权的普通账号均可打开桌面「观己 Gaze」，或在同一系统域名访问 `/app/com.gaze`。独立端口及旧书签不再可用；无需端口转发。Docker 和独立 Python 部署不受影响。
+管理员和获授权的普通账号均可打开桌面「观己 Gaze」，或在同一系统域名访问 `/app/com-gaze/`。独立端口及旧书签不再可用；无需端口转发。Docker 和独立 Python 部署不受影响。
 
 ## 安装、升级和卸载
 
@@ -10,18 +10,18 @@
 
 ## 入口和运行环境
 
-- `fnos-app/app/ui/config` 声明一个 `iframe` 入口，`gatewayPrefix` / `url` 均为 `/app/com.gaze`，`gatewaySocket=app.sock`，`allUsers=false` 且 `control.accessPerm=editable`。
+- `fnos-app/app/ui/config` 声明一个 `iframe` 入口，`gatewayPrefix=/app/com-gaze`，`url=/app/com-gaze/`，`gatewaySocket=app.sock`，`allUsers=false` 且 `control.accessPerm=editable`。
 - `cmd/main` 用专用包用户 `gaze` 启动 `python3 -m gaze.cli serve`，导出 `GAZE_GATEWAY_SOCKET=$TRIM_APPDEST/app.sock`；只监听 Unix socket，不绑定 TCP。`python312` 提供解释器，应用代码与 Python 依赖在 `target/gaze` 和 `target/lib`，不需要 Docker。
 - fnOS 网关校验 NAS 登录态；观己在 Unix socket 上检查管理员或用户名授权名单。不要把 socket 公开给任意本机用户或其他代理，不要用 `chmod 666/777` 排错。
 - 版本说明：官方为 `TRIM_SYS_TIMEZONE` 指定 fnOS 1.2.1200；统一网关文档未单列其最低系统版本，也未指定网关 worker 的用户或组。本包沿用原有版本下限，不将其当作真机验证结论。
 
 ## 验证与排错
 
-1. 应用中心启动、停止、再次启动观己：启动和状态都检查进程及 `GET /app/com.gaze/healthz` 的 JSON 响应，不仅仅查看 socket 是否存在。安装时检查源码、依赖；启动失败在应用中心给出建议，详细日志位于 `/var/apps/com.gaze/var/app.log`。
+1. 应用中心启动、停止、再次启动观己：启动和状态都检查进程及 `GET /app/com-gaze/healthz` 的 JSON 响应，不仅仅查看 socket 是否存在。安装时检查源码、依赖；启动失败在应用中心给出建议，详细日志位于 `/var/apps/com.gaze/var/app.log`。
 2. 在 NAS 上用包用户或管理员检查服务端本身：
 
    ```sh
-   curl --unix-socket /var/apps/com.gaze/target/app.sock http://localhost/app/com.gaze/healthz
+   curl --unix-socket /var/apps/com.gaze/target/app.sock http://localhost/app/com-gaze/healthz
    ```
 
    正常返回 `{"ok":true}`。若 socket 不存在，检查 `python312`、应用日志和 `target` 的包用户写权限。

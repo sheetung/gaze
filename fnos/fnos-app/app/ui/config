@@ -5,9 +5,9 @@
       "icon": "images/icon_{0}.png",
       "type": "iframe",
       "protocol": "",
-      "gatewayPrefix": "/app/com.gaze",
+      "gatewayPrefix": "/app/com-gaze",
       "gatewaySocket": "app.sock",
-      "url": "/app/com.gaze",
+      "url": "/app/com-gaze/",
       "allUsers": false,
       "control": { "accessPerm": "editable" }
     }

@@ -3,8 +3,8 @@
 面板同时挂在两种入口下：
 
 * TCP 直连：``/``（页面里的相对路径直接落到 ``/api/...``）；
-* fnOS 网关子路径：``/app/com.gaze/``（页面里的相对路径落到
-  ``/app/com.gaze/api/...``，且网关只认带尾斜杠的 canonical 地址）。
+* fnOS 网关子路径：``/app/com-gaze/``（页面里的相对路径落到
+  ``/app/com-gaze/api/...``，且网关只认带尾斜杠的 canonical 地址）。
 
 因此页面里不能出现任何根绝对路径（``"/api/..."``、``"/assets/..."``、
 ``"/thumb..."``、``"/login"``），否则在子路径下必然 404。
@@ -18,7 +18,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 UI = (ROOT / "gaze" / "web" / "ui.html").read_text(encoding="utf-8")
 LOGIN = (ROOT / "gaze" / "web" / "login.html").read_text(encoding="utf-8")
 
-# 页面自己请求的资源：必须相对，才能同时适配 / 与 /app/com.gaze/
+# 页面自己请求的资源：必须相对，才能同时适配 / 与 /app/com-gaze/
 OWN_ROOTS = ("api", "assets", "thumb", "cover", "login", "app")
 
 

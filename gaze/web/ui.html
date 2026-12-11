@@ -518,6 +518,16 @@
   }
   @keyframes pop{from{opacity:0;transform:scale(.97) translateY(8px)}to{opacity:1;transform:none}}
   .modal h3{margin:0 0 6px;font-size:16.5px;font-weight:700}
+  .backup-confirm{
+    width:min(420px,calc(100% - 32px));max-height:calc(100% - 32px);margin:auto;
+    padding:22px;border:1px solid var(--line);border-radius:var(--radius);
+    background:var(--surface);color:var(--text);box-shadow:var(--shadow-lg)
+  }
+  .backup-confirm[open]{animation:pop .2s ease both}
+  .backup-confirm::backdrop{background:rgba(15,23,42,.52);backdrop-filter:blur(6px)}
+  .backup-confirm h2{margin:0;font-size:17px}
+  .backup-confirm p{margin:8px 0 18px;color:var(--text-2)}
+  .backup-confirm-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
   .segline{display:flex;gap:12px;font-size:13px;padding:3px 0;color:var(--text-2)}
   .segline .ts{color:var(--muted);font-variant-numeric:tabular-nums;flex:none;width:52px;font-size:12px}
   .toast{
@@ -1257,6 +1267,15 @@
     <button type="button" id="srToday" class="rp-link">最近 7 天</button>
   </div>
 </div>
+
+<dialog id="backupConfirmDialog" class="backup-confirm" aria-labelledby="backupConfirmTitle" aria-describedby="backupConfirmText">
+  <h2 id="backupConfirmTitle">确认恢复备份</h2>
+  <p id="backupConfirmText"></p>
+  <div class="backup-confirm-actions">
+    <button type="button" id="backupConfirmCancel" autofocus>取消</button>
+    <button type="button" id="backupConfirmApply" class="primary">确认覆盖</button>
+  </div>
+</dialog>
 
 <div class="modal" id="batchModal"><div class="body">
   <h3>生成日报</h3>
@@ -3036,6 +3055,8 @@ $("rpToday").addEventListener("click", function () {
 var backupState={allowed:false,busy:false,epoch:0,token:null};
 var backupScopes={all:"数据和设置",data:"数据",settings:"设置"};
 function resetBackupPreview(){
+  var dialog=$("backupConfirmDialog");
+  if(dialog.open) dialog.close();
   backupState.token=null;
   $("backupPreview").hidden=true;
   $("backupInspectMsg").textContent="";
@@ -3147,15 +3168,27 @@ $("backupInspect").addEventListener("click",async function(){
   }catch(e){if(epoch===backupState.epoch) $("backupInspectMsg").textContent="预览失败："+backupError(e,password);}
   finally{finishBackup();}
 });
-$("backupRestore").addEventListener("click",async function(){
-  if(!backupState.token||!backupState.allowed||backupState.busy) return;
+function backupSelectedParts(){
   var parts=[];
-  if($("backupDataPart").checked) parts.push("data");
-  if($("backupSettingsPart").checked) parts.push("settings");
+  if($("backupDataPart").checked&&!$("backupDataPart").disabled) parts.push("data");
+  if($("backupSettingsPart").checked&&!$("backupSettingsPart").disabled) parts.push("settings");
+  return parts;
+}
+$("backupRestore").addEventListener("click",function(){
+  var dialog=$("backupConfirmDialog");
+  if(dialog.open||!backupState.token||!backupState.allowed||backupState.busy) return;
+  var parts=backupSelectedParts();
   if(!parts.length){$("backupInspectMsg").textContent="请至少选择一项要恢复的内容。";return;}
   var names=parts.map(function(p){return backupScopes[p];}).join("和");
-  if(!window.confirm("确认用此备份覆盖当前的"+names+"？此操作不能撤销。")) return;
-  if(!beginBackup()) return;
+  $("backupConfirmText").textContent="恢复会用此备份覆盖当前的"+names+"。";
+  dialog.showModal();
+});
+$("backupConfirmCancel").addEventListener("click",function(){$("backupConfirmDialog").close();});
+$("backupConfirmApply").addEventListener("click",async function(){
+  if(!$("backupConfirmDialog").open||!backupState.token) return;
+  var parts=backupSelectedParts();
+  if(!parts.length||!beginBackup()) return;
+  var names=parts.map(function(p){return backupScopes[p];}).join("和");
   var token=backupState.token;
   resetBackupPreview();
   $("backupInspectMsg").textContent="正在恢复，请勿关闭页面…";

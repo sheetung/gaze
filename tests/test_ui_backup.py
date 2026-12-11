@@ -27,7 +27,10 @@ def test_backup_transport_keeps_passwords_out_of_urls_and_storage():
 def test_backup_restore_requires_token_parts_and_confirmation():
     start = UI.index('$("backupRestore").addEventListener')
     handler = UI[start:UI.index('$("setTabs").addEventListener', start)]
-    for guard in ('!backupState.token', '!parts.length', '!window.confirm('):
-        assert handler.index(guard) < handler.index('"./api/backup/restore"')
+    confirm = handler.index('$("backupConfirmApply").addEventListener')
+    assert 'dialog.showModal()' in handler[:confirm]
+    assert '"./api/backup/restore"' not in handler[:confirm]
+    assert 'window.confirm(' not in handler
+    assert '!$("backupConfirmDialog").open||!backupState.token' in handler[confirm:]
     assert 'JSON.stringify({token:token,parts:parts})' in handler
     assert '$("backupUnlock").addEventListener("input",resetBackupPreview)' in UI

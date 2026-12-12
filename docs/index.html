@@ -43,7 +43,7 @@
       <div class="window">
         <div class="toolbar">
           <i aria-hidden="true"></i>
-          <div class="modes" aria-label="日报预览主题" role="group">
+          <div class="modes" aria-label="页面与预览主题" role="group">
             <button data-mode="light"><svg><use href="#sun"/></svg>浅色</button>
             <button data-mode="dark" aria-pressed="true"><svg><use href="#moon"/></svg>深色</button>
           </div>
@@ -59,32 +59,32 @@
         <article>
           <svg viewBox="0 0 24 24"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>
           <h3>每条总结都有依据</h3>
-          <p>先查 CC / AI 字幕，优先中文并校验相关性。缺字幕时用本地 faster-whisper 或云端 ASR 转写。正文不足时，配对关键帧与同期字幕做多模态分析。仍缺依据就只做浅层概括，标明依据等级，不编造结论。</p>
+          <p>优先读字幕，缺失时尝试转写或抽帧。每条总结都标明依据。</p>
         </article>
         <article>
           <svg viewBox="0 0 24 24"><path d="M3 13h4l3-9 4 16 3-9 2 2h3"/></svg>
           <h3>信息密度评分</h3>
-          <p>哪些视频值得重看？本地算法从信息熵、实体与数据、结构和内容纯净度打分，占 70%，模型语义分占 30%。缺少有效模型分时只用本地分。</p>
+          <p>结合 70% 本地评分与 30% 模型评分，帮你挑出值得重看的视频。</p>
         </article>
         <article>
           <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m16 8-2.5 5.5L8 16l2.5-5.5z"/></svg>
-          <h3>随兴趣变化的四维画像</h3>
-          <p>模型沿领域 domain、形态 format、用途 intent、深度 depth 四个维度复用和扩充词表。画像按观看时长加权，在本地统计生成，无需调用大模型。</p>
+          <h3>四维兴趣画像</h3>
+          <p>按观看时长统计领域、形态、用途和深度，看见兴趣变化。</p>
         </article>
         <article>
           <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l4 2"/></svg>
           <h3>定时回顾与推送</h3>
-          <p>选好星期和时间，保持服务运行。调度只用 Python 标准库，错过可在启动时补跑。通过 Webhook 把日报发到企业微信、钉钉、飞书或 Slack。</p>
+          <p>日报按时生成，错过可补跑，还能通过 Webhook 推送。</p>
         </article>
         <article>
           <svg viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 2 8M3 4v6h6M11 9v6l5-3z"/></svg>
-          <h3>从上次停下的地方继续</h3>
-          <p>请求异常会退避重试，连续失败自动熔断，也可手动停止。再次生成时按缓存补齐缺项，省去重复总结的开销。面板可查 Token 用量。</p>
+          <h3>断点续跑</h3>
+          <p>连续失败自动暂停，重启任务只补缺项，节省 Token。</p>
         </article>
         <article>
           <svg viewBox="0 0 24 24"><path d="m12 2 8 3v6q0 7-8 11-8-4-8-11V5zM8 12l3 3 5-6"/></svg>
           <h3>本地部署与加密备份</h3>
-          <p>可单独备份和恢复数据、设置或全部内容，含凭据时必须用口令加密。Docker 默认以非 root 用户运行，仅发布到 127.0.0.1。飞牛 fnOS 可走统一网关。</p>
+          <p>数据和设置可分开备份与恢复，含凭据时用口令加密。</p>
         </article>
       </div>
     </section>
@@ -119,12 +119,13 @@ docker compose up -d</code></pre>
           <p>打开 <code>http://127.0.0.1:8787</code>。数据和配置分别挂载到 <code>./data → /app/data</code>、<code>./config → /app/config</code>。请确保非 root 用户 <code>uid 10001</code> 能写入这两个目录，或在 .env 调整 GAZE_UID 和 GAZE_GID。</p>
         </div>
         <div role="tabpanel" hidden>
-          <h3>从飞牛桌面打开观己</h3>
-          <ol>
-            <li>使用 fnOS 1.2.1200 或以上版本，在应用中心安装 python312。</li>
-            <li>从 <a href="https://github.com/sheetung/gaze/releases">Releases 下载 .fpk</a>，在应用中心手动安装。</li>
-            <li>在观己设置中填写允许访问的用户名，并在应用访问权限中为这些账号显示入口。</li>
-          </ol>
+          <h3>推荐从飞牛应用商店安装</h3>
+          <p>打开飞牛应用商店，搜索 <strong>gaze</strong>，找到「观己」后点击「安装」即可。</p>
+          <details>
+            <summary>搜不到观己？手动安装 .fpk</summary>
+            <p>确认 fnOS 版本为 1.2.1200 或以上。在应用中心安装 python312，再从 <a href="https://github.com/sheetung/gaze/releases">Releases 下载 .fpk</a>，回到应用中心手动安装。</p>
+          </details>
+          <p>安装后，在观己设置中填写允许访问的用户名，并在应用访问权限中为这些账号显示入口。</p>
           <p>从桌面打开「观己」，统一网关复用飞牛访问地址与登录状态，无需映射端口。授权账号共享观看记录与设置。</p>
         </div>
         <div role="tabpanel" hidden>

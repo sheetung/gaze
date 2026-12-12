@@ -16,6 +16,7 @@ function showPreview(btn) {
   const name = btn.dataset.image;
   const file = name === 'report' ? 'report-' + root.dataset.theme : name;
   preview.src = './images/' + file + '.png';
+  preview.classList.toggle('light-only', name !== 'report');
   preview.alt = btn.textContent;
   document.querySelector('figcaption').textContent = btn.dataset.caption;
 }
@@ -58,7 +59,7 @@ function initTabs(list) {
 }
 
 document.querySelectorAll('[role=tablist]').forEach(initTabs);
-modes.forEach(btn => btn.onclick = () => showReport(btn.dataset.mode));
+modes.forEach(btn => btn.onclick = () => setTheme(btn.dataset.mode));
 function syncTheme() {
   const dark = root.dataset.theme === 'dark';
   theme.querySelector('use').setAttribute('href', dark ? '#sun' : '#moon');
@@ -67,16 +68,18 @@ function syncTheme() {
   showPreview(document.querySelector('#preview [aria-selected=true]'));
   drawWaves();
 }
-theme.onclick = () => {
-  root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
-  try { localStorage.setItem('gaze-theme', root.dataset.theme); } catch {}
+function setTheme(mode) {
+  root.dataset.theme = mode;
+  try { localStorage.setItem('gaze-theme', mode); } catch {}
   syncTheme();
-};
+}
+theme.onclick = () => setTheme(root.dataset.theme === 'dark' ? 'light' : 'dark');
 
 document.querySelectorAll('.shot, .expand').forEach(btn => {
   btn.onclick = () => {
     const source = btn.closest('section').querySelector('img');
     large.src = source.src;
+    large.classList.toggle('light-only', source.classList.contains('light-only'));
     large.alt = source.alt;
     large.classList.remove('full');
     dialog.showModal();

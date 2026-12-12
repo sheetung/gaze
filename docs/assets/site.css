@@ -60,26 +60,43 @@ h2 {font-size:clamp(30px,3vw,44px);margin:0;letter-spacing:-.03em}
 h2+p {margin:8px 0 0}
 .grid {display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:38px}
 article,.guide {background:var(--card);border:1px solid var(--line);border-radius:20px;text-align:left;padding:28px}
-article svg {width:27px;height:27px;color:var(--accent);margin-bottom:16px}
-article:nth-child(even) svg {color:#9690f7}
+article {--tint:var(--accent)}
+article:nth-child(even) {--tint:#9690f7}
+article svg {width:27px;height:27px;color:var(--tint);margin-bottom:16px}
+@media (hover:hover) and (pointer:fine) {
+  article {transition:border-color .22s,box-shadow .22s,transform .22s ease-out}
+  article:hover {
+    border-color:color-mix(in srgb,var(--tint) 50%,var(--line));
+    box-shadow:0 12px 32px -10px color-mix(in srgb,var(--tint) 24%,transparent);
+  }
+}
+@media (hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference) {
+  article:hover {transform:translateY(-4px)}
+  article svg {transition:transform .28s ease-out}
+  article:hover svg {transform:scale(1.12) rotate(-8deg)}
+}
 h3 {font-size:20px;margin:0}
 article p,.guide p {font-size:15px;margin:10px 0 0;line-height:1.9}
 .tabs {width:fit-content;margin:28px auto;flex-wrap:wrap;background:var(--glass)}
 figure {width:min(100%,1080px);margin-top:0;padding-top:10px}
-.shot svg,dialog button {position:absolute;right:10px;top:10px;width:38px;height:38px;background:#141421cc;border-radius:12px;padding:8px;color:white}
+/* Only the daily report has a native dark capture. Keep the other five in sync at both sizes. */
+:root[data-theme=dark] img.light-only {filter:invert(1) hue-rotate(180deg) contrast(.86) brightness(.97)}
+.shot svg,dialog button {position:absolute;right:10px;top:10px;width:38px;height:38px;background:var(--glass);border:1px solid var(--line);border-radius:12px;padding:8px;color:var(--ink);backdrop-filter:blur(12px)}
+.shot svg {top:auto;bottom:10px}
 figcaption {font-size:14px;padding:15px 0 5px}
 .guide {max-width:870px;margin:auto;overflow-wrap:anywhere}
+.guide summary {cursor:pointer;color:var(--accent);margin-top:12px;font-size:15px}
 small {color:var(--accent)}
-pre {background:#090b13;color:#e2e1f9;padding:48px 20px 20px;border-radius:12px;position:relative;font-size:14px}
-pre code {display:block;overflow:auto;padding-bottom:6px}
-pre button {position:absolute;right:12px;top:10px;color:#eee;border-radius:7px;background:#ffffff18;padding:3px 12px;font:13px/1.65 system-ui}
+pre {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:10px;background:#090b13;color:#e2e1f9;padding:16px;border-radius:12px;font-size:14px}
+pre code {overflow:auto}
+pre button {margin-top:-2px;white-space:normal;max-width:7em;color:#eee;border-radius:7px;background:#ffffff18;padding:3px 10px;font:13px/1.65 system-ui}
 .guide .tip {border-top:1px solid var(--line);margin-top:20px;padding-top:16px;color:var(--ink)}
 .codes {gap:22px;margin-top:32px}
 .codes img {background:white;border-radius:18px;padding:10px;box-shadow:0 8px 36px #0001;object-fit:contain}
 footer {border-top:1px solid var(--line);color:var(--sub);font-size:13px;padding:40px 5%}
 footer a {color:var(--ink);margin:0 1%;font-size:15px}
 dialog {padding:0;background:none;border:none;max-width:96vw;max-height:94dvh}
-dialog::backdrop {background:#03040bea}
+dialog::backdrop {background:color-mix(in srgb,var(--bg) 90%,transparent);backdrop-filter:blur(8px)}
 dialog img {display:block;max-height:94dvh;max-width:96vw;cursor:zoom-in}
 dialog img.full {max-width:none;max-height:none;cursor:zoom-out}
 dialog button {position:fixed;z-index:1;font:24px/20px system-ui}

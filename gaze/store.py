@@ -233,6 +233,18 @@ class Store:
     def __exit__(self, *exc: object) -> None:
         self.close()
 
+    # ---------------- meta ---
+    def get_meta(self, key: str) -> str | None:
+        """读 meta 表里的键；不存在返回 None（定时任务的去重标记等）。"""
+        with self._cursor() as cur:
+            row = cur.execute("SELECT value FROM meta WHERE key = ?", (str(key),)).fetchone()
+        return str(row["value"]) if row is not None else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self._cursor() as cur:
+            cur.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                        (str(key), str(value)))
+
     def _ensure_columns(self) -> None:
         """给老库补新增列（幂等）。
 

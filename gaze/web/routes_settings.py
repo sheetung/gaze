@@ -38,9 +38,12 @@ class SettingsRoutes:
             restarting = (after_bind != before_bind and _app._SUPERVISED
                           and not _app._GATEWAY_MODE)
             host = "0.0.0.0" if cfg.allow_lan else "127.0.0.1"
+            # 配置已落盘：让定时任务立刻按新时间/开关重算，无需重启进程
+            _app.SCHEDULER.reload()
             payload = {
                 "ok": True,
                 "config": _app._config_payload(cfg),
+                "schedule": _app.SCHEDULER.status(),
                 "restarting": restarting,
                 "restart_url": (_app.GATEWAY_PREFIX + "/" if _app._GATEWAY_MODE
                                 else f"http://127.0.0.1:{cfg.web_port}"),

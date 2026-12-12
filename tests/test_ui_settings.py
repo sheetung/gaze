@@ -10,7 +10,7 @@ from ui_source import panel_source as _panel_source, panel_root as _panel_root
 UI = _panel_source()
 
 # 后端 _apply_settings 支持的区块
-REQUIRED_SECTIONS = ["bilibili", "llm", "vision", "digest", "web", "webhook"]
+REQUIRED_SECTIONS = ["bilibili", "llm", "vision", "digest", "web", "webhook", "schedule"]
 
 
 def test_save_settings_submits_every_section():

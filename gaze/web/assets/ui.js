@@ -1272,6 +1272,7 @@ function loadState(){
     S.state=st;
     renderDates(st.dates||[], {yesterday: st.yesterday, today: st.today});
     fillSettings(st.config);
+    renderScheduleStatus(st);
     renderAbout(st.app||{});
     pollJob();
     if(currentDate()) loadDigest(currentDate());
@@ -1307,6 +1308,19 @@ function fillSettings(c){
   $("window").value=c.digest.window;
   $("maxVideos").value=c.digest.max_videos_per_day;
   $("includeTrend").checked=!!c.digest.include_trend;
+  var sc=c.schedule||{};
+  $("schedEnabled").checked=!!sc.enabled;
+  $("schedTime").value=sc.time||"08:00";
+  $("schedTarget").value=sc.target==="today"?"today":"yesterday";
+  var schedDays=Array.isArray(sc.days)?sc.days:[];
+  schedDayButtons().forEach(function(b){
+    var on=schedDays.indexOf(b.getAttribute("data-day"))>=0;
+    b.classList.toggle("on",on);
+    b.setAttribute("aria-pressed",on?"true":"false");
+  });
+  $("schedCatchUp").checked=sc.catch_up!==false;
+  $("schedNotify").checked=sc.notify!==false;
+  syncScheduleControls();
   var h=c.webhook||{};
   $("hookEnabled").checked=!!h.enabled;
   $("hookUrl").value="";
@@ -1385,6 +1399,9 @@ function saveSettings(){
       scene_detect:$("sceneDetect").checked},
     digest:{window:$("window").value,max_videos_per_day:parseInt($("maxVideos").value,10)||60,
       include_trend:$("includeTrend").checked},
+    schedule:{enabled:$("schedEnabled").checked, time:$("schedTime").value||"08:00",
+      days:schedSelectedDays(), target:$("schedTarget").value,
+      notify:$("schedNotify").checked, catch_up:$("schedCatchUp").checked},
     web:{allow_lan:$("allowLan").checked, port:parseInt($("webPort").value,10)||8787,
       auth_enabled:$("authEnabled").checked, auth_password:$("authPassword").value},
     webhook:{enabled:$("hookEnabled").checked, url:$("hookUrl").value.trim(),
@@ -1407,6 +1424,7 @@ function saveSettings(){
   api("./api/config",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
     .then(function(r){
       fillSettings(r.config);
+      if(r.schedule) renderScheduleStatus({schedule:r.schedule});
       $("sessdata").value="";$("bilijct").value="";$("apiKey").value="";$("hookSecret").value="";
       if(r.restarting){
         var target=r.restart_url||(location.origin);
@@ -1420,6 +1438,64 @@ function saveSettings(){
     })
     .catch(function(e){$("saveMsg").textContent="保存失败："+e.message;});
 }
+
+/* ---------------- 定时自动生成 ---------------- */
+function schedDayButtons(){
+  var box=$("schedDays");
+  if(!box) return [];
+  return Array.prototype.slice.call(box.querySelectorAll("[data-day]"));
+}
+function schedSelectedDays(){
+  return schedDayButtons().filter(function(b){return b.classList.contains("on");})
+    .map(function(b){return b.getAttribute("data-day");});
+}
+/* 未启用时，时间/目标/星期/两个开关都不可操作；星期胶囊用 pointer-events 挡住点击 */
+function syncScheduleControls(){
+  var enabled=!!($("schedEnabled")&&$("schedEnabled").checked);
+  ["schedTime","schedTarget","schedCatchUp","schedNotify"].forEach(function(id){
+    var el=$(id); if(el) el.disabled=!enabled;
+  });
+  var box=$("schedDays");
+  if(box){
+    box.style.pointerEvents=enabled?"":"none";
+    box.style.opacity=enabled?"":"0.45";
+  }
+}
+/* ISO 时间转本地显示；解析失败就原样返回 */
+function fmtScheduleTime(iso){
+  var raw=String(iso==null?"":iso);
+  if(!raw) return "";
+  var d=new Date(raw);
+  if(isNaN(d.getTime())) return raw;
+  function pad(n){return (n<10?"0":"")+n;}
+  return d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate())+
+    " "+pad(d.getHours())+":"+pad(d.getMinutes());
+}
+function renderScheduleStatus(state){
+  var el=$("schedStatus");
+  if(!el) return;
+  var s=(state&&state.schedule)||{};
+  var lines=[];
+  if(!s.enabled){
+    lines.push("未启用");
+  }else{
+    lines.push(s.next_run?"下次运行："+fmtScheduleTime(s.next_run):"已启用，等待计算下次运行时间");
+    if(s.last_status==="ok") lines.push("上次运行：成功");
+    else if(s.last_status==="skipped") lines.push("上次运行：跳过（已有任务或未满足条件）");
+    else if(s.last_status==="error") lines.push("上次运行：失败"+(s.last_error?"（"+s.last_error+"）":""));
+  }
+  el.innerHTML=lines.map(function(line){return esc(line);}).join("<br>");
+}
+if($("schedEnabled")) $("schedEnabled").addEventListener("change",syncScheduleControls);
+if($("schedDays")) $("schedDays").addEventListener("click",function(e){
+  var box=$("schedDays"), b=e.target.closest&&e.target.closest("[data-day]");
+  if(!b||!box.contains(b)) return;
+  e.preventDefault();
+  if($("schedEnabled")&&!$("schedEnabled").checked) return;
+  var on=!b.classList.contains("on");
+  b.classList.toggle("on",on);
+  b.setAttribute("aria-pressed",on?"true":"false");
+});
 
 /* 面板重启后：轮询直到服务回来，再自动跳转 */
 function waitForRestart(target){
@@ -1713,6 +1789,7 @@ function pollJob(loop){
       $("logBox").textContent=logs.join("\n");
       if(j.running || (result && !result.ok)) $("logWrap").style.display="block";
       setBusy(j.running);
+      if(j.schedule) renderScheduleStatus({schedule:j.schedule});
       if(j.running){
         loop=true;
         $("jobBar").textContent="任务运行中："+(p.completed||0)+" / "+(p.total||0)+" 天"+(p.current_date?" · "+p.current_date:"");

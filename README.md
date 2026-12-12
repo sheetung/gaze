@@ -6,7 +6,7 @@
 
 单条总结 → 每日回顾 → 长期画像 · 词表自己长 · 本地运行 · 只读访问
 
-![Version](https://img.shields.io/badge/version-0.6.1-fb5c8d?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.7.0-fb5c8d?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![Deps](https://img.shields.io/badge/运行时依赖-httpx%20%2B%20tzdata-fb5c8d?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-0f9d76?style=flat-square)
@@ -30,6 +30,8 @@
 6. 输出 **Markdown** 与**单文件 HTML** 日报，并提供一个本地网页控制台。
 
 控制台里还有：**趋势页**（按今天 / 24 小时 / 7 天 / 30 天 / 全部 / 自定义区间看指标、曲线与全年热力图）、**画像页**（长期兴趣结构）、**日志页**（生成过程实时可见），以及**可选的面板登录**（默认关闭，设置里一键开启）。
+
+还可以让它自己跑：**定时自动生成**——到点按你的时间与星期生成日报，错过会补跑，生成后按 Webhook 配置推送。只使用标准库，在面板里开关，保存即生效。
 
 观看历史只记录你看了什么，这份日报试图回答：**你收获了什么，以及你是个什么样的观众。**
 
@@ -74,7 +76,7 @@ docker build -t gaze:local \
 
 镜像以非 root 的 `uid 10001` 运行，数据目录需要对应属主（见下）。
 
-镜像默认跟随 `ghcr.io/sheetung/gaze:latest`。要固定版本，在 `.env` 里设 `GAZE_IMAGE_TAG=v0.6.1`。
+镜像默认跟随 `ghcr.io/sheetung/gaze:latest`。要固定版本，在 `.env` 里设 `GAZE_IMAGE_TAG=v0.7.0`。
 
 > 镜像以非 root 的 `uid 10001` 运行。首次部署或从旧版本升级后，如果容器日志提示权限不足，先执行 `sudo chown -R 10001:10001 data config`；也可以在 `.env` 里用 `GAZE_UID` / `GAZE_GID` 改成宿主机当前用户。
 
@@ -112,7 +114,7 @@ docker compose logs -f --tail=100 gaze
 | 想做什么 | 该执行 |
 | --- | --- |
 | 升级到新版本 | `docker compose pull && docker compose up -d` |
-| 固定到某个版本 | `.env` 里设 `GAZE_IMAGE_TAG=v0.6.0`，再同上 |
+| 固定到某个版本 | `.env` 里设 `GAZE_IMAGE_TAG=v0.7.0`，再同上 |
 | 改了 compose（端口、挂载、环境变量） | `docker compose up -d` |
 | 只想重启 | `docker compose restart gaze` |
 
@@ -274,6 +276,28 @@ analyze_frames()    看图：回答「画面在展示什么 / 与字幕是否一
 ### 日志页
 
 左侧「日志」记录每次生成的抓取与逐条总结过程，任务在后台跑时实时追加。切换页面不会中断任务。
+
+### 定时自动生成
+
+不想每天手动点「生成」：在「设置 → 采样与日报」开启「定时自动生成」即可。
+
+| 选项 | 说明 |
+| --- | --- |
+| 触发时间 | 24 小时制，例如 `08:00` |
+| 目标范围 | **昨日**（推荐）或今日 |
+| 星期筛选 | 不选 = 每天；也可只勾周一、周五等 |
+| 错过后补跑 | 面板或容器刚启动时已过当天时间点，且目标日还没有日报，就补跑一次 |
+| 生成后推送 | 按「面板与推送」里的 Webhook 配置推送 |
+
+几点实现上的保证：
+
+- **零新增依赖**：`threading` + `zoneinfo`，随 `gaze serve` 在后台运行，不引入 APScheduler。
+- **保存即生效**：改完时间或开关，调度线程立刻按新配置重算，不需要重启。
+- **不会撞车**：和手动「生成」共用同一把任务锁；已有任务在跑时这次直接跳过并记日志。
+- **不会重复**：成功生成后把「目标日期 + 范围」写进本地数据库的 `meta` 表，NAS/容器重启后同一天不会再跑一遍、也不会重复推送。
+- **缺配置就跳过**：没有 B 站 Cookie 或模型 Key 时只记一条日志，不会留下未捕获异常。
+
+> 定时任务在面板关闭后不会继续运行——它属于 `gaze serve` 进程。要让 NAS 长期无人值守，仍需让服务（Docker 容器或飞牛应用）保持运行。
 
 ### 面板登录（可选）
 

@@ -213,6 +213,43 @@
               <div class="hint">帧数、去重间隔与分辨率由应用预设，无需填写。</div>
             </div>
           </div>
+
+          <div class="set-sec">
+            <h2>定时自动生成</h2>
+            <div class="desc">到点自动生成目标日期的日报，无需手动点「生成」。</div>
+            <div class="fields">
+              <div class="f"><label>定时任务</label><div class="ctl">
+                <label class="switch"><input type="checkbox" id="schedEnabled"><span class="track"></span><span>启用定时</span></label></div></div>
+              <div class="f-row2">
+                <div class="f"><label>触发时间</label><div class="ctl">
+                  <input type="time" id="schedTime" value="08:00"></div></div>
+                <div class="f"><label>目标范围</label><div class="ctl">
+                  <select id="schedTarget">
+                    <option value="yesterday">昨日（推荐）</option>
+                    <option value="today">今日</option>
+                  </select></div></div>
+              </div>
+              <div class="f"><label>星期筛选</label><div class="ctl">
+                <div class="sched-days" id="schedDays">
+                  <button type="button" class="fchip" data-day="mon" aria-pressed="false">周一</button>
+                  <button type="button" class="fchip" data-day="tue" aria-pressed="false">周二</button>
+                  <button type="button" class="fchip" data-day="wed" aria-pressed="false">周三</button>
+                  <button type="button" class="fchip" data-day="thu" aria-pressed="false">周四</button>
+                  <button type="button" class="fchip" data-day="fri" aria-pressed="false">周五</button>
+                  <button type="button" class="fchip" data-day="sat" aria-pressed="false">周六</button>
+                  <button type="button" class="fchip" data-day="sun" aria-pressed="false">周日</button>
+                </div>
+                <div class="hint">全部不选 = 每天都跑；只勾选部分 = 只在选中的星期跑</div></div></div>
+              <div class="f-row2">
+                <div class="f"><label>补跑</label><div class="ctl">
+                  <label class="switch"><input type="checkbox" id="schedCatchUp"><span class="track"></span><span>错过后补跑</span></label>
+                  <div class="hint">启动时若已过当天设定时间且目标日报还没生成，补跑一次</div></div></div>
+                <div class="f"><label>推送</label><div class="ctl">
+                  <label class="switch"><input type="checkbox" id="schedNotify"><span class="track"></span><span>生成后推送 Webhook</span></label></div></div>
+              </div>
+              <div class="hint" id="schedStatus" role="status"></div>
+            </div>
+          </div>
         </div>
 
         <div class="set-group" data-sgroup="network">

@@ -693,6 +693,14 @@ def _config_payload(cfg: Config) -> dict[str, Any]:
             "merge_repeats": cfg.digest.merge_repeats,
         },
         "render": {"formats": cfg.render.formats, "filename": cfg.render.filename},
+        "schedule": {
+            "enabled": cfg.schedule.enabled,
+            "time": cfg.schedule.time,
+            "days": list(cfg.schedule.days),
+            "target": cfg.schedule.target,
+            "notify": cfg.schedule.notify,
+            "catch_up": cfg.schedule.catch_up,
+        },
         "web": {
             "allow_lan": cfg.allow_lan,
             "port": cfg.web_port,
@@ -884,6 +892,35 @@ def _apply_settings(body: dict[str, Any], current: Config) -> dict[str, Any]:
         if "auth_enabled" in web:
             _apply_auth(web, raw)
 
+    schedule = body.get("schedule") or {}
+    if schedule:
+        from ..scheduler import normalize_days, parse_time_of_day
+
+        if "enabled" in schedule:
+            put("schedule", "enabled", bool(schedule["enabled"]))
+        if schedule.get("time") is not None:
+            value = str(schedule["time"]).strip()
+            try:
+                parse_time_of_day(value)
+            except ValueError:
+                raise ConfigError("触发时间格式应为 HH:MM（24 小时制，如 08:00）") from None
+            put("schedule", "time", value)
+        if "days" in schedule:
+            raw_days = schedule.get("days")
+            if raw_days is None:
+                raw_days = []
+            if not isinstance(raw_days, list):
+                raise ConfigError("星期筛选格式不正确")
+            put("schedule", "days", normalize_days(raw_days))
+        if schedule.get("target"):
+            target = str(schedule["target"]).strip().lower()
+            if target not in ("yesterday", "today"):
+                raise ConfigError("定时任务目标只能是昨日或今日")
+            put("schedule", "target", target)
+        for key in ("notify", "catch_up"):
+            if key in schedule:
+                put("schedule", key, bool(schedule[key]))
+
     hook = body.get("webhook") or {}
     if hook:
         # 按 URL 校正格式：飞书地址配成「自定义/企业微信」会 200 但报 19002，
@@ -916,7 +953,7 @@ def _apply_settings(body: dict[str, Any], current: Config) -> dict[str, Any]:
         if hook.get("report_url") is not None:
             put("webhook", "report_url", str(hook.get("report_url") or ""))
 
-    GENERAL_KEYS = ("general", "transcript", "privacy", "web", "webhook")
+    GENERAL_KEYS = ("general", "transcript", "privacy", "web", "webhook", "schedule")
     if "general" in raw and "data_dir" in raw.get("general", {}):
         pass  # 数据目录不从 Web 改，避免中途迁移
     for section in GENERAL_KEYS:
@@ -1271,6 +1308,93 @@ def _run_job(dates: list[str], do_ingest: bool, do_summarize: bool, force: bool,
             STATE.running = False
 
 
+# ---------------- 定时任务
+_SCHEDULED_MARKER_KEY = "last_scheduled_key"
+SCHEDULER: Any = None
+
+
+def _has_daily_digest(store: Store, date: str) -> bool:
+    daily = store.get_daily_digest(date)
+    if not daily:
+        return False
+    return bool(daily.get("overview_md")) or daily.get("status") == "done"
+
+
+def _scheduled_target(cfg: Config, settings: Any) -> str:
+    from ..scheduler import target_date_for
+
+    return target_date_for(_now_local(cfg), settings, ZoneInfo(cfg.timezone))
+
+
+def _now_local(cfg: Config) -> datetime:
+    try:
+        return datetime.now(ZoneInfo(cfg.timezone))
+    except Exception:
+        return datetime.now()
+
+
+def _scheduled_runner(settings: Any, reason: str) -> dict[str, Any]:
+    """定时线程里真正执行的一次任务。
+
+    ``reason`` 为 ``"schedule"``（到点）或 ``"catch_up"``（启动补跑）。
+    所有前置检查都在这里做：并发锁、凭据、当日是否已生成过。
+    """
+    cfg = _load_cfg()
+    cfg.ensure_dirs()
+    target = _scheduled_target(cfg, settings)
+    marker = f"{target}:{settings.target}"
+
+    with STATE.lock:
+        busy = STATE.running
+    if busy:
+        STATE.log("定时任务跳过：已有任务正在运行")
+        return {"status": "skipped", "error": "已有任务正在运行"}
+    if not cfg.bilibili.has_login:
+        STATE.log("定时任务跳过：未配置 B 站 SESSDATA")
+        return {"status": "skipped", "error": "未配置 B 站 SESSDATA"}
+    if not cfg.llm.has_key:
+        STATE.log("定时任务跳过：未配置 LLM API Key")
+        return {"status": "skipped", "error": "未配置 LLM API Key"}
+
+    store = Store(cfg.db_path)
+    try:
+        if store.get_meta(_SCHEDULED_MARKER_KEY) == marker:
+            STATE.log(f"定时任务跳过：{target} 已由定时任务生成过")
+            return {"status": "skipped", "error": f"{target} 已生成过"}
+        if reason == "catch_up" and _has_daily_digest(store, target):
+            STATE.log(f"定时任务跳过：{target} 已有日报，无需补跑")
+            return {"status": "skipped", "error": f"{target} 已有日报"}
+    finally:
+        store.close()
+
+    with STATE.lock:
+        STATE.running = True
+        STATE.logs = []
+        STATE.last_result = None
+        STATE.progress = {"total": 1, "completed": 0, "current_date": None}
+    STATE.log(f"定时任务开始：生成 {target} 的日报")
+    _run_job([target], True, True, False, bool(settings.notify))
+    result = STATE.last_result or {}
+    if result.get("ok"):
+        store = Store(cfg.db_path)
+        try:
+            store.set_meta(_SCHEDULED_MARKER_KEY, marker)
+        finally:
+            store.close()
+        STATE.log("定时任务完成")
+        return {"status": "ok", "error": ""}
+    return {"status": "error", "error": str(result.get("error") or "生成失败")}
+
+
+def _make_scheduler() -> Any:
+    from ..scheduler import DailyScheduler
+
+    return DailyScheduler(_load_cfg, _scheduled_runner, log=STATE.log)
+
+
+SCHEDULER = _make_scheduler()
+
+
 # --------------------------------------------------------------------- HTTP
 _GATEWAY_SERVER_CLASS: type | None = None
 if hasattr(socketserver, "UnixStreamServer") and hasattr(socket, "AF_UNIX"):
@@ -1584,15 +1708,18 @@ def serve(host: str = "127.0.0.1", port: int = 8787, data_dir: str | None = None
             raise SystemExit(0)
 
         previous = signal.signal(signal.SIGTERM, terminate)
+        SCHEDULER.start()
         try:
             _serve_gateway(gateway_socket)
         finally:
+            SCHEDULER.stop()
             signal.signal(signal.SIGTERM, previous)
         return
     _SUPERVISED = True
     current = (host, port)
     last_good = (host, port)
 
+    SCHEDULER.start()
     try:
         while True:
             bind_host, bind_port = current
@@ -1624,3 +1751,5 @@ def serve(host: str = "127.0.0.1", port: int = 8787, data_dir: str | None = None
             print(f"配置已变更，正在重启面板 → {current[0]}:{current[1]} …", flush=True)
     except KeyboardInterrupt:
         print("\n已停止。", flush=True)
+    finally:
+        SCHEDULER.stop()

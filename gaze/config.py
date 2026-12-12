@@ -108,6 +108,15 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "allow_lan": False,
         "port": 8787,
     },
+    # 定时自动生成：随 gaze serve 在后台跑，仅标准库实现
+    "schedule": {
+        "enabled": False,          # 默认关闭，用户在面板里主动开启
+        "time": "08:00",           # 24 小时制 HH:MM
+        "days": [],                # 空 = 每天；否则 mon..sun 子集
+        "target": "yesterday",     # yesterday / today
+        "notify": True,            # 跑完后按 Webhook 配置推送
+        "catch_up": True,          # 启动时错过时间点且目标日无日报则补跑
+    },
     # 日报生成后推送到 Webhook
     "webhook": {
         "enabled": False,
@@ -271,6 +280,16 @@ class RenderSettings:
 
 
 @dataclass
+class ScheduleSettings:
+    enabled: bool = False
+    time: str = "08:00"
+    days: list[str] = field(default_factory=list)
+    target: str = "yesterday"
+    notify: bool = True
+    catch_up: bool = True
+
+
+@dataclass
 class Config:
     data_dir: Path
     timezone: str
@@ -282,6 +301,7 @@ class Config:
     digest: DigestSettings
     render: RenderSettings
     mask_creators: bool
+    schedule: ScheduleSettings = field(default_factory=ScheduleSettings)
     allow_lan: bool = False
     web_port: int = 8787
     webhook: WebhookSettings = None  # type: ignore[assignment]
@@ -483,6 +503,26 @@ def load_config(path: str | Path | None = None, *, overrides: Mapping[str, Any] 
     web_raw = data.get("web") or {}
     hook_raw = data.get("webhook") or {}
 
+    from .scheduler import normalize_days, parse_time_of_day
+
+    s_raw = data.get("schedule") or {}
+    sched_time = str(s_raw.get("time") or "08:00").strip()
+    try:
+        parse_time_of_day(sched_time)
+    except ValueError:
+        sched_time = "08:00"       # 手写配置写错时回退，保证面板仍能启动
+    sched_target = str(s_raw.get("target") or "yesterday").strip().lower()
+    if sched_target not in ("yesterday", "today"):
+        sched_target = "yesterday"
+    schedule = ScheduleSettings(
+        enabled=_as_bool(s_raw.get("enabled"), False),
+        time=sched_time,
+        days=normalize_days(s_raw.get("days")),
+        target=sched_target,
+        notify=_as_bool(s_raw.get("notify"), True),
+        catch_up=_as_bool(s_raw.get("catch_up"), True),
+    )
+
     return Config(
         data_dir=data_dir,
         allow_lan=_as_bool(web_raw.get("allow_lan"), False),
@@ -505,5 +545,6 @@ def load_config(path: str | Path | None = None, *, overrides: Mapping[str, Any] 
         digest=digest,
         render=render,
         mask_creators=_as_bool((data.get("privacy") or {}).get("mask_creators"), False),
+        schedule=schedule,
         raw=data,
     )

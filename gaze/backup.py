@@ -95,6 +95,9 @@ _FIELDS = {
     "render": {"formats": (list, "html", "markdown", "md"),
                "inline_thumbnails": bool, "filename": _FILENAME},
     "privacy": {"mask_creators": bool},
+    "schedule": {"enabled": bool, "time": str, "days": (list, "mon", "tue", "wed", "thu",
+                                                       "fri", "sat", "sun"),
+                 "target": ("yesterday", "today"), "notify": bool, "catch_up": bool},
     "webhook": {"enabled": bool, "url": _SECRET_URL,
                 "format": ("generic", "wecom", "dingtalk", "feishu", "slack"),
                 "secret": _SECRET, "mode": ("summary", "full"), "timeout": _NUM,
@@ -225,6 +228,8 @@ def _settings(raw, fields, secrets, *, project=False):
                 valid = bool(re.fullmatch(r'[\w .-]{1,120}', literal))
                 if valid:
                     _member('data/exports/' + literal)
+            if valid and key == "time":
+                valid = bool(re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", value))
             if valid and key == 'timezone':
                 try:
                     ZoneInfo(value)

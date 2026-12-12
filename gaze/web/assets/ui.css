@@ -155,13 +155,14 @@
   }
 
   /* ---------------- 控件 ---------------- */
-  select,input[type=text],input[type=password],input[type=number],input[type=date]{
+  select,input[type=text],input[type=password],input[type=number],input[type=date],input[type=time]{
     background:var(--surface);color:var(--text);border:1px solid var(--line-strong);
     border-radius:7px;padding:8px 11px;height:36px;font-size:13.5px;font-family:inherit;outline:none;
     transition:border-color .15s,box-shadow .15s;min-width:0
   }
   select:focus,input:focus{border-color:var(--text);box-shadow:0 0 0 2px var(--line)}
   select{cursor:pointer}
+  select:disabled,input:disabled,textarea:disabled{opacity:.45;cursor:not-allowed}
   button{
     font-family:inherit;font-size:13px;font-weight:500;border-radius:7px;padding:0 13px;height:34px;cursor:pointer;
     border:1px solid var(--line-strong);background:var(--surface);color:var(--text);
@@ -483,6 +484,10 @@
   }
   .switch input:checked + .track{background:var(--ink-btn)}
   .switch input:checked + .track::after{transform:translateX(18px)}
+  /* 定时自动生成：星期胶囊，复用筛选 chip 视觉 */
+  .sched-days{display:flex;gap:6px;flex-wrap:wrap;margin-top:2px}
+  .sched-days .fchip{height:auto;padding:3px 12px}
+  .switch input:disabled + .track{opacity:.45}
 
   /* ---------------- 画像 ---------------- */
   .barlist{display:flex;flex-direction:column;gap:4px}

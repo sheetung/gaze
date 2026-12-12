@@ -109,3 +109,14 @@ filename = "{date}-bilibili-daily"
 [privacy]
 # 日报里对 UP 主 / 标题做脱敏（个人分享场景可开）
 mask_creators = false
+
+# ---------------- 定时自动生成 ----------------
+# 随 gaze serve 在后台运行，到点自动生成日报；保存设置即热生效，不必重启。
+# 只使用 Python 标准库，没有额外依赖。
+[schedule]
+enabled = false              # 默认关闭，在面板「设置 → 采样与日报」里开启
+time = "08:00"               # 24 小时制 HH:MM
+days = []                    # 空列表 = 每天；也可写 ["mon", "tue", "wed", "thu", "fri"]
+target = "yesterday"         # yesterday（推荐）或 today
+notify = true                # 生成后按 [webhook] 配置推送
+catch_up = true              # 启动时若已过当天时间且目标日无日报，补跑一次

@@ -90,6 +90,7 @@ class DigestRoutes:
                         "today": datetime.now(_app.ZoneInfo(cfg.timezone)).strftime("%Y-%m-%d"),
                         "yesterday": (datetime.now(_app.ZoneInfo(cfg.timezone)) - _app.timedelta(days=1)).strftime("%Y-%m-%d"),
                         "job": _app.STATE.snapshot(),
+                        "schedule": _app.SCHEDULER.status(),
                         "app": {
                             "name": "观己 · gaze",
                             "version": _app.__version__,
@@ -158,7 +159,8 @@ class DigestRoutes:
                     store.close()
                 return
             if path == "/api/job":
-                self._json({"ok": True, **_app.STATE.snapshot()})
+                self._json({"ok": True, **_app.STATE.snapshot(),
+                            "schedule": _app.SCHEDULER.status()})
                 return
             if path == "/api/report":
                 date = (query.get("date") or [""])[0]

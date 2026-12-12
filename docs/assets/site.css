@@ -81,7 +81,6 @@ article p,.guide p {font-size:15px;margin:10px 0 0;line-height:1.9}
 figure {width:min(100%,1080px);margin-top:0;padding-top:10px}
 /* Adapt only captures whose original theme differs from the page. */
 :root[data-theme=dark] img[data-capture=light] {filter:invert(1) hue-rotate(180deg) contrast(.86) brightness(.97)}
-:root[data-theme=light] img[data-capture=dark] {filter:invert(1) hue-rotate(180deg)}
 .shot svg,dialog button {position:absolute;right:10px;top:10px;width:38px;height:38px;background:var(--glass);border:1px solid var(--line);border-radius:12px;padding:8px;color:var(--ink);backdrop-filter:blur(12px)}
 .shot svg {top:auto;bottom:10px}
 figcaption {font-size:14px;padding:15px 0 5px}

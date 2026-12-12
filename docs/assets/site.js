@@ -14,9 +14,10 @@ function showReport(mode) {
 
 function showPreview(btn) {
   const name = btn.dataset.image;
-  const file = name === 'report' ? 'report-' + root.dataset.theme : name;
+  const themed = name === 'report' || name === 'report-items';
+  const file = themed ? name + '-' + root.dataset.theme : name;
   preview.src = './images/' + file + '.png';
-  preview.dataset.capture = name === 'report-items' ? 'dark' : name === 'report' ? root.dataset.theme : 'light';
+  preview.dataset.capture = themed ? root.dataset.theme : 'light';
   preview.alt = btn.textContent;
   document.querySelector('figcaption').textContent = btn.dataset.caption;
 }

@@ -16,17 +16,17 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Mapping, Sequence
 
 from ..config import LLMSettings
 from ..llm.client import LLMClient, Usage
 from ..transcript.pipeline import Transcript
 from ..vision.sampler import VisualResult
+from .density import compute_density
 
 CHUNK_SYSTEM = "你是严谨的中文内容提炼助手。只依据给定文本作答，不要补充文中没有的信息。"
 
-CHUNK_PROMPT = """下面是某个视频字幕的第 {index}/{total} 段（共 {chars} 字）。
-请提炼这一段讲了什么，输出 JSON：
+CHUNK_PROMPT = """请提炼下面这段视频字幕讲了什么，只输出 JSON：
 
 {{
   "points": ["要点1", "要点2"],
@@ -37,7 +37,7 @@ CHUNK_PROMPT = """下面是某个视频字幕的第 {index}/{total} 段（共 {c
 
 要求：points 3-6 条，每条不超过 40 字；不要评论，不要总结整段之外的内容。
 
-字幕片段：
+# 字幕片段（第 {index}/{total} 段，共 {chars} 字）
 {text}
 """
 
@@ -46,9 +46,26 @@ FINAL_SYSTEM = (
     "只依据给定材料，不要臆测，不要写成营销文案。"
 )
 
-FINAL_PROMPT = """请基于以下材料，为这个视频写一份总结。
+FINAL_PROMPT = """请基于文末提供的材料，为该视频写一份总结。
 
+# 输出要求
+只输出一个 JSON 对象：
+{{
+  "one_liner": "一句话说清这个视频讲了什么（40字内，不用“该视频”开头）",
+  "summary": "详细摘要，Markdown，字数遵循文末目标字数要求，用小标题或分点组织，保留具体的数据、方法、结论",
+  "key_points": ["最重要的3-6条结论，每条不超过50字"],
+  "chapters": [{{"t": "mm:ss", "title": "这一段的主题（20字内）"}}],   // 3-8 条，必须覆盖全片：第一条接近开头、最后一条接近结尾
+  "tags": ["3-6个主题标签，尽量具体（如 大模型微调、前端工程化）"],
+  "category": "归类：技术/知识/财经/生活/娱乐/游戏/其他",
+  "quality_score": 0-10 的浮点数，表示信息密度与实用价值,
+  "sentiment": "正面/中性/负面（视频内容基调）",
+  "action_items": ["看完后我可以去做的事，没有就给空数组"],
+  "evidence_quality": "strong（有完整字幕）/ medium（有部分字幕或画面）/ weak（只有标题简介）",
+  "claims_to_verify": ["视频里提到但需要我自己核实的事实断言，没有就给空数组"]{taxonomy_field}
+}}
+{taxonomy_guide}
 # 视频信息
+目标摘要字数：约 {target_chars} 字
 标题：{title}
 UP主：{up_name}
 时长：{duration}
@@ -64,38 +81,15 @@ UP主：{up_name}
 
 # 画面采样结论
 {visual}
+"""
+
+FALLBACK_PROMPT = """请诚实地总结下方视频（未拿到字幕，仅依据有限信息），明确说明信息有限。
 
 # 输出要求
 只输出一个 JSON 对象：
 {{
-  "one_liner": "一句话说清这个视频讲了什么（40字内，不用“该视频”开头）",
-  "summary": "详细摘要，Markdown，{target_chars}字左右，用小标题或分点组织，保留具体的数据、方法、结论",
-  "key_points": ["最重要的3-6条结论，每条不超过50字"],
-  "chapters": [{{"t": "mm:ss", "title": "这一段的主题（20字内）"}}],   // 3-8 条，必须覆盖全片：第一条接近开头、最后一条接近结尾（视频共 {duration}）
-  "tags": ["3-6个主题标签，尽量具体（如 大模型微调、前端工程化）"],
-  "category": "归类：技术/知识/财经/生活/娱乐/游戏/其他",
-  "quality_score": 0-10 的浮点数，表示信息密度与实用价值,
-  "sentiment": "正面/中性/负面（视频内容基调）",
-  "action_items": ["看完后我可以去做的事，没有就给空数组"],
-  "evidence_quality": "strong（有完整字幕）/ medium（有部分字幕或画面）/ weak（只有标题简介）",
-  "claims_to_verify": ["视频里提到但需要我自己核实的事实断言，没有就给空数组"]
-}}
-"""
-
-FALLBACK_PROMPT = """我昨天看了一个视频，但没有拿到字幕，只能依据这些信息：
-标题：{title}
-UP主：{up_name}
-时长：{duration}
-标签：{tags}
-简介：{desc}
-视频数据：{stat}
-我看了大约：{watch_note}
-{visual}
-
-请诚实地总结，明确说明信息有限。只输出 JSON：
-{{
   "one_liner": "这个视频大概在讲什么（30字内）",
-  "summary": "Markdown，说明依据是标题/简介{visual_part}，能确定的信息有哪些、不确定的是什么",
+  "summary": "Markdown，说明依据是标题/简介或画面采样，能确定的信息有哪些、不确定的是什么",
   "key_points": ["能确认的2-4条信息"],
   "chapters": [],
   "tags": ["2-4个标签"],
@@ -104,8 +98,18 @@ UP主：{up_name}
   "sentiment": "中性",
   "action_items": [],
   "evidence_quality": "weak",
-  "claims_to_verify": []
+  "claims_to_verify": []{taxonomy_field}
 }}
+{taxonomy_guide}
+# 视频信息（{visual_part}）
+标题：{title}
+UP主：{up_name}
+时长：{duration}
+标签：{tags}
+简介：{desc}
+视频数据：{stat}
+我看了大约：{watch_note}
+{visual}
 """
 
 
@@ -127,6 +131,7 @@ class VideoResult:
     transcript_source: str = "none"
     transcript_chars: int = 0
     token_usage: dict[str, int] = field(default_factory=dict)
+    taxonomy_raw: dict[str, Any] = field(default_factory=dict)
     status: str = "done"
     error: str = ""
 
@@ -259,6 +264,72 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit] + "…"
 
 
+def build_timestamped_text(
+    transcript: Transcript, *, interval_sec: int = 60, limit: int = 0
+) -> str:
+    """将字幕内联插入 ``[mm:ss]`` 时间标记，避免短字幕与 timeline 重复发送两遍。"""
+    segments = transcript.segments or []
+    if not segments:
+        text = (transcript.text or "").strip()
+        return _clip(text, limit) if limit > 0 else text
+
+    step = max(1, int(interval_sec))
+    parts: list[str] = []
+    next_mark = 0
+    for seg in segments:
+        text = (seg.get("text") or "").strip()
+        if not text:
+            continue
+        try:
+            start = float(seg.get("start") or 0.0)
+        except (TypeError, ValueError):
+            start = 0.0
+        if start >= next_mark or not parts:
+            parts.append(f"[{_mmss(int(start))}] {text}")
+            next_mark = (int(start // step) + 1) * step
+        else:
+            parts.append(text)
+
+    combined = " ".join(parts).strip() if parts else (transcript.text or "").strip()
+    if not combined:
+        return ""
+    return _clip(combined, limit) if limit > 0 else combined
+
+
+def _dynamic_target_chars(duration_sec: int, base_target: int) -> int:
+    """按视频时长动态收缩输出字数预算，减少短/中视频的无效输出 token。"""
+    base = max(200, int(base_target))
+    if duration_sec <= 0:
+        return base
+    if duration_sec < 300:
+        return min(base, 350)
+    if duration_sec < 1200:
+        return min(base, 700)
+    return base
+
+
+def _taxonomy_prompt_parts(
+    vocab_candidates: Mapping[str, Sequence[str]] | None,
+) -> tuple[str, str]:
+    """构造内联打标的静态 schema 字段与词表指引（与前缀缓存兼容）。"""
+    if not vocab_candidates:
+        return "", ""
+    field_line = (
+        ',\n  "taxonomy": {"domain": "领域词", "format": "形态词", '
+        '"intent": "用途词", "depth": "深度词", '
+        '"topics": ["细分主题1", "细分主题2"], "confidence": 0.8}'
+    )
+    guide = (
+        "\n# 打标词表（taxonomy 各维度优先复用已有词，值用中文词本身）\n"
+        f"- 领域：{'、'.join(vocab_candidates.get('domain') or []) or '（请自行起词）'}\n"
+        f"- 形态：{'、'.join(vocab_candidates.get('format') or []) or '（请自行起词）'}\n"
+        f"- 用途：{'、'.join(vocab_candidates.get('intent') or []) or '（请自行起词）'}\n"
+        f"- 深度：{'、'.join(vocab_candidates.get('depth') or []) or '（请自行起词）'}\n"
+        "- topics：3-5 个具体细分主题词。\n"
+    )
+    return field_line, guide
+
+
 class VideoSummarizer:
     def __init__(self, llm: LLMClient, settings: LLMSettings):
         self.llm = llm
@@ -271,14 +342,20 @@ class VideoSummarizer:
         transcript: Transcript,
         visual: VisualResult | None = None,
         watched_seconds: int = 0,
+        vocab_candidates: Mapping[str, Sequence[str]] | None = None,
     ) -> VideoResult:
         # 本视频自己的用量 = 本次涉及的各次 LLMResponse.usage 之和。
         # 不再用「全局差值」：并发处理多个视频时，差值会把别的视频的用量算进来。
         usage_total = Usage()
         visual = visual or VisualResult()
+        duration_sec = int(meta.get("duration") or 0)
+        target_chars = _dynamic_target_chars(
+            duration_sec, self.settings.summary_target_chars
+        )
+        tax_field, tax_guide = _taxonomy_prompt_parts(vocab_candidates)
         tags = "、".join(meta.get("tags") or []) or meta.get("category") or "无"
         watch_note = (
-            f"看了约 {_mmss(watched_seconds)}（视频总长 {_mmss(meta.get('duration') or 0)}）"
+            f"看了约 {_mmss(watched_seconds)}（视频总长 {_mmss(duration_sec)}）"
             if watched_seconds
             else "观看时长未知"
         )
@@ -290,22 +367,32 @@ class VideoSummarizer:
 
         if transcript.usable:
             try:
-                chunk_text, chunk_usage = await self._map_chunks(transcript)
+                chunk_text, chunk_usage, used_map_reduce = await self._map_chunks(transcript)
                 usage_total.add(chunk_usage)
+                if used_map_reduce:
+                    timeline_text = build_timeline(transcript)
+                else:
+                    inline_text = build_timestamped_text(
+                        transcript, interval_sec=60, limit=self.settings.chunk_chars * 3
+                    )
+                    chunk_text = f"【全文约 {transcript.chars} 字】\n{inline_text}"
+                    timeline_text = "（字幕正文已内置时间戳，请直接据此定位章节）"
                 data, response = await self.llm.chat_json(
                     [
                         {"role": "system", "content": FINAL_SYSTEM},
                         {"role": "user", "content": FINAL_PROMPT.format(
+                            taxonomy_field=tax_field,
+                            taxonomy_guide=tax_guide,
                             title=meta.get("title") or "",
                             up_name=meta.get("up_name") or "",
-                            duration=_mmss(meta.get("duration") or 0),
+                            duration=_mmss(duration_sec),
                             tags=tags,
                             desc=_clip(meta.get("desc") or "", 500) or "无",
                             watch_note=watch_note,
                             chunk_points=chunk_text,
-                            timeline=build_timeline(transcript),
+                            timeline=timeline_text,
                             visual=visual.summary or "（未做画面采样）",
-                            target_chars=self.settings.summary_target_chars,
+                            target_chars=target_chars,
                         )},
                     ],
                     model=self.settings.item_model,
@@ -313,8 +400,8 @@ class VideoSummarizer:
                 )
                 _accumulate(response)
                 result = self._from_json(
-            data, visual, duration=int(meta.get("duration") or 0)
-        )
+                    data, visual, duration=duration_sec
+                )
                 result.evidence_quality = result.evidence_quality or (
                     "strong" if transcript.coverage >= 0.6 else "medium"
                 )
@@ -326,24 +413,26 @@ class VideoSummarizer:
                     [
                         {"role": "system", "content": FINAL_SYSTEM},
                         {"role": "user", "content": FALLBACK_PROMPT.format(
+                            taxonomy_field=tax_field,
+                            taxonomy_guide=tax_guide,
                             title=meta.get("title") or "",
                             up_name=meta.get("up_name") or "",
-                            duration=_mmss(meta.get("duration") or 0),
+                            duration=_mmss(duration_sec),
                             tags=tags,
                             desc=_clip(meta.get("desc") or "", 400) or "无",
                             stat=_stat_line(meta.get("stat") or {}),
                             watch_note=watch_note,
                             visual=visual.summary or "（没有画面采样）",
-                            visual_part="与画面采样" if visual.frames else "",
+                            visual_part="含画面采样" if visual.frames else "无画面采样",
                         )},
                     ],
                     model=self.settings.item_model,
-                    max_tokens=2000,
+                    max_tokens=800,
                 )
                 _accumulate(response)
                 result = self._from_json(
-            data, visual, duration=int(meta.get("duration") or 0)
-        )
+                    data, visual, duration=duration_sec
+                )
                 if not transcript.usable:
                     result.evidence_quality = "weak"
             except Exception as exc:
@@ -352,19 +441,36 @@ class VideoSummarizer:
         result.transcript_source = transcript.source
         result.transcript_chars = transcript.chars
         result.token_usage = usage_total.as_dict()
+        if result.status == "done":
+            density = compute_density(
+                text=transcript.text or "",
+                duration_sec=duration_sec,
+                key_points=result.key_points,
+                action_items=result.action_items,
+                chapters=result.chapters,
+                ads=result.ads,
+                evidence_quality=result.evidence_quality,
+                llm_score=result.quality_score,
+            )
+            result.quality_score = density["score"]
+            result.visual["density"] = density
         if not result.tags:
             result.tags = [t for t in (meta.get("tags") or [])][:5]
         return result
 
     # ------------------------------------------------------------------ map
-    async def _map_chunks(self, transcript: Transcript) -> tuple[str, Usage]:
-        """分段提炼，返回 (拼接后的要点文本, 本阶段累计用量)。"""
+    async def _map_chunks(self, transcript: Transcript) -> tuple[str, Usage, bool]:
+        """分段提炼，返回 (拼接后的要点文本, 本阶段累计用量, 是否执行了分段map)。"""
         chunks = split_chunks(
             transcript.text, self.settings.chunk_chars, self.settings.chunk_overlap
         )
         if len(chunks) <= 1:
             text = chunks[0] if chunks else ""
-            return f"【全文约 {len(text)} 字】\n{_clip(text, self.settings.chunk_chars * 3)}", Usage()
+            return (
+                f"【全文约 {len(text)} 字】\n{_clip(text, self.settings.chunk_chars * 3)}",
+                Usage(),
+                False,
+            )
 
         # 长视频：分段提炼。最多处理 12 段，防止超长直播回放烧钱
         if len(chunks) > 12:
@@ -408,7 +514,7 @@ class VideoSummarizer:
         for text, usage in gathered:
             parts.append(text)
             total.add(usage)
-        return "\n\n".join(parts), total
+        return "\n\n".join(parts), total, True
 
     # ------------------------------------------------------------------ 解析
     def _from_json(self, data: Any, visual: VisualResult,
@@ -420,6 +526,8 @@ class VideoSummarizer:
             score_v = float(score) if score is not None else None
         except (TypeError, ValueError):
             score_v = None
+        raw_tax = data.get("taxonomy")
+        taxonomy_raw = dict(raw_tax) if isinstance(raw_tax, dict) else {}
         return VideoResult(
             one_liner=str(data.get("one_liner") or "").strip(),
             summary=str(data.get("summary") or "").strip(),
@@ -433,6 +541,7 @@ class VideoSummarizer:
             evidence_quality=str(data.get("evidence_quality") or "").strip() or "medium",
             claims_to_verify=_str_list(data.get("claims_to_verify")),
             ads=list(visual.ads),
+            taxonomy_raw=taxonomy_raw,
             visual={
                 "overall": visual.overall,
                 "frame_count": len(visual.frames),

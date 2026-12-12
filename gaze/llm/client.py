@@ -14,13 +14,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import random
 import re
 import time
 from dataclasses import dataclass, field
 from datetime import timezone
 from email.utils import parsedate_to_datetime
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
@@ -31,10 +32,13 @@ class LLMError(RuntimeError):
     pass
 
 
-def parse_retry_after(value: str | None) -> float | None:
-    """解析 ``Retry-After``：既支持秒数，也支持 HTTP-Date。
+MAX_RETRY_AFTER_SEC = 60.0
 
-    返回等待秒数；无法解析时返回 ``None``，交由调用方回退到默认退避。
+
+def parse_retry_after(value: str | None) -> float | None:
+    """解析 ``Retry-After``：既支持秒数，也支持 HTTP-Date（上限 60 秒）。
+
+    返回等待秒数；无法解析或非有限数字时返回 ``None``，交由调用方回退到默认退避。
     HTTP-Date 已过期时按 0 处理（立即重试）。
     """
     if value is None:
@@ -48,7 +52,9 @@ def parse_retry_after(value: str | None) -> float | None:
     except ValueError:
         seconds = None
     if seconds is not None:
-        return seconds if seconds >= 0 else 0.0
+        if not math.isfinite(seconds):
+            return None
+        return min(MAX_RETRY_AFTER_SEC, max(0.0, seconds))
     # HTTP-Date，例如 "Wed, 21 Oct 2015 07:28:00 GMT"
     try:
         dt = parsedate_to_datetime(text)
@@ -59,7 +65,9 @@ def parse_retry_after(value: str | None) -> float | None:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     delta = dt.timestamp() - time.time()
-    return delta if delta > 0 else 0.0
+    if not math.isfinite(delta):
+        return None
+    return min(MAX_RETRY_AFTER_SEC, max(0.0, delta))
 
 
 @dataclass
@@ -142,12 +150,30 @@ class LLMClient:
         *,
         max_concurrency: int = 3,
         client: httpx.AsyncClient | None = None,
+        on_event: Callable[[str], None] | None = None,
+        on_usage: Callable[[dict[str, Any]], None] | None = None,
     ):
         self.settings = settings
         self.usage = Usage()
         self._sem = asyncio.Semaphore(max(1, max_concurrency))
         self._client = client
         self._own_client = client is None
+        self._on_event = on_event
+        self._on_usage = on_usage
+
+    def _emit_event(self, message: str) -> None:
+        if self._on_event is not None:
+            try:
+                self._on_event(message)
+            except Exception:
+                pass
+
+    def _emit_usage(self, payload: dict[str, Any]) -> None:
+        if self._on_usage is not None:
+            try:
+                self._on_usage(payload)
+            except Exception:
+                pass
 
     async def __aenter__(self) -> "LLMClient":
         if self._client is None:
@@ -200,6 +226,8 @@ class LLMClient:
         downgrade_attempted = False
         async with self._sem:
             attempt = 0
+            retries_used = 0
+            started = time.monotonic()
             while attempt < retries:
                 self._check_budget()
                 try:
@@ -207,8 +235,13 @@ class LLMClient:
                         f"{self.settings.base_url}/chat/completions", json=payload
                     )
                 except httpx.HTTPError as exc:
+                    delay = min(30.0, 2 ** attempt) + random.uniform(0, 0.8)
                     last_error = LLMError(f"网络错误：{exc}")
-                    await asyncio.sleep(min(30.0, 2 ** attempt) + random.uniform(0, 0.8))
+                    retries_used += 1
+                    self._emit_event(
+                        f"  · 模型网络异常（{type(exc).__name__}），等待 {delay:.1f}s 后第 {attempt + 1}/{retries} 次重试…"
+                    )
+                    await asyncio.sleep(delay)
                     attempt += 1
                     continue
 
@@ -220,6 +253,7 @@ class LLMClient:
                     last_error = LLMError(
                         f"上游拒绝 response_format（HTTP 400），已降级重试：{resp.text[:200]}"
                     )
+                    self._emit_event("  · 上游不支持 response_format，自动降级为纯文本 JSON 重试…")
                     continue
 
                 if resp.status_code == 429 or resp.status_code >= 500:
@@ -228,6 +262,11 @@ class LLMClient:
                         retry_after
                         if retry_after is not None
                         else min(45.0, 2 ** attempt) + random.uniform(0, 1.0)
+                    )
+                    retries_used += 1
+                    kind = "触发限流" if resp.status_code == 429 else "上游服务异常"
+                    self._emit_event(
+                        f"  · {kind}（HTTP {resp.status_code}），等待 {delay:.1f}s 后第 {attempt + 1}/{retries} 次重试…"
                     )
                     await asyncio.sleep(delay)
                     last_error = LLMError(
@@ -245,6 +284,7 @@ class LLMClient:
                 choices = data.get("choices") or []
                 if not choices:
                     last_error = LLMError(f"响应缺少 choices: {str(data)[:300]}")
+                    retries_used += 1
                     attempt += 1
                     continue
                 content = (choices[0].get("message") or {}).get("content") or ""
@@ -254,6 +294,15 @@ class LLMClient:
                     completion_tokens=int(usage_raw.get("completion_tokens") or 0),
                 )
                 self.usage.add(usage)
+                duration_ms = int((time.monotonic() - started) * 1000)
+                self._emit_usage({
+                    "model": str(payload.get("model") or self.settings.item_model),
+                    "prompt_tokens": usage.prompt_tokens,
+                    "completion_tokens": usage.completion_tokens,
+                    "total_tokens": usage.total,
+                    "duration_ms": duration_ms,
+                    "retries": retries_used,
+                })
                 return LLMResponse(text=content, usage=usage, raw=data)
 
         raise last_error or LLMError("LLM 请求失败")

@@ -107,6 +107,7 @@ def build_bundle(
             "tags": free_tags,
             "category": digest.get("category") or "未分类",
             "quality_score": digest.get("quality_score"),
+            "density": (digest.get("visual") or {}).get("density"),
             "action_items": digest.get("action_items") or [],
             "ads": digest.get("ads") or [],
             "evidence": (digest.get("visual") or {}).get("evidence_quality") or "unknown",

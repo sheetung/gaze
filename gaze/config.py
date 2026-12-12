@@ -91,6 +91,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "window": "yesterday",
         "max_videos_per_day": 60,
         "skip_under_sec": 15,
+        "skip_watched_under_sec": 0,
         "trend_days": 14,
         "include_trend": True,
         "merge_repeats": True,
@@ -255,6 +256,7 @@ class DigestSettings:
     trend_days: int
     include_trend: bool
     merge_repeats: bool
+    skip_watched_under_sec: int = 0
 
 
 @dataclass
@@ -481,6 +483,7 @@ def load_config(path: str | Path | None = None, *, overrides: Mapping[str, Any] 
         window=str(d_raw.get("window") or "yesterday"),
         max_videos_per_day=max(1, _as_int(d_raw.get("max_videos_per_day"), 60)),
         skip_under_sec=max(0, _as_int(d_raw.get("skip_under_sec"), 15)),
+        skip_watched_under_sec=max(0, _as_int(d_raw.get("skip_watched_under_sec"), 0)),
         trend_days=max(0, _as_int(d_raw.get("trend_days"), 14)),
         include_trend=_as_bool(d_raw.get("include_trend"), True),
         merge_repeats=_as_bool(d_raw.get("merge_repeats"), True),

@@ -16,6 +16,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -46,7 +47,7 @@ from .render.report import build_bundle, save_report
 from .store import Store, WatchEvent
 from .summarize.video import VideoResult, VideoSummarizer
 from . import vocab as vocab_mod
-from .tagging import tag_payload, tag_video
+from .tagging import resolve_taxonomy_data, tag_payload, tag_video
 from .transcript.pipeline import AudioFetcher, Transcript, TranscriptService
 from .vision.sampler import FFmpegFrameFetcher, FrameFetcher, VisualResult, run_visual_stage
 
@@ -113,6 +114,16 @@ class RunSummary:
     written: dict[str, str] = field(default_factory=dict)
     token_usage: dict[str, int] = field(default_factory=dict)
     stopped_by_risk: bool = False
+    cancelled: bool = False
+    circuit_broken: str = ""
+
+
+def _is_fatal_llm_error(message: str) -> bool:
+    text = str(message or "")
+    return any(
+        tok in text
+        for tok in ("HTTP 401", "HTTP 402", "HTTP 403", "未配置 API Key", "单日 token 预算上限")
+    )
 
 
 class DigestService:
@@ -126,6 +137,7 @@ class DigestService:
         frame_fetcher: FrameFetcher | None = None,
         audio_fetcher: AudioFetcher | None = None,
         progress: Callable[[str], None] | None = None,
+        cancel_check: Callable[[], bool] | None = None,
     ):
         self.config = config
         self.tz = ZoneInfo(config.timezone)
@@ -136,12 +148,22 @@ class DigestService:
         self.audio_fetcher = audio_fetcher if audio_fetcher is not None else AudioFetcher()
         self.transcripts = TranscriptService(config)
         self._progress = progress or (lambda msg: None)
+        self._cancel_check = cancel_check
         self._concurrency = max(1, int(config.bilibili.max_concurrency or 1))
         self._item_sem = asyncio.Semaphore(self._concurrency)
+        self._item_labels: dict[str, str] = {}
+
+    def _is_cancelled(self) -> bool:
+        if self._cancel_check is None:
+            return False
+        try:
+            return bool(self._cancel_check())
+        except Exception:
+            return False
 
     # ------------------------------------------------------------------ 资源
     @contextlib.asynccontextmanager
-    async def _resources(self):
+    async def _resources(self, *, stage: str = "llm"):
         async with contextlib.AsyncExitStack() as stack:
             bili = self.bili
             if bili is None:
@@ -149,7 +171,24 @@ class DigestService:
                 await stack.enter_async_context(bili)
             llm = self._llm
             if llm is None:
-                llm = LLMClient(self.config.llm)
+                def _record_usage(item: dict[str, Any]) -> None:
+                    today_str = datetime.now(self.tz).strftime("%Y-%m-%d")
+                    self.store.record_llm_usage(
+                        local_date=today_str,
+                        model=str(item.get("model") or self.config.llm.item_model),
+                        stage=stage,
+                        prompt_tokens=int(item.get("prompt_tokens") or 0),
+                        completion_tokens=int(item.get("completion_tokens") or 0),
+                        total_tokens=int(item.get("total_tokens") or 0),
+                        duration_ms=int(item.get("duration_ms") or 0),
+                        retries=int(item.get("retries") or 0),
+                    )
+
+                llm = LLMClient(
+                    self.config.llm,
+                    on_event=self._log,
+                    on_usage=_record_usage,
+                )
                 await stack.enter_async_context(llm)
             yield bili, llm
 
@@ -193,8 +232,12 @@ class DigestService:
             events = _merge_repeats(events)
 
         todo: list[WatchEvent] = []
+        skip_watched = int(getattr(self.config.digest, "skip_watched_under_sec", 0) or 0)
         for ev in events:
             if ev.duration and ev.duration < self.config.digest.skip_under_sec:
+                summary.skipped += 1
+                continue
+            if skip_watched > 0 and ev.watched_seconds > 0 and ev.watched_seconds < skip_watched:
                 summary.skipped += 1
                 continue
             # 单条总结仍由用户显式全量重跑刷新；只有当日分析按输入失效。
@@ -204,26 +247,49 @@ class DigestService:
                 continue
             todo.append(ev)
         todo = todo[: self.config.digest.max_videos_per_day]
-        self._log(f"{date} 共 {len(events)} 条记录，待总结 {len(todo)} 条")
+        total_todo = len(todo)
+        self._log(f"{date} 共 {len(events)} 条记录，待总结 {total_todo} 条（跳过 {summary.skipped} 条）")
 
-        async with self._resources() as (bili, llm):
-            queue: asyncio.Queue[WatchEvent] = asyncio.Queue()
-            for ev in todo:
-                queue.put_nowait(ev)
+        async with self._resources(stage="item") as (bili, llm):
+            queue: asyncio.Queue[tuple[int, WatchEvent]] = asyncio.Queue()
+            self._item_labels = {ev.bvid: f"[{idx}/{total_todo}] " for idx, ev in enumerate(todo, 1)}
+            for idx, ev in enumerate(todo, 1):
+                queue.put_nowait((idx, ev))
+
+            consecutive_errors = 0
+            abort_reason = ""
 
             async def worker() -> None:
+                nonlocal consecutive_errors, abort_reason
                 while True:
-                    try:
-                        ev = queue.get_nowait()
-                    except asyncio.QueueEmpty:
+                    if abort_reason or bili.stop_requested:
                         return
-                    if bili.stop_requested:
+                    if self._is_cancelled():
+                        summary.cancelled = True
+                        abort_reason = "任务已手动停止"
+                        self._log("任务已手动停止（已完成条目已保存，下次点「生成」可继续补跑）")
+                        return
+                    try:
+                        idx, ev = queue.get_nowait()
+                    except asyncio.QueueEmpty:
                         return
                     try:
                         result = await self._process_one(bili, llm, ev)
                         summary.processed += 1
                         if (result.to_store().get("visual") or {}).get("evidence_quality") == "weak":
                             summary.weak_evidence += 1
+                        item_status = getattr(result, "status", "done")
+                        item_err = getattr(result, "error", "")
+                        if item_status == "partial" and item_err:
+                            consecutive_errors += 1
+                            fatal = _is_fatal_llm_error(item_err)
+                            if (fatal and consecutive_errors >= 2) or consecutive_errors >= 3:
+                                abort_reason = f"连续 {consecutive_errors} 条模型调用失败：{item_err[:120]}"
+                                summary.circuit_broken = abort_reason
+                                self._log(f"已触发熔断停止：{abort_reason}（已完成条目已保存，可修复后继续）")
+                                return
+                        else:
+                            consecutive_errors = 0
                     except RiskControlError as exc:
                         summary.stopped_by_risk = True
                         summary.failed.append({"bvid": ev.bvid, "title": ev.title,
@@ -231,29 +297,46 @@ class DigestService:
                         self._log(f"已按风控策略停止：{exc}")
                         return
                     except Exception as exc:  # 单条失败不中断整体
+                        err_msg = str(exc)
                         summary.failed.append({"bvid": ev.bvid, "title": ev.title,
-                                               "reason": str(exc)[:200]})
+                                               "reason": err_msg[:200]})
                         self.store.save_video_digest(ev.bvid, {
                             "status": "failed",
-                            "error": str(exc)[:500],
+                            "error": err_msg[:500],
                             "watch_minutes": round(ev.watched_seconds / 60, 1),
                         })
-                        self._log(f"× {ev.title[:24]} 失败：{exc}")
+                        self._log(f"× [{idx}/{total_todo}] {ev.title[:24]} 失败：{exc}")
+                        consecutive_errors += 1
+                        fatal = _is_fatal_llm_error(err_msg)
+                        if (fatal and consecutive_errors >= 2) or consecutive_errors >= 3:
+                            abort_reason = f"连续 {consecutive_errors} 条处理失败：{err_msg[:120]}"
+                            summary.circuit_broken = abort_reason
+                            self._log(f"已触发熔断停止：{abort_reason}（已完成条目已保存，可修复后继续）")
+                            return
 
             workers = [
                 asyncio.create_task(worker())
-                for _ in range(min(self._concurrency, len(todo) or 1))
+                for _ in range(min(self._concurrency, total_todo or 1))
             ]
-            await asyncio.gather(*workers)
+            try:
+                await asyncio.gather(*workers)
+            finally:
+                self._item_labels = {}
 
             summary.token_usage = llm.usage.as_dict()
+        self._log(
+            f"单条处理结束：完成 {summary.processed} / 跳过 {summary.skipped} / 失败 {len(summary.failed)}"
+            + (f"（合计 {summary.token_usage.get('total_tokens', 0)} tokens）" if summary.token_usage.get("total_tokens") else "")
+        )
         return summary
 
     async def _process_one(
         self, bili: BilibiliClient, llm: LLMClient, ev: WatchEvent
     ) -> VideoResult:
         async with self._item_sem:
-            self._log(f"→ {ev.title[:30]}")
+            started = time.monotonic()
+            prefix = self._item_labels.get(ev.bvid, "")
+            self._log(f"→ {prefix}{ev.title[:30]}")
             meta = self.store.get_video_meta(ev.bvid)
             if meta is None:
                 try:
@@ -292,8 +375,14 @@ class DigestService:
                     coverage=transcript.coverage, notes=transcript.notes,
                 )
 
+            if transcript.usable:
+                self._log(f"  · 字幕：{transcript.source} {transcript.chars} 字（覆盖 {transcript.coverage:.0%}）")
+            else:
+                self._log(f"  · 字幕：无可用字幕（{transcript.source}），降级标题+简介")
+
             visual = VisualResult()
             if self._needs_visual(transcript):
+                self._log("  · 视觉：开始画面采样…")
                 visual = await run_visual_stage(
                     llm=llm,
                     settings=self.config.vision,
@@ -307,40 +396,79 @@ class DigestService:
                     out_dir=self.config.cache_dir / "frames" / ev.bvid,
                 )
                 if visual.frames:
+                    self._log(f"  · 视觉：采样完成 {len(visual.frames)} 帧")
                     self.store.save_frame_notes(
                         ev.bvid, model=visual.model,
                         frames=[f.as_dict() for f in visual.frames],
                         summary=visual.summary,
                     )
+                elif visual.skipped_reason:
+                    self._log(f"  · 视觉：{visual.skipped_reason}")
             elif not self.config.vision.enabled:
                 visual.skipped_reason = "视觉通道已关闭"
 
+            vocab_candidates: dict[str, list[str]] | None = None
+            if getattr(llm.settings, "api_key", ""):
+                vocab_mod.ensure_seeds(self.store)
+                vocab_candidates = vocab_mod.all_candidates(self.store)
+
+            self._log(f"  · 总结：调用 {self.config.llm.item_model}…")
             summarizer = VideoSummarizer(llm, self.config.llm)
             result = await summarizer.summarize(
                 meta=meta, transcript=transcript, visual=visual,
                 watched_seconds=ev.watched_seconds,
+                vocab_candidates=vocab_candidates,
             )
             payload = result.to_store()
             payload["watch_minutes"] = round(ev.watched_seconds / 60, 1)
             self.store.save_video_digest(ev.bvid, payload)
 
-            # 打标：规则先行，有模型时由模型校正。失败不影响总结结果。
+            # 打标：优先复用总结阶段内联产出的 taxonomy，缺失时再回退单独请求/规则分类
             try:
-                tag_result = await tag_video(
-                    llm,
+                title_val = meta.get("title") or ev.title
+                up_val = meta.get("up_name") or ev.up_name
+                category_val = meta.get("category") or ""
+                tags_val = list(meta.get("tags") or []) or list(result.tags or [])
+                desc_val = meta.get("desc") or ""
+                duration_val = meta.get("duration") or ev.duration or 0
+
+                tag_result = resolve_taxonomy_data(
+                    result.taxonomy_raw,
                     store=self.store,
-                    title=meta.get("title") or ev.title,
-                    up=meta.get("up_name") or ev.up_name,
-                    category=meta.get("category") or "",
-                    tags=list(meta.get("tags") or []) or list(result.tags or []),
-                    desc=meta.get("desc") or "",
-                    duration=meta.get("duration") or ev.duration or 0,
-                    excerpt=(transcript.text or "")[:600],
+                    title=title_val,
+                    up=up_val,
+                    category=category_val,
+                    tags=tags_val,
+                    desc=desc_val,
+                    duration=duration_val,
                 )
+                if tag_result is None:
+                    # 若总结阶段已因模型故障降级，打标直接退回规则分类，避免重复触发故障接口
+                    tag_llm = None if result.status == "partial" else llm
+                    tag_result = await tag_video(
+                        tag_llm,
+                        store=self.store,
+                        title=title_val,
+                        up=up_val,
+                        category=category_val,
+                        tags=tags_val,
+                        desc=desc_val,
+                        duration=duration_val,
+                        excerpt=(transcript.text or "")[:600],
+                    )
                 self.store.save_video_tags(ev.bvid, tag_payload(tag_result))
             except Exception as exc:  # 打标失败不该让整条流水线失败
                 self._log(f"! 打标失败 {ev.bvid}: {exc}")
 
+            elapsed = time.monotonic() - started
+            u = result.token_usage or {}
+            if result.status == "partial" and result.error:
+                self._log(f"  ! 降级保存 {prefix}{ev.title[:22]}：{result.error[:100]}")
+            else:
+                self._log(
+                    f"  ✓ 完成 {prefix}{ev.title[:22]}（输入 {u.get('prompt_tokens', 0)} / "
+                    f"输出 {u.get('completion_tokens', 0)} · {elapsed:.1f}s）"
+                )
             return result
 
     def _needs_visual(self, transcript: Transcript) -> bool:
@@ -384,6 +512,7 @@ class DigestService:
         cache_metadata = _daily_cache_metadata(cached)
         if (cached and cached.get("status") == "done" and cached.get("overview_md")
                 and cache_metadata.get("fingerprint") == fingerprint):
+            self._log(f"✓ {date} 今日概览命中缓存，跳过模型调用")
             analysis = {
                 "overview_md": cached["overview_md"],
                 "themes": cached["themes"],
@@ -408,7 +537,8 @@ class DigestService:
             }
         else:
             await self._write_cache_cover(events, metas)
-            async with self._resources() as (_bili, llm):
+            self._log(f"正在生成 {date} 今日概览（{self.config.llm.digest_model}）…")
+            async with self._resources(stage="digest") as (_bili, llm):
                 analyzer = DailyAnalyzer(llm)
                 result = await analyzer.analyze(
                     date=date, stats=stats, items=items, history=history,
@@ -417,6 +547,10 @@ class DigestService:
                     model=self.config.llm.digest_model,
                 )
                 usage = llm.usage.as_dict()
+            self._log(
+                f"✓ {date} 今日概览完成（合计 {usage.get('total_tokens', 0)} tokens）"
+                if not result.error else f"! {date} 今日概览部分失败：{result.error}"
+            )
             analysis = {
                 "overview_md": result.overview_md,
                 "themes": result.themes,
@@ -454,11 +588,13 @@ class DigestService:
             mask_creators=self.config.mask_creators,
             tag_map=tag_map,
         )
+        self._log(f"正在渲染 {date} 日报（{', '.join(self.config.render.formats)}）…")
         written = save_report(
             bundle, self.config.export_dir,
             formats=self.config.render.formats,
             filename=self.config.render.filename,
         )
+        self._log(f"✓ {date} 日报生成完成")
         return {
             "files": {k: str(v) for k, v in written.items()},
             "stats": stats_payload,

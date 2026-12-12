@@ -492,10 +492,20 @@ function itemsSectionHtml(d){
     html+='<div style="flex:1;min-width:0">';
     html+='<h3><span class="idx">'+(i+1)+'</span>'+
       (videoUrl?'<a href="'+esc(videoUrl)+'" target="_blank" rel="noopener">'+esc(it.title)+'</a>':esc(it.title))+'</h3>';
-    var m=[esc(it.up||"—"),esc(it.watched_at),it.watch_minutes+" 分钟"];
-    if(it.completion) m.push("完播 "+Math.round(it.completion*100)+"%");
-    if(it.quality_score!=null) m.push("信息密度 "+it.quality_score+"/10");
-    html+='<div class="meta">'+m.map(function(x){return "<span>"+x+"</span>";}).join("")+
+    var m=['<span>'+esc(it.up||"—")+'</span>','<span>'+esc(it.watched_at)+'</span>','<span>'+it.watch_minutes+" 分钟</span>"];
+    if(it.completion) m.push('<span>完播 '+Math.round(it.completion*100)+"%</span>");
+    if(it.quality_score!=null){
+      var dTip="";
+      if(it.density && it.density.breakdown){
+        var bd=it.density.breakdown;
+        dTip=' title="'+esc(
+          "混合评分（本地 "+it.density.local_score+" · 模型 "+(it.density.llm_score!=null?it.density.llm_score:"—")+
+          "）｜信息熵 "+bd.entropy+" · 实体 "+bd.entity+" · 结构 "+bd.structure+" · 纯净 "+bd.clean
+        )+'"';
+      }
+      m.push("<span"+dTip+">信息密度 "+esc(String(it.quality_score))+"/10</span>");
+    }
+    html+='<div class="meta">'+m.join("")+
       '<span class="badge '+ev[1]+'">'+esc(ev[0])+'</span></div>';
     html+='</div></div>';
     if(it.one_liner) html+='<div class="oneliner">'+esc(it.one_liner)+'</div>';
@@ -1281,9 +1291,17 @@ function loadState(){
     $("report").innerHTML='<div class="empty">加载失败：'+esc(e.message)+'</div>';
   });
 }
+function syncRawLinkUI(){
+  var rawEl=$("rawLink");
+  if(!rawEl) return;
+  var r=(S.config&&S.config.render)||{};
+  var enabled=r.render_html!==undefined?!!r.render_html:((r.formats||[]).indexOf("html")!==-1);
+  rawEl.style.display=enabled?"":"none";
+}
 function loadDigest(date){
   $("report").innerHTML='<div class="empty">加载中…</div>';
   $("rawLink").href="./api/report?date="+encodeURIComponent(date);
+  syncRawLinkUI();
   api("./api/digest?date="+encodeURIComponent(date))
     .then(function(d){ S.digest=d; renderReport(d); })
     .catch(function(e){ $("report").innerHTML='<div class="empty">'+esc(e.message)+'</div>'; });
@@ -1305,7 +1323,8 @@ function fillSettings(c){
   $("temperature").value=c.llm.temperature;
   $("visionEnabled").checked=!!c.vision.enabled;
   $("sceneDetect").checked=c.vision.scene_detect!==false;
-  $("window").value=c.digest.window;
+  $("skipUnderSec").value=c.digest.skip_under_sec!=null?c.digest.skip_under_sec:15;
+  $("skipWatchedUnderSec").value=c.digest.skip_watched_under_sec!=null?c.digest.skip_watched_under_sec:0;
   $("maxVideos").value=c.digest.max_videos_per_day;
   $("includeTrend").checked=!!c.digest.include_trend;
   var sc=c.schedule||{};
@@ -1321,6 +1340,9 @@ function fillSettings(c){
   $("schedCatchUp").checked=sc.catch_up!==false;
   $("schedNotify").checked=sc.notify!==false;
   syncScheduleControls();
+  var rCfg=c.render||{};
+  $("renderHtml").checked=rCfg.render_html!==undefined?!!rCfg.render_html:((rCfg.formats||[]).indexOf("html")!==-1);
+  syncRawLinkUI();
   var h=c.webhook||{};
   $("hookEnabled").checked=!!h.enabled;
   $("hookUrl").value="";
@@ -1397,11 +1419,14 @@ function saveSettings(){
       vision_model:$("visionModel").value.trim(),temperature:parseFloat($("temperature").value)},
     vision:{enabled:$("visionEnabled").checked,
       scene_detect:$("sceneDetect").checked},
-    digest:{window:$("window").value,max_videos_per_day:parseInt($("maxVideos").value,10)||60,
+    digest:{max_videos_per_day:parseInt($("maxVideos").value,10)||60,
+      skip_under_sec:Math.max(0,parseInt($("skipUnderSec").value,10)||0),
+      skip_watched_under_sec:Math.max(0,parseInt($("skipWatchedUnderSec").value,10)||0),
       include_trend:$("includeTrend").checked},
     schedule:{enabled:$("schedEnabled").checked, time:$("schedTime").value||"08:00",
       days:schedSelectedDays(), target:$("schedTarget").value,
       notify:$("schedNotify").checked, catch_up:$("schedCatchUp").checked},
+    render:{render_html:$("renderHtml").checked},
     web:{allow_lan:$("allowLan").checked, port:parseInt($("webPort").value,10)||8787,
       auth_enabled:$("authEnabled").checked, auth_password:$("authPassword").value},
     webhook:{enabled:$("hookEnabled").checked, url:$("hookUrl").value.trim(),
@@ -1423,6 +1448,7 @@ function saveSettings(){
   $("saveMsg").textContent="保存中…";
   api("./api/config",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
     .then(function(r){
+      S.config=r.config;
       fillSettings(r.config);
       if(r.schedule) renderScheduleStatus({schedule:r.schedule});
       $("sessdata").value="";$("bilijct").value="";$("apiKey").value="";$("hookSecret").value="";
@@ -1779,6 +1805,30 @@ function setBusy(on){
   });
 }
 
+function syncStopBtn(j){
+  var btn=$("btnStopJob");
+  if(!btn) return;
+  if(j && j.running){
+    btn.style.display="";
+    btn.disabled=!!j.cancelling;
+    btn.textContent=j.cancelling?"正在停止…":"停止任务";
+  }else{
+    btn.style.display="none";
+    btn.disabled=false;
+    btn.textContent="停止任务";
+  }
+}
+if($("btnStopJob")){
+  $("btnStopJob").addEventListener("click",function(){
+    var btn=$("btnStopJob");
+    btn.disabled=true;
+    btn.textContent="正在停止…";
+    api("./api/job/cancel",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"})
+      .then(function(){ toast("已发送停止指令，当前条收尾后停止"); })
+      .catch(function(e){ toast("停止失败："+e.message); btn.disabled=false; btn.textContent="停止任务"; });
+  });
+}
+
 var jobPolling=false;
 function pollJob(loop){
   if(jobPolling) return;
@@ -1789,6 +1839,7 @@ function pollJob(loop){
       $("logBox").textContent=logs.join("\n");
       if(j.running || (result && !result.ok)) $("logWrap").style.display="block";
       setBusy(j.running);
+      syncStopBtn(j);
       if(j.schedule) renderScheduleStatus({schedule:j.schedule});
       if(j.running){
         loop=true;
@@ -1801,7 +1852,7 @@ function pollJob(loop){
         var outcomes=result.outcomes||[], good=outcomes.filter(function(o){return o.ok;}).length;
         $("jobBar").textContent=(result.ok?"已完成":"未全部成功")+"：成功 "+good+" 天 / 失败 "+(outcomes.length-good)+" 天"+(result.error?" · "+result.error:"");
       }else $("jobBar").textContent="";
-      if(loop){loadState();toast(result && result.ok?"已完成":"任务已结束，请查看结果");}
+      if(loop){loadState();loadLlmUsage();toast(result && result.ok?"已完成":"任务已结束，请查看结果");}
     }).catch(function(){
       if(loop){$("jobBar").textContent="暂时无法读取任务状态，正在重试…";setTimeout(tick,2000);}
       else jobPolling=false;
@@ -1853,20 +1904,71 @@ function switchView(name){
     if(name==="settings") enterBackup(); else leaveBackup();
   }
   document.body.scrollTop=0;window.scrollTo(0,0);
+  var tb=document.querySelector(".topbar");
+  if(tb) tb.classList.remove("topbar-hidden");
   history.replaceState(null,"",name==="report"?"#":"#"+name);
 }
 document.querySelectorAll(".nav-item").forEach(function(el){
   el.addEventListener("click",function(){switchView(el.getAttribute("data-view"));});
 });
 
+function fmtNum(n){
+  var v=Number(n)||0;
+  return v.toLocaleString("zh-CN");
+}
+function loadLlmUsage(){
+  var kpi=$("llmUsageKpi"), detail=$("llmUsageDetail");
+  if(!kpi||!detail) return;
+  api("./api/llm/usage").then(function(u){
+    var cards=[
+      {label:"今日 Token",data:u.today||{}},
+      {label:"近 7 天 Token",data:u.days_7||{}},
+      {label:"累计总 Token",data:u.all_time||{}}
+    ];
+    kpi.innerHTML=cards.map(function(c){
+      var d=c.data;
+      return '<div class="usage-kpi">'
+        +'<div class="uk-label">'+esc(c.label)+'</div>'
+        +'<div class="uk-val">'+fmtNum(d.total_tokens)+'</div>'
+        +'<div class="uk-sub">'+fmtNum(d.calls)+' 次请求 · 输入 '+fmtNum(d.prompt_tokens)+' / 输出 '+fmtNum(d.completion_tokens)+'</div>'
+        +'</div>';
+    }).join("");
+    var models=u.by_model||[];
+    var modelHtml='<div class="usage-card"><h3>按模型统计</h3>'+(models.length
+      ?'<table class="usage-table"><thead><tr><th>模型</th><th class="num">次数</th><th class="num">总 Token</th></tr></thead><tbody>'
+        +models.map(function(m){
+          return '<tr><td class="mono" title="'+esc(m.model)+'">'+esc(m.model)+'</td>'
+            +'<td class="num">'+fmtNum(m.calls)+'</td>'
+            +'<td class="num">'+fmtNum(m.total_tokens)+'</td></tr>';
+        }).join("")+'</tbody></table>'
+      :'<div class="muted" style="font-size:12px">暂无调用记录，触发生成任务后会自动累计。</div>')+'</div>';
+    var days=u.recent_days||[];
+    var daysHtml='<div class="usage-card"><h3>近期每日用量</h3>'+(days.length
+      ?'<table class="usage-table"><thead><tr><th>日期</th><th class="num">次数</th><th class="num">总 Token</th></tr></thead><tbody>'
+        +days.slice(0,7).map(function(r){
+          return '<tr><td>'+esc(r.date)+'</td>'
+            +'<td class="num">'+fmtNum(r.calls)+'</td>'
+            +'<td class="num">'+fmtNum(r.total_tokens)+'</td></tr>';
+        }).join("")+'</tbody></table>'
+      :'<div class="muted" style="font-size:12px">暂无按日记录。</div>')+'</div>';
+    detail.innerHTML=modelHtml+daysHtml;
+  }).catch(function(e){
+    kpi.innerHTML='<div class="muted" style="font-size:12px">加载统计失败：'+esc(e.message)+'</div>';
+    detail.innerHTML="";
+  });
+}
+if($("btnRefreshUsage")) $("btnRefreshUsage").addEventListener("click",loadLlmUsage);
+
 /* 进入「日志」页时补一次当前日志，并滚到末尾 */
 function refreshLogs(){
+  loadLlmUsage();
   api("./api/job").then(function(j){
     var box=$("logBox");
     var lines=j.logs||[];
     box.textContent=lines.length?lines.join("\n")
       :"还没有日志。点右上角「生成」跑一次任务，过程会显示在这里。";
     box.scrollTop=box.scrollHeight;
+    syncStopBtn(j);
     var p=j.progress||{}, result=j.last_result;
     if(j.running){
       $("jobBar").textContent="任务运行中："+(p.completed||0)+" / "+(p.total||0)+" 天"+(p.current_date?" · "+p.current_date:"");
@@ -2314,6 +2416,54 @@ $("btnTheme").addEventListener("click",function(){
   var saved=null;
   try{saved=localStorage.getItem("gaze-theme");}catch(e){}
   if(saved) applyTheme(saved);
+})();
+
+function applySideCollapsed(collapsed){
+  var app=document.querySelector(".app");
+  if(!app) return;
+  app.classList.toggle("side-collapsed",!!collapsed);
+  var btn=$("btnSideToggle");
+  if(btn){
+    btn.title=collapsed?"展开侧栏":"收起侧栏";
+    btn.setAttribute("aria-label",btn.title);
+    btn.setAttribute("aria-expanded",collapsed?"false":"true");
+  }
+  try{localStorage.setItem("gaze-side-collapsed",collapsed?"1":"0");}catch(e){}
+  setTimeout(function(){ window.dispatchEvent(new Event("resize")); },220);
+}
+if($("btnSideToggle")){
+  $("btnSideToggle").addEventListener("click",function(){
+    var app=document.querySelector(".app");
+    applySideCollapsed(!(app && app.classList.contains("side-collapsed")));
+  });
+}
+(function initSideCollapsed(){
+  var saved=null;
+  try{saved=localStorage.getItem("gaze-side-collapsed");}catch(e){}
+  if(saved==="1") applySideCollapsed(true);
+})();
+
+(function initTopbarAutoHide(){
+  var tb=document.querySelector(".topbar");
+  if(!tb) return;
+  var lastY=window.scrollY||document.documentElement.scrollTop||document.body.scrollTop||0;
+  function onScroll(){
+    var y=window.scrollY||document.documentElement.scrollTop||document.body.scrollTop||0;
+    var pop=$("dayPop");
+    if((pop && !pop.hidden) || y<=24){
+      tb.classList.remove("topbar-hidden");
+      lastY=y;
+      return;
+    }
+    if(y>64 && y-lastY>10){
+      tb.classList.add("topbar-hidden");
+      lastY=y;
+    }else if(lastY-y>6){
+      tb.classList.remove("topbar-hidden");
+      lastY=y;
+    }
+  }
+  window.addEventListener("scroll",onScroll,{passive:true});
 })();
 
 /* 启动 */

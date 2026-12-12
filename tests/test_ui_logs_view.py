@@ -22,7 +22,9 @@ def test_logs_live_in_their_own_view_not_the_report():
     report_end = HTML.index('id="view-trend"')
     assert "logBox" not in HTML[report_start:report_end]
     logs_start = HTML.index('id="view-logs"')
-    assert "logBox" in HTML[logs_start:logs_start + 600]
+    logs_end = HTML.index('id="view-settings"')
+    assert "logBox" in HTML[logs_start:logs_end]
+    assert "llmUsageKpi" in HTML[logs_start:logs_end]
 
 
 def test_switching_to_logs_refreshes_and_routes():

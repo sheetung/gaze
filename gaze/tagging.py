@@ -22,6 +22,61 @@ from .taxonomy import TagResult, build_classify_messages, classify_by_rules
 _DIMENSIONS = ("domain", "format", "intent", "depth")
 
 
+def resolve_taxonomy_data(
+    data: Any,
+    *,
+    store: Store,
+    title: str,
+    up: str = "",
+    category: str = "",
+    tags: Sequence[str] = (),
+    desc: str = "",
+    duration: int = 0,
+    rules: TagResult | None = None,
+) -> TagResult | None:
+    """将模型内联返回的 taxonomy 字典解析并写入词表；无效或四维全空则返回 None。"""
+    if not isinstance(data, dict) or not data:
+        return None
+    if not any(str(data.get(dim) or "").strip() for dim in _DIMENSIONS):
+        return None
+
+    if rules is None:
+        rules = classify_by_rules(
+            title=title, tags=tags, desc=desc, category=category, duration=duration
+        )
+
+    vocab_mod.ensure_seeds(store)
+    resolved: dict[str, str] = {}
+    for dim in _DIMENSIONS:
+        raw = data.get(dim)
+        key = vocab_mod.resolve(store, dim, raw) if raw else None
+        resolved[dim] = key or getattr(rules, dim)
+
+    topics = data.get("topics")
+    if isinstance(topics, list) and topics:
+        topics_clean = [str(t).strip() for t in topics if str(t).strip()][:6]
+        vocab_mod.register_topics(store, topics_clean)
+    else:
+        topics_clean = list(rules.topics)
+
+    vocab_mod.sync_labels(store)
+
+    try:
+        confidence = float(data.get("confidence") or 0.0)
+    except (TypeError, ValueError):
+        confidence = 0.0
+
+    return TagResult(
+        domain=resolved["domain"], domain_confidence=min(1.0, max(0.0, confidence)),
+        format=resolved["format"], format_confidence=min(1.0, max(0.0, confidence)),
+        intent=resolved["intent"], depth=resolved["depth"],
+        topics=topics_clean or list(rules.topics),
+        source="llm",
+        rule_hint={"domain": rules.domain, "format": rules.format,
+                   "intent": rules.intent, "depth": rules.depth},
+    )
+
+
 async def tag_video(
     llm: LLMClient | None,
     *,
@@ -63,38 +118,11 @@ async def tag_video(
     except Exception:
         return rules
 
-    if not isinstance(data, dict):
-        return rules
-
-    resolved: dict[str, str] = {}
-    for dim in _DIMENSIONS:
-        raw = data.get(dim)
-        key = vocab_mod.resolve(store, dim, raw) if raw else None
-        resolved[dim] = key or getattr(rules, dim)
-
-    topics = data.get("topics")
-    if isinstance(topics, list) and topics:
-        topics_clean = [str(t).strip() for t in topics if str(t).strip()][:6]
-        vocab_mod.register_topics(store, topics_clean)
-    else:
-        topics_clean = list(rules.topics)
-
-    vocab_mod.sync_labels(store)
-
-    try:
-        confidence = float(data.get("confidence") or 0.0)
-    except (TypeError, ValueError):
-        confidence = 0.0
-
-    return TagResult(
-        domain=resolved["domain"], domain_confidence=min(1.0, max(0.0, confidence)),
-        format=resolved["format"], format_confidence=min(1.0, max(0.0, confidence)),
-        intent=resolved["intent"], depth=resolved["depth"],
-        topics=topics_clean or list(rules.topics),
-        source="llm",
-        rule_hint={"domain": rules.domain, "format": rules.format,
-                   "intent": rules.intent, "depth": rules.depth},
+    resolved = resolve_taxonomy_data(
+        data, store=store, title=title, up=up, category=category,
+        tags=tags, desc=desc, duration=duration, rules=rules,
     )
+    return resolved if resolved is not None else rules
 
 
 def tag_payload(result: TagResult) -> dict[str, Any]:

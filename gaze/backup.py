@@ -64,7 +64,7 @@ _RANGES = {
     'chunk_sec': (30, 86400), 'max_frames': (1, 2000), 'min_interval_sec': (1, 86400),
     'frame_long_edge': (256, 8192), 'frames_per_request': (1, 128),
     'run_when_transcript_chars_below': (0, 1000000), 'run_when_subtitle_coverage_below': (0, 1),
-    'max_videos_per_day': (1, 10000), 'skip_under_sec': (0, 86400), 'trend_days': (0, 3650),
+    'max_videos_per_day': (1, 10000), 'skip_under_sec': (0, 86400), 'skip_watched_under_sec': (0, 86400), 'trend_days': (0, 3650),
 }
 
 # No settings for deployment paths, panel auth/listeners or environment bindings.
@@ -90,7 +90,8 @@ _FIELDS = {
                "run_when_transcript_chars_below": int,
                "run_when_subtitle_coverage_below": _NUM},
     "digest": {"window": ("today", "yesterday"), "max_videos_per_day": int,
-               "skip_under_sec": int, "trend_days": int, "include_trend": bool,
+               "skip_under_sec": int, "skip_watched_under_sec": int,
+               "trend_days": int, "include_trend": bool,
                "merge_repeats": bool},
     "render": {"formats": (list, "html", "markdown", "md"),
                "inline_thumbnails": bool, "filename": _FILENAME},
@@ -292,7 +293,7 @@ def _db_check(path):
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("PRAGMA query_only=ON")
         expected_set = set(expected)
-        expected_tables = {row for row in expected if row[0] == "table"}
+        expected_tables = {row for row in expected if row[0] == "table" and row[1] != "llm_usage"}
         actual = db.execute(query).fetchmany(len(expected) + 1)
         actual_set = set(actual)
         if not actual_set.issubset(expected_set) or not expected_tables.issubset(actual_set):

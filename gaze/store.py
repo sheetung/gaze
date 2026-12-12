@@ -148,6 +148,20 @@ CREATE TABLE IF NOT EXISTS daily_digests (    local_date    TEXT PRIMARY KEY,
     error         TEXT,
     generated_at  INTEGER
 );
+
+CREATE TABLE IF NOT EXISTS llm_usage (
+    id                INTEGER PRIMARY KEY,
+    created_at        INTEGER NOT NULL,
+    local_date        TEXT NOT NULL,
+    model             TEXT NOT NULL,
+    stage             TEXT DEFAULT 'llm',
+    prompt_tokens     INTEGER DEFAULT 0,
+    completion_tokens INTEGER DEFAULT 0,
+    total_tokens      INTEGER DEFAULT 0,
+    duration_ms       INTEGER DEFAULT 0,
+    retries           INTEGER DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_llm_usage_date ON llm_usage (local_date);
 """
 
 
@@ -878,6 +892,104 @@ class Store:
             "trends": _json_load(row["trends_json"], {}),
             "token_usage": _json_load(row["token_usage_json"], {}),
             "error": row["error"] or "",
+        }
+
+    # -------------------------------------------------------------- llm_usage
+    def record_llm_usage(
+        self,
+        *,
+        local_date: str,
+        model: str,
+        stage: str = "llm",
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        total_tokens: int = 0,
+        duration_ms: int = 0,
+        retries: int = 0,
+    ) -> None:
+        p = max(0, int(prompt_tokens or 0))
+        c = max(0, int(completion_tokens or 0))
+        t = max(0, int(total_tokens or (p + c)))
+        with self._cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO llm_usage
+                    (created_at, local_date, model, stage, prompt_tokens,
+                     completion_tokens, total_tokens, duration_ms, retries)
+                VALUES (?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    int(time.time()),
+                    str(local_date or ""),
+                    str(model or "unknown"),
+                    str(stage or "llm"),
+                    p,
+                    c,
+                    t,
+                    max(0, int(duration_ms or 0)),
+                    max(0, int(retries or 0)),
+                ),
+            )
+
+    def llm_usage_summary(self, today: str, *, days: int = 14) -> dict[str, Any]:
+        from datetime import datetime, timedelta
+
+        days = max(1, min(90, int(days or 14)))
+        try:
+            ref_dt = datetime.strptime(today, "%Y-%m-%d")
+        except ValueError:
+            ref_dt = datetime.now()
+            today = ref_dt.strftime("%Y-%m-%d")
+        d7_start = (ref_dt - timedelta(days=6)).strftime("%Y-%m-%d")
+        recent_start = (ref_dt - timedelta(days=days - 1)).strftime("%Y-%m-%d")
+
+        def _pack(row: sqlite3.Row | None) -> dict[str, int]:
+            if row is None:
+                return {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+            return {
+                "calls": int(row["calls"] or 0),
+                "prompt_tokens": int(row["prompt_tokens"] or 0),
+                "completion_tokens": int(row["completion_tokens"] or 0),
+                "total_tokens": int(row["total_tokens"] or 0),
+            }
+
+        agg_cols = (
+            "COUNT(*) AS calls, "
+            "COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens, "
+            "COALESCE(SUM(completion_tokens), 0) AS completion_tokens, "
+            "COALESCE(SUM(total_tokens), 0) AS total_tokens"
+        )
+        with self._lock:
+            today_row = self._conn.execute(
+                f"SELECT {agg_cols} FROM llm_usage WHERE local_date = ?",
+                (today,),
+            ).fetchone()
+            days7_row = self._conn.execute(
+                f"SELECT {agg_cols} FROM llm_usage WHERE local_date >= ? AND local_date <= ?",
+                (d7_start, today),
+            ).fetchone()
+            all_row = self._conn.execute(f"SELECT {agg_cols} FROM llm_usage").fetchone()
+            model_rows = self._conn.execute(
+                f"SELECT model, {agg_cols} FROM llm_usage "
+                "GROUP BY model ORDER BY total_tokens DESC, calls DESC"
+            ).fetchall()
+            recent_rows = self._conn.execute(
+                f"SELECT local_date AS date, {agg_cols} FROM llm_usage "
+                "WHERE local_date >= ? AND local_date <= ? "
+                "GROUP BY local_date ORDER BY local_date DESC",
+                (recent_start, today),
+            ).fetchall()
+
+        return {
+            "today": _pack(today_row),
+            "days_7": _pack(days7_row),
+            "all_time": _pack(all_row),
+            "by_model": [
+                {"model": r["model"], **_pack(r)} for r in model_rows
+            ],
+            "recent_days": [
+                {"date": r["date"], **_pack(r)} for r in recent_rows
+            ],
         }
 
 

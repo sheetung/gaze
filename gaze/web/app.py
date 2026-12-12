@@ -635,9 +635,17 @@ class AppState:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.running = False
+        self.cancel_event = threading.Event()
         self.progress = {"total": 0, "completed": 0, "current_date": None}
         self.logs: list[str] = []
         self.last_result: dict[str, Any] | None = None
+
+    def request_cancel(self) -> None:
+        self.cancel_event.set()
+        self.log("已请求停止任务，等待当前请求收尾…")
+
+    def is_cancelled(self) -> bool:
+        return self.cancel_event.is_set()
 
     def log(self, message: str) -> None:
         with self.lock:
@@ -650,6 +658,7 @@ class AppState:
         with self.lock:
             return {
                 "running": self.running,
+                "cancelling": self.running and self.cancel_event.is_set(),
                 "logs": list(self.logs[-120:]),
                 "progress": dict(self.progress),
                 "last_result": self.last_result,
@@ -688,11 +697,17 @@ def _config_payload(cfg: Config) -> dict[str, Any]:
         "digest": {
             "window": cfg.digest.window,
             "max_videos_per_day": cfg.digest.max_videos_per_day,
+            "skip_under_sec": cfg.digest.skip_under_sec,
+            "skip_watched_under_sec": cfg.digest.skip_watched_under_sec,
             "include_trend": cfg.digest.include_trend,
             "trend_days": cfg.digest.trend_days,
             "merge_repeats": cfg.digest.merge_repeats,
         },
-        "render": {"formats": cfg.render.formats, "filename": cfg.render.filename},
+        "render": {
+            "formats": cfg.render.formats,
+            "filename": cfg.render.filename,
+            "render_html": "html" in [f.lower() for f in (cfg.render.formats or [])],
+        },
         "schedule": {
             "enabled": cfg.schedule.enabled,
             "time": cfg.schedule.time,
@@ -876,8 +891,23 @@ def _apply_settings(body: dict[str, Any], current: Config) -> dict[str, Any]:
             put("digest", key, str(digest[key]))
     if digest.get("max_videos_per_day") is not None:
         put("digest", "max_videos_per_day", int(digest["max_videos_per_day"]))
+    if digest.get("skip_under_sec") is not None:
+        put("digest", "skip_under_sec", max(0, int(digest["skip_under_sec"])))
+    if digest.get("skip_watched_under_sec") is not None:
+        put("digest", "skip_watched_under_sec", max(0, int(digest["skip_watched_under_sec"])))
     if digest.get("include_trend") is not None:
         put("digest", "include_trend", bool(digest["include_trend"]))
+
+    render_in = body.get("render") or {}
+    if "render_html" in render_in:
+        want_html = bool(render_in["render_html"])
+        cur_formats = [str(f).lower() for f in (raw.get("render", {}).get("formats") or current.render.formats or ["markdown"])]
+        base_formats = [f for f in cur_formats if f != "html"]
+        if not base_formats:
+            base_formats = ["markdown"]
+        if want_html:
+            base_formats.append("html")
+        put("render", "formats", base_formats)
 
     web = body.get("web") or {}
     if _GATEWAY_MODE:
@@ -1234,28 +1264,40 @@ def _run_job(dates: list[str], do_ingest: bool, do_summarize: bool, force: bool,
         cfg = _load_cfg()
         cfg.ensure_dirs()
         service = DigestService(cfg, progress=progress)
+        if hasattr(service, "_cancel_check"):
+            service._cancel_check = STATE.is_cancelled
         try:
             targets = targets or [service.default_date()]
             for index, target in enumerate(targets, 1):
+                if STATE.is_cancelled():
+                    break
                 with STATE.lock:
                     STATE.progress = {"total": len(targets), "completed": index - 1, "current_date": target}
                 progress(f"—— [{index}/{len(targets)}] {target} ——")
                 outcome = {"date": target, "ok": True, "error": "", "processed": 0,
                            "skipped": 0, "failed": [], "files": {}}
                 try:
-                    if do_ingest:
+                    if do_ingest and not STATE.is_cancelled():
                         asyncio.run(service.ingest(target))
 
                     processed = 0
-                    if do_summarize:
+                    cancelled_mid = False
+                    broken_mid = ""
+                    if do_summarize and not STATE.is_cancelled():
                         if not cfg.llm.has_key:
                             STATE.log("未配置 LLM API Key：跳过 AI 总结，只做统计版日报")
                         else:
                             summary = asyncio.run(service.process_day(target, force=force))
                             processed = summary.processed
+                            cancelled_mid = summary.cancelled
+                            broken_mid = summary.circuit_broken
                             outcome.update(processed=processed, skipped=summary.skipped, failed=summary.failed)
                             if summary.failed or summary.stopped_by_risk:
                                 outcome.update(ok=False, error="部分视频总结失败")
+                            if broken_mid:
+                                outcome.update(ok=False, error=broken_mid)
+                            if cancelled_mid or STATE.is_cancelled():
+                                outcome.update(ok=False, error="已手动停止")
                             STATE.log(
                                 f"总结完成 {summary.processed} 条，跳过 {summary.skipped} 条，"
                                 f"失败 {len(summary.failed)} 条"
@@ -1263,30 +1305,31 @@ def _run_job(dates: list[str], do_ingest: bool, do_summarize: bool, force: bool,
                             for item in summary.failed:
                                 STATE.log(f"× {item['title'][:30]}：{item['reason']}")
 
-                    # 有新总结时强制重算当日汇总，避免结论与数据脱节
-                    result = asyncio.run(service.build_report(
-                        target, force=force or processed > 0
-                    ))
-
-                    outcome["files"] = result.get("files", {})
-                    if cfg.llm.has_key:
-                        daily = service.store.get_daily_digest(target) or {}
-                        if daily.get("status") == "partial":
-                            outcome.update(ok=False, error="当日汇总未完整生成")
-                    if cfg.webhook.configured and notify:
-                        from ..notify.webhook import push_daily
-
-                        push = asyncio.run(push_daily(
-                            cfg.webhook, date=target,
-                            stats=result.get("stats") or {},
-                            analysis=result.get("analysis") or {},
-                            items=result.get("push_items") or [],
+                    # 有新总结时强制重算当日汇总；若手动停止则保留现状直接退出
+                    if not STATE.is_cancelled() and not cancelled_mid:
+                        result = asyncio.run(service.build_report(
+                            target, force=force or processed > 0
                         ))
-                        if not push.ok or not (200 <= push.status < 300):
-                            outcome.update(ok=False, error="Webhook 推送失败")
-                        STATE.log("Webhook 推送" + ("成功" if push.ok and 200 <= push.status < 300 else "失败"))
 
-                    STATE.log(f"日报已生成：{result.get('files', {}).get('html', '')}")
+                        outcome["files"] = result.get("files", {})
+                        if cfg.llm.has_key:
+                            daily = service.store.get_daily_digest(target) or {}
+                            if daily.get("status") == "partial":
+                                outcome.update(ok=False, error="当日汇总未完整生成")
+                        if cfg.webhook.configured and notify:
+                            from ..notify.webhook import push_daily
+
+                            push = asyncio.run(push_daily(
+                                cfg.webhook, date=target,
+                                stats=result.get("stats") or {},
+                                analysis=result.get("analysis") or {},
+                                items=result.get("push_items") or [],
+                            ))
+                            if not push.ok or not (200 <= push.status < 300):
+                                outcome.update(ok=False, error="Webhook 推送失败")
+                            STATE.log("Webhook 推送" + ("成功" if push.ok and 200 <= push.status < 300 else "失败"))
+
+                        STATE.log(f"日报已生成：{result.get('files', {}).get('html', '')}")
                 except Exception as exc:
                     outcome.update(ok=False, error=f"{target} 处理失败：{type(exc).__name__}")
                     progress(outcome["error"])
@@ -1296,6 +1339,8 @@ def _run_job(dates: list[str], do_ingest: bool, do_summarize: bool, force: bool,
                     errors = [o["error"] for o in outcomes if not o["ok"]]
                     STATE.last_result = {**outcome, "ok": not errors, "error": "；".join(errors),
                                          "dates": targets, "outcomes": list(outcomes)}
+                if STATE.is_cancelled() or cancelled_mid:
+                    break
         finally:
             service.store.close()
     except Exception as exc:
@@ -1306,6 +1351,7 @@ def _run_job(dates: list[str], do_ingest: bool, do_summarize: bool, force: bool,
     finally:
         with STATE.lock:
             STATE.running = False
+            STATE.cancel_event.clear()
 
 
 # ---------------- 定时任务

@@ -147,6 +147,14 @@ class DigestRoutes:
             if path == "/api/vocab":
                 self._json({"ok": True, "vocab": _app.all_vocab()})
                 return
+            if path == "/api/llm/usage":
+                cfg, store = _app._store_and_config()
+                try:
+                    today_str = datetime.now(_app.ZoneInfo(cfg.timezone)).strftime("%Y-%m-%d")
+                    self._json({"ok": True, **store.llm_usage_summary(today_str, days=14)})
+                finally:
+                    store.close()
+                return
             if path == "/api/transcript":
                 bvid = (query.get("bvid") or [""])[0]
                 if not bvid:
@@ -309,6 +317,7 @@ class DigestRoutes:
                     busy = _app.STATE.running
                     if not busy:
                         _app.STATE.running = True
+                        _app.STATE.cancel_event.clear()
                         _app.STATE.logs = []
                         _app.STATE.last_result = None
                         _app.STATE.progress = {"total": len(dates), "completed": 0, "current_date": None}
@@ -325,6 +334,15 @@ class DigestRoutes:
                     return
                 self._json({"ok": True, "started": True, "dates": dates,
                             "skipped_future": skipped, "default_date": defaulted})
+                return
+            if path == "/api/job/cancel":
+                with _app.STATE.lock:
+                    running = _app.STATE.running
+                if not running:
+                    self._json({"ok": True, "cancelling": False})
+                    return
+                _app.STATE.request_cancel()
+                self._json({"ok": True, "cancelling": True})
                 return
             self._error("未找到", 404)
         except _app.PayloadTooLarge:

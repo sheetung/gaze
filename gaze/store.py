@@ -50,6 +50,8 @@ CREATE TABLE IF NOT EXISTS watch_events (
     UNIQUE (bvid, view_at)
 );
 CREATE INDEX IF NOT EXISTS idx_watch_date ON watch_events (local_date);
+CREATE INDEX IF NOT EXISTS idx_watch_bvid ON watch_events (bvid);
+CREATE INDEX IF NOT EXISTS idx_watch_date_view ON watch_events (local_date, view_at DESC);
 
 CREATE TABLE IF NOT EXISTS video_meta (
     bvid        TEXT PRIMARY KEY,
@@ -187,6 +189,10 @@ class WatchEvent:
         return f"https://www.bilibili.com/video/{self.bvid}"
 
 
+_INIT_LOCK = threading.Lock()
+_INITIALIZED_DBS: set[tuple[str, int, int]] = set()
+
+
 class Store:
     """线程安全的 SQLite 封装（WAL 模式，写入串行化）。"""
 
@@ -199,13 +205,22 @@ class Store:
         with self._lock:
             self._conn.execute("PRAGMA journal_mode=WAL")
             self._conn.execute("PRAGMA synchronous=NORMAL")
-            self._conn.executescript(_SCHEMA)
-            self._ensure_columns()
-            self._conn.execute(
-                "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)",
-                (str(SCHEMA_VERSION),),
-            )
-            self._conn.commit()
+            st = self.path.stat()
+            db_key = (str(self.path.resolve()), st.st_dev, st.st_ino)
+            with _INIT_LOCK:
+                already_init = st.st_size > 0 and st.st_ino != 0 and db_key in _INITIALIZED_DBS
+            if not already_init:
+                self._conn.executescript(_SCHEMA)
+                self._ensure_columns()
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)",
+                    (str(SCHEMA_VERSION),),
+                )
+                self._conn.commit()
+                st2 = self.path.stat()
+                if st2.st_ino != 0:
+                    with _INIT_LOCK:
+                        _INITIALIZED_DBS.add((str(self.path.resolve()), st2.st_dev, st2.st_ino))
 
     # ------------------------------------------------------------------ 基础
     def close(self) -> None:

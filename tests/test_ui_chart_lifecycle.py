@@ -30,3 +30,11 @@ def test_no_svg_fallback_chart_left():
     """旧 SVG 趋势图已被 ECharts 取代，避免两套图表并存。"""
     assert "function trendChart(" not in UI
     assert "function donutChart(" not in UI
+
+
+def test_theme_switch_reuses_cached_profile():
+    """在画像页切换明暗主题应直接复用 S.profile 缓存重绘，而非重复请求接口。"""
+    assert "function drawProfile(" in UI
+    start = UI.index("function redrawChartsForTheme(")
+    body = UI[start:UI.index("\n}", start)]
+    assert "drawProfile(S.profile)" in body

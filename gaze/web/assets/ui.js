@@ -1058,6 +1058,14 @@ function renderProfile(){
   $("profile").innerHTML='<div class="empty">加载中…</div>';
   api("./api/profile?days=30").then(function(p){
     S.profile=p;
+    drawProfile(p);
+  }).catch(function(e){
+    $("profile").innerHTML='<div class="empty">画像加载失败：'+esc(e.message)+'</div>';
+  });
+}
+
+function drawProfile(p){
+    if(!p) return;
     var html='';
     var nDays=p.days_with_data||0;
     var coverTxt = nDays===0 ? "暂无记录"
@@ -1174,9 +1182,6 @@ function renderProfile(){
       var uTot=Math.round(uData.reduce(function(s,x){return s+x.val;},0));
       ecMountDonut($("ecTopUps"), uData, uTot+' 分', 'Top '+uData.length);
     }
-  }).catch(function(e){
-    $("profile").innerHTML='<div class="empty">画像加载失败：'+esc(e.message)+'</div>';
-  });
 }
 
 /* ---------------- 加载 ---------------- */
@@ -2209,7 +2214,10 @@ function redrawChartsForTheme(){
   if(!charts) return;   /* 当前页没有图表（设置/日志页）就不重绘 */
   try {
     if (S.view === "trend" && typeof renderTrendBody === "function") renderTrendBody();
-    else if (S.view === "profile" && typeof renderProfile === "function") renderProfile();
+    else if (S.view === "profile") {
+      if (S.profile && typeof drawProfile === "function") drawProfile(S.profile);
+      else if (typeof renderProfile === "function") renderProfile();
+    }
     else if (S.view === "report" && S.digest && typeof renderReport === "function") {
       S.themeDirty = false;
       renderReport(S.digest);

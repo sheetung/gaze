@@ -285,3 +285,31 @@ def test_post_config_dispatches_to_routes_settings_without_nameerror(cfg, monkey
     assert payload["restarting"] is True
     assert payload["restart_port"] == 8899
     assert restarted["called"] is True
+
+
+def test_send_asset_gzip_and_gateway_cache(cfg):
+    """静态资源在网关模式下也应允许 ETag 缓存，并对大文本启用 gzip 压缩。"""
+    import gzip
+
+    body = ("console.log('gaze');\n" * 120).encode("utf-8")
+    req = Fake("GET", "/assets/ui.js", headers={"Accept-Encoding": "gzip, deflate"})
+    cls = type("H", (Fake, app.Handler), {})
+    h = cls("GET", "/assets/ui.js", None)
+    h.headers = req.headers
+    h.rfile = io.BytesIO()
+    h.wfile = io.BytesIO()
+    h.server = SimpleNamespace(gateway_mode=True)
+    codes = []
+    h.send_response = lambda code: codes.append(code)
+    h.send_header = lambda k, v: h.sent.append((k, v))
+    h.end_headers = lambda: None
+
+    h._send_asset(200, body, "application/javascript", cache_seconds=86400)
+    headers = dict(h.sent)
+    assert codes == [200]
+    assert headers.get("Content-Encoding") == "gzip"
+    assert headers.get("Vary") == "Accept-Encoding"
+    assert "max-age=86400" in headers.get("Cache-Control", "")
+    assert headers.get("ETag")
+    assert gzip.decompress(h.wfile.getvalue()) == body
+

@@ -286,7 +286,11 @@ def _db_check(path):
     with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("PRAGMA query_only=ON")
-        if db.execute(query).fetchmany(len(expected) + 1) != expected:
+        expected_set = set(expected)
+        expected_tables = {row for row in expected if row[0] == "table"}
+        actual = db.execute(query).fetchmany(len(expected) + 1)
+        actual_set = set(actual)
+        if not actual_set.issubset(expected_set) or not expected_tables.issubset(actual_set):
             raise BackupError("数据库不是受支持的 Gaze schema")
         if db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone() != (str(SCHEMA_VERSION),):
             raise BackupError("数据库 schema 版本不受支持")

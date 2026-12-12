@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import gzip
 import hashlib
 import binascii
 import hmac
@@ -339,6 +340,33 @@ PUBLIC_ASSET_CACHE_SEC = 86400       # 界面样式/脚本/品牌图：一天，
 MAX_JSON_BYTES = 1024 * 1024          # 未鉴权请求体上限，防内存打满
 CLIENT_TIMEOUT_SEC = 30              # 慢连接不能无限占着线程
 LOGIN_WINDOW_SEC = 60
+
+_GZIP_TYPES = ("text/", "application/javascript", "text/javascript", "application/json", "image/svg+xml")
+_GZIP_CACHE: dict[str, bytes] = {}
+_GZIP_CACHE_LOCK = threading.Lock()
+
+
+def _should_gzip(headers: Any, content_type: str, size: int) -> bool:
+    if size < 1024:
+        return False
+    ae = (headers.get("Accept-Encoding") or "").lower()
+    if "gzip" not in ae:
+        return False
+    ct = content_type.split(";", 1)[0].strip().lower()
+    return ct.startswith(_GZIP_TYPES)
+
+
+def _gzip_bytes(key: str, body: bytes) -> bytes:
+    with _GZIP_CACHE_LOCK:
+        cached = _GZIP_CACHE.get(key)
+    if cached is not None:
+        return cached
+    compressed = gzip.compress(body, compresslevel=6)
+    with _GZIP_CACHE_LOCK:
+        if len(_GZIP_CACHE) >= 64:
+            _GZIP_CACHE.clear()
+        _GZIP_CACHE[key] = compressed
+    return compressed
 LOGIN_MAX_FAILURES = 5
 PBKDF2_SEMAPHORE = threading.BoundedSemaphore(2)
 _LOGIN_FAILURES: dict[str, list[float]] = {}
@@ -1316,9 +1344,9 @@ class WebRequestHandler(BaseHTTPRequestHandler):
 
     def _send_asset(self, code: int, body: bytes, content_type: str,
                     cache_seconds: int = 0) -> None:
-        """静态资源响应：可给浏览器缓存（封面这类不变的内容）。"""
+        """静态资源响应：可给浏览器缓存（含网关模式下的静态资源/封面）并按需 gzip。"""
         tag = ""
-        if cache_seconds > 0 and not self.gateway_mode:
+        if cache_seconds > 0:
             # ETag 让 ui.css / ui.js 改了之后立刻生效，未改则走 304
             tag = '"' + hashlib.sha256(body).hexdigest()[:32] + '"'
             if (self.headers.get("If-None-Match") or "").strip() == tag:
@@ -1330,10 +1358,19 @@ class WebRequestHandler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 self.end_headers()
                 return
+        payload = body
+        is_gzip = False
+        if _should_gzip(self.headers, content_type, len(body)):
+            key = tag or hashlib.sha256(body).hexdigest()[:32]
+            payload = _gzip_bytes(key, body)
+            is_gzip = True
         self.send_response(code)
         self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Length", str(len(payload)))
         self.send_header("X-Content-Type-Options", "nosniff")
+        if is_gzip:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         if tag:
             self.send_header("ETag", tag)
             self.send_header("Cache-Control", f"public, max-age={cache_seconds}")
@@ -1342,7 +1379,7 @@ class WebRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Connection", "close")
         self.close_connection = True
         self.end_headers()
-        self.wfile.write(body)
+        self.wfile.write(payload)
 
     def _send_file(self, body: bytes, filename: str, content_type: str = "application/zip") -> None:
         self.send_response(200)

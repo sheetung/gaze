@@ -5,19 +5,20 @@
 """
 
 import pathlib
+from ui_source import panel_source as _panel_source, panel_root as _panel_root
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-UI = ROOT / "gaze" / "web" / "ui.html"
+UI = _panel_source()
 
 
 def test_filter_section_is_rendered_by_its_own_function():
-    html = UI.read_text(encoding="utf-8")
+    html = UI
     assert "function itemsSectionHtml(" in html
     assert 'id="itemsSec"' in html
 
 
 def test_filter_chips_carry_their_filter_values():
-    html = UI.read_text(encoding="utf-8")
+    html = UI
     assert '"fchip\'+(S.filter.domain?\'\':\' on\')+\'" data-fd=""' in html or 'data-fd=""' in html
     assert 'data-fd="\'+esc(k)+\'"' in html
     assert 'theme-chip" data-fd="\'+esc(it.domain)+\'"' in html
@@ -25,7 +26,7 @@ def test_filter_chips_carry_their_filter_values():
 
 
 def test_click_handler_filters_in_place_without_scroll_jump():
-    html = UI.read_text(encoding="utf-8")
+    html = UI
     assert 'closest("[data-fd],[data-ft]")' in html, "缺少筛选标签的点击委托"
     assert "S.filter.domain = chip.getAttribute(\"data-fd\")" in html
     assert "S.filter.topic = chip.getAttribute(\"data-ft\")" in html
@@ -41,7 +42,7 @@ def test_generate_button_label_is_short():
     import pathlib
 
     root = pathlib.Path(__file__).resolve().parents[1]
-    ui = (root / "gaze" / "web" / "ui.html").read_text(encoding="utf-8")
+    ui = _panel_source()
     readme = (root / "README.md").read_text(encoding="utf-8")
     for text in (ui, readme):
         assert "生成 / 批量" not in text

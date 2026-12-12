@@ -5,15 +5,16 @@
 """
 import pathlib
 import re
+from ui_source import panel_source as _panel_source, panel_root as _panel_root
 
-UI = pathlib.Path(__file__).resolve().parent.parent / "gaze" / "web" / "ui.html"
+UI = _panel_source()
 
 # 后端 _apply_settings 支持的区块
 REQUIRED_SECTIONS = ["bilibili", "llm", "vision", "digest", "web", "webhook"]
 
 
 def test_save_settings_submits_every_section():
-    html = UI.read_text(encoding="utf-8")
+    html = UI
     start = html.index("function saveSettings")
     end = html.index("\n}", start)
     body = html[start:end]
@@ -26,7 +27,7 @@ def test_save_settings_submits_every_section():
 
 def test_save_settings_reads_known_inputs():
     """提交的对象里引用的元素 id 都必须真实存在。"""
-    html = UI.read_text(encoding="utf-8")
+    html = UI
     start = html.index("function saveSettings")
     end = html.index("\n}", start)
     body = html[start:end]
@@ -39,7 +40,7 @@ def test_save_settings_reads_known_inputs():
 
 def test_ui_helper_functions_are_defined():
     """被调用的辅助函数必须有定义——删代码时容易漏掉，导致整页白屏。"""
-    html = UI.read_text(encoding="utf-8")
+    html = UI
     required = [
         "applyTheme", "syncHookFormatUI", "autoPickHookFormat",
         "renderModelList", "openModelPick", "pickModel",

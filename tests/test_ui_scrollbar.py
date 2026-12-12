@@ -6,9 +6,10 @@
 
 import pathlib
 import re
+from ui_source import panel_source as _panel_source, panel_root as _panel_root
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-PANEL = (ROOT / "gaze" / "web" / "ui.html").read_text(encoding="utf-8")
+PANEL = _panel_source()
 LOGIN = (ROOT / "gaze" / "web" / "login.html").read_text(encoding="utf-8")
 REPORT = (ROOT / "gaze" / "render" / "templates" / "report.html").read_text(encoding="utf-8")
 SURFACES = (("ui.html", PANEL), ("login.html", LOGIN), ("report.html", REPORT))

@@ -15,6 +15,7 @@ import pytest
 
 from gaze import web as webpkg  # noqa: F401
 from gaze.web import app
+from ui_source import panel_source as _panel_source, panel_root as _panel_root
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PANEL_TOKEN_ENV = "GAZE_" + "PANEL_TOKEN"
@@ -141,7 +142,7 @@ def test_environment_token_takes_precedence(cfg, monkeypatch):
 
 
 def test_ui_exposes_the_security_tab():
-    html = (ROOT / "gaze" / "web" / "ui.html").read_text(encoding="utf-8")
+    html = _panel_source()
     assert 'data-stab="security"' in html
     assert 'id="authEnabled"' in html
     assert 'id="authPassword"' in html

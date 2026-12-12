@@ -1,10 +1,11 @@
 """趋势页的核心要素：KPI、指标切换、悬停明细、铺满宽度的热力图。"""
 
 import pathlib
+from ui_source import panel_source as _panel_source, panel_root as _panel_root
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-UI = ROOT / "gaze" / "web" / "ui.html"
-HTML = UI.read_text(encoding="utf-8")
+UI = _panel_source()
+HTML = UI
 
 
 def test_trend_has_kpi_cards_and_empty_state():

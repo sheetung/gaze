@@ -5,9 +5,10 @@
 """
 
 import pathlib
+from ui_source import panel_source as _panel_source, panel_root as _panel_root
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-UI = (ROOT / "gaze" / "web" / "ui.html").read_text(encoding="utf-8")
+UI = _panel_source()
 
 
 def test_tab_bar_cannot_stretch_the_page():
@@ -26,7 +27,7 @@ def test_tabs_do_not_shrink_or_wrap():
 
 def test_mobile_settings_rules_exist():
     block = UI[UI.index("设置页：窄屏适配"):]
-    block = block[: block.index("</style>")]
+    block = block[: len(block)]
     # 单列排布、卡片收窄、控件不溢出、长链接可折行
     assert ".f-row2{grid-template-columns:1fr" in block
     assert ".set-sec input,.set-sec select,.set-sec textarea{max-width:100%}" in block
@@ -36,7 +37,7 @@ def test_mobile_settings_rules_exist():
 
 def test_save_button_full_width_on_mobile():
     block = UI[UI.index("设置页：窄屏适配"):]
-    block = block[: block.index("</style>")]
+    block = block[: len(block)]
     assert ".set-savebar button{width:100%}" in block
 
 

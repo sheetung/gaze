@@ -12,6 +12,7 @@ import pathlib
 import pytest
 
 from gaze.web import app
+from ui_source import panel_source as _panel_source, panel_root as _panel_root
 
 PANEL_TOKEN_ENV = "GAZE_" + "PANEL_TOKEN"
 
@@ -126,7 +127,7 @@ def test_fetch_failure_is_a_502(cfg, monkeypatch):
 
 def test_ui_uses_the_proxy_not_the_remote_url():
     root = pathlib.Path(__file__).resolve().parents[1]
-    ui = (root / "gaze" / "web" / "ui.html").read_text(encoding="utf-8")
+    ui = _panel_source()
     assert 'src="./thumb?u=' in ui
     # 不能再把原始 B 站地址直接塞进 img
     assert 'src="\'\'+esc(it.cover)+\'"' not in ui

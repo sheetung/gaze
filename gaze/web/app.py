@@ -336,6 +336,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 PBKDF2_ROUNDS = 200_000
+PUBLIC_ASSET_CACHE_SEC = 86400       # 界面样式/脚本/品牌图：一天，靠 ETag 校验更新
 MAX_JSON_BYTES = 1024 * 1024          # 未鉴权请求体上限，防内存打满
 CLIENT_TIMEOUT_SEC = 30              # 慢连接不能无限占着线程
 LOGIN_WINDOW_SEC = 60
@@ -1382,6 +1383,23 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _serve_public_asset(self, path: str) -> bool:
+        """服务 /assets 下的界面资源；命中返回 True。
+
+        ui.css / ui.js / logo 每次刷新都要重新下载就够了，但 1 MB 的 ECharts
+        每次都重下明显浪费，所以统一加 ETag 与一天缓存，改动后自动失效。
+        """
+        if not path.startswith("/assets/"):
+            return False
+        name = Path(urllib.parse.unquote(path[len("/assets/"):])).name
+        candidate = PACKAGE_DIR / "assets" / name
+        if not name or not candidate.is_file():
+            return False
+        body = candidate.read_bytes()
+        mime = mimetypes.guess_type(candidate.name)[0] or "application/octet-stream"
+        self._send_asset(200, body, mime, cache_seconds=PUBLIC_ASSET_CACHE_SEC)
+        return True
+
     def _send_asset(self, code: int, body: bytes, content_type: str,
                     cache_seconds: int = 0) -> None:
         """静态资源响应：可给浏览器缓存（封面这类不变的内容）。"""
@@ -1389,6 +1407,17 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         if cache_seconds > 0 and not self.gateway_mode:
+            # ETag 让 ui.css / ui.js 改了之后立刻生效，未改则走 304
+            tag = '"' + hashlib.sha256(body).hexdigest()[:32] + '"'
+            if (self.headers.get("If-None-Match") or "").strip() == tag:
+                self.send_response(304)
+                self.send_header("ETag", tag)
+                self.send_header("Cache-Control", f"public, max-age={cache_seconds}")
+                self.send_header("Connection", "close")
+                self.close_connection = True
+                self.end_headers()
+                return
+            self.send_header("ETag", tag)
             self.send_header("Cache-Control", f"public, max-age={cache_seconds}")
         else:
             self.send_header("Cache-Control", "no-store")
@@ -1553,12 +1582,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, (PACKAGE_DIR / "login.html").read_bytes(),
                            "text/html; charset=utf-8")
                 return
-            # 登录页自身的 logo：页面要在未登录时就能显示品牌图标
-            if path == "/assets/logo.png":
-                logo = PACKAGE_DIR / "assets" / "logo.png"
-                if logo.is_file():
-                    self._send_asset(200, logo.read_bytes(), "image/png", cache_seconds=86400)
-                    return
+            # 品牌资源与界面样式/脚本在登录前就要能取到（登录页的 logo、面板首屏）
+            if self._serve_public_asset(path):
+                return
             if not _panel_authorized(self.headers):
                 if path in ("/", "/index.html"):
                     self._redirect("/login")
@@ -1702,14 +1728,9 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     self._error("该日期还没有生成 HTML 日报", 404)
                 return
-            # 静态资源（封面缓存）
-            if path.startswith("/assets/"):
-                name = Path(urllib.parse.unquote(path[len("/assets/"):])).name
-                candidate = Path(__file__).with_name("assets") / name
-                if candidate.is_file():
-                    mime = mimetypes.guess_type(candidate.name)[0] or "application/octet-stream"
-                    self._send(200, candidate.read_bytes(), mime)
-                    return
+            # 静态资源（界面样式/脚本/品牌图）
+            if self._serve_public_asset(path):
+                return
             if path == "/thumb":
                 url = (query.get("u") or [""])[0]
                 if not url:

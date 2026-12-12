@@ -49,6 +49,7 @@ def test_build_timeline_bins_segments():
 
 
 from zoneinfo import ZoneInfo
+from ui_source import panel_source as _panel_source, panel_root as _panel_root
 
 TZ = ZoneInfo("Asia/Shanghai")
 
@@ -133,8 +134,7 @@ def test_batch_range_keeps_last_two_clicks():
     """区间选择只保留最近两次点击（第 3 下顶掉第 1 下）。"""
     from pathlib import Path
 
-    html = (Path(__file__).resolve().parent.parent / "gaze" / "web" / "ui.html").read_text(
-        encoding="utf-8")
+    html = _panel_source()
     assert "RP.clicks.push(k)" in html
     assert "RP.clicks.length > 2" in html
     assert "RP.clicks.shift()" in html
@@ -151,7 +151,6 @@ def test_api_rejects_future_dates():
     assert "不能生成未来的日期" in src
     assert "skipped_future" in src
     # 前端日历也要禁用
-    html = (Path(__file__).resolve().parent.parent / "gaze" / "web" / "ui.html").read_text(
-        encoding="utf-8")
+    html = _panel_source()
     assert "future ? \" disabled\" : \"\"" in html or "future ?" in html
     assert "未来日期不可选" in html

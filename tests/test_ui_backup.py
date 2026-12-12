@@ -1,8 +1,9 @@
 """Backup controls have their own submit path and a confirmed, preview-only restore flow."""
 import re
 from pathlib import Path
+from ui_source import panel_source as _panel_source
 
-UI = (Path(__file__).resolve().parents[1] / "gaze/web/ui.html").read_text(encoding="utf-8")
+UI = _panel_source()
 
 
 def test_backup_tab_is_separate_from_settings_save():

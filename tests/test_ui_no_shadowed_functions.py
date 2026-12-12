@@ -8,9 +8,10 @@ Hero 期望 `{v, u}` 结构，覆盖后拿到的是字符串，取值全部变�
 import pathlib
 import re
 from collections import Counter
+from ui_source import panel_source as _panel_source, panel_root as _panel_root
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-UI = (ROOT / "gaze" / "web" / "ui.html").read_text(encoding="utf-8")
+UI = _panel_source()
 LOGIN = (ROOT / "gaze" / "web" / "login.html").read_text(encoding="utf-8")
 
 

@@ -13,9 +13,10 @@
 
 import pathlib
 import re
+from ui_source import panel_source as _panel_source, panel_root as _panel_root
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-UI = (ROOT / "gaze" / "web" / "ui.html").read_text(encoding="utf-8")
+UI = _panel_source()
 LOGIN = (ROOT / "gaze" / "web" / "login.html").read_text(encoding="utf-8")
 
 # 页面自己请求的资源：必须相对，才能同时适配 / 与 /app/com-gaze/
@@ -68,7 +69,7 @@ def test_gateway_mode_hides_tcp_only_controls():
     for element in ("tcpAuth", "tcpNetworkControls", "gatewayAuthDesc", "gatewayNetworkDesc"):
         assert f'id="{element}"' in UI, f"缺少网关模式需要的元素 {element}"
     # 网关模式下保存不能提交 web 区块（端口/口令由 fnOS 管理）
-    assert 'if($("tcpAuth").hidden){\n    delete body.web;' in UI.replace("\r\n", "\n")
+    assert re.search(r'if\(\$\("tcpAuth"\)\.hidden\)\s*\{\s*delete body\.web;', UI)
 
 
 def test_gateway_mode_shows_mount_point_as_access_url():

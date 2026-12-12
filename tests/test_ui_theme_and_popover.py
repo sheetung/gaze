@@ -2,9 +2,10 @@
 
 import pathlib
 import re
+from ui_source import panel_source as _panel_source, panel_root as _panel_root
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-UI = (ROOT / "gaze" / "web" / "ui.html").read_text(encoding="utf-8")
+UI = _panel_source()
 
 
 def test_scrollbar_colors_are_per_theme_tokens():

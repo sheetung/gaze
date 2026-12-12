@@ -1,0 +1,2240 @@
+
+(function(){
+"use strict";
+var EC_INSTANCES = [];
+function ecColors(){
+  var cs = getComputedStyle(document.documentElement);
+  return {
+    text: cs.getPropertyValue("--text").trim() || "#111",
+    muted: cs.getPropertyValue("--muted").trim() || "#777",
+    line: cs.getPropertyValue("--line-soft").trim() || "rgba(0,0,0,.08)",
+    accent: cs.getPropertyValue("--accent").trim() || "#e5484d",
+    accent2: cs.getPropertyValue("--accent-2").trim() || "#ff8585",
+    surface: cs.getPropertyValue("--surface-solid").trim() || "#fff",
+    ok: cs.getPropertyValue("--ok").trim() || "#16a34a",
+    warn: cs.getPropertyValue("--warn").trim() || "#d97706"
+  };
+}
+function ecMount(el, opt){
+  if (!el || !window.echarts) return null;
+  ecSweep();
+  var prev = window.echarts.getInstanceByDom(el);
+  if (prev) prev.dispose();
+  var lastW = el.clientWidth;
+  var ch = window.echarts.init(el);
+  ch.setOption(opt);
+  var rec = {chart: ch, ro: null, el: el};
+  EC_INSTANCES.push(rec);
+  if (window.ResizeObserver) {
+    var ro = new ResizeObserver(function(){
+      if (ch.isDisposed()) { ro.disconnect(); return; }
+      var w = el.clientWidth;
+      if (w > 0 && w !== lastW) { lastW = w; ch.resize(); }
+    });
+    ro.observe(el);
+    rec.ro = ro;
+  }
+  return ch;
+}
+/* 切日期 / 切页 / 重绘前，释放已经从文档里移除的图表实例与其 ResizeObserver */
+function ecSweep(){
+  EC_INSTANCES = EC_INSTANCES.filter(function(rec){
+    var chart = rec && rec.chart, el = rec && rec.el;
+    var alive = !!chart && !chart.isDisposed() && !!el && el.isConnected;
+    if (!alive) {
+      try { if (rec && rec.ro) rec.ro.disconnect(); } catch (e) {}
+      try { if (chart && !chart.isDisposed()) chart.dispose(); } catch (e) {}
+    }
+    return alive;
+  });
+}
+window.addEventListener("resize", function(){
+  ecSweep();
+  EC_INSTANCES.forEach(function(rec){
+    try { if (rec.chart && !rec.chart.isDisposed()) rec.chart.resize(); } catch(e){}
+  });
+});
+function ecTooltipBase(c){
+  return {
+    confine: true,
+    backgroundColor: c.surface,
+    borderColor: c.line,
+    borderWidth: 1,
+    textStyle: { color: c.text, fontSize: 12 },
+    extraCssText: "border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.18);backdrop-filter:blur(12px);"
+  };
+}
+function ecMountHourly(el, slots){
+  var c = ecColors();
+  return ecMount(el, {
+    animationDuration: 750, animationEasing: "cubicOut",
+    grid: { left: 6, right: 6, top: 12, bottom: 22, containLabel: false },
+    tooltip: Object.assign({ trigger: "axis", axisPointer: { type: "none" },
+      formatter: function(p){ var it = p[0]; return esc(it.name) + " 时 · <b>" + esc(it.value) + "</b> 分钟"; }
+    }, ecTooltipBase(c)),
+    xAxis: {
+      type: "category", data: slots.map(function(s){ return s.k.slice(0, 2); }),
+      axisLine: { show: false }, axisTick: { show: false },
+      axisLabel: { color: c.muted, fontSize: 10, interval: 2 }
+    },
+    yAxis: { type: "value", show: false },
+    series: [{
+      type: "bar", barMaxWidth: 14,
+      data: slots.map(function(s){
+        return { value: s.v, itemStyle: { color: s.v > 0 ? c.accent : c.line, borderRadius: [6, 6, 2, 2] } };
+      }),
+      emphasis: { itemStyle: { shadowBlur: 10, shadowColor: "rgba(229,72,77,.35)" } }
+    }]
+  });
+}
+function ecMountDonut(el, items, centerTop, centerSub){
+  var c = ecColors();
+  var pal = [c.accent, "#3b82f6", c.ok, c.warn, "#8b5cf6", "#64748b"];
+  var data = (items || []).filter(function(x){ return (x.val || 0) > 0; }).map(function(x, i){
+    return { name: x.label, value: x.val, itemStyle: { color: x.color || pal[i % pal.length] } };
+  });
+  if (!data.length) return null;
+  return ecMount(el, {
+    animationDuration: 750, animationEasing: "cubicOut",
+    tooltip: Object.assign({ trigger: "item",
+      formatter: function(p){ return esc(p.name) + "：<b>" + esc(p.value) + "</b> (" + esc(p.percent) + "%)"; }
+    }, ecTooltipBase(c)),
+    title: centerTop ? {
+      text: centerTop, subtext: centerSub || "", left: "center", top: "36%", itemGap: 2,
+      textStyle: { color: c.text, fontSize: 13, fontWeight: 700 },
+      subtextStyle: { color: c.muted, fontSize: 10 }
+    } : undefined,
+    series: [{
+      type: "pie", radius: ["60%", "84%"], center: ["50%", "50%"],
+      padAngle: 3, itemStyle: { borderRadius: 6 },
+      label: { show: false }, labelLine: { show: false },
+      emphasis: { scale: true, scaleSize: 5 },
+      data: data
+    }]
+  });
+}
+function ecMountTrend(el, data){
+  var c = ecColors();
+  var metric = TREND.metric === "videos" ? "videos" : "minutes";
+  var unit = metric === "videos" ? "条" : "分钟";
+  var vals = data.map(function(d){ return metric === "videos" ? (d.videos || 0) : Number((d.minutes || 0).toFixed(1)); });
+  var ma = vals.map(function(_, i){
+    var s = vals.slice(Math.max(0, i - 6), i + 1);
+    return Number((s.reduce(function(a, b){ return a + b; }, 0) / s.length).toFixed(1));
+  });
+  var ch = ecMount(el, {
+    animationDuration: 900, animationEasing: "cubicOut",
+    grid: { left: 48, right: 16, top: 18, bottom: 28 },
+    tooltip: Object.assign({
+      trigger: "axis", renderMode: "richText",
+      axisPointer: { type: "line", lineStyle: { color: c.accent, type: "dashed", width: 1 } }
+    }, ecTooltipBase(c)),
+    xAxis: {
+      type: "category", boundaryGap: false,
+      data: data.map(function(d){ return d.date.slice(5); }),
+      axisLine: { show: false }, axisTick: { show: false },
+      axisLabel: { color: c.muted, fontSize: 11 }
+    },
+    yAxis: {
+      type: "value", splitNumber: 4,
+      splitLine: { lineStyle: { color: c.line } },
+      axisLabel: { color: c.muted, fontSize: 11, formatter: "{value} " + (metric === "videos" ? "条" : "分") }
+    },
+    series: [
+      {
+        name: metric === "videos" ? "观看条数" : "观看时长",
+        type: "line", smooth: 0.42, symbol: "circle", symbolSize: 6, showSymbol: data.length <= 20,
+        lineStyle: { color: c.accent, width: 2.6 },
+        itemStyle: { color: c.accent, borderColor: c.surface, borderWidth: 2 },
+        areaStyle: {
+          color: new window.echarts.graphic.LinearGradient(0, 0, 0, 1, [
+            { offset: 0, color: c.accent.indexOf("#") === 0 ? c.accent + "40" : "rgba(229,72,77,.25)" },
+            { offset: 1, color: "rgba(229,72,77,0)" }
+          ])
+        },
+        data: vals
+      },
+      {
+        name: "7 日均值",
+        type: "line", smooth: 0.42, symbol: "none",
+        lineStyle: { color: c.muted, width: 1.5, type: "dashed" },
+        data: ma
+      }
+    ]
+  });
+  if (ch) {
+    ch.on("click", function(p){
+      if (data[p.dataIndex]) jumpToDate(data[p.dataIndex].date);
+    });
+  }
+  return ch;
+}
+function ecMountRadar(el, buckets){
+  var c = ecColors();
+  var list = (buckets || []).slice(0, 6);
+  if (list.length < 3) return null;
+  var maxVal = Math.max.apply(null, list.map(function(b){ return Math.round((b.share || 0) * 100); })) || 100;
+  var ceil = Math.min(100, Math.max(15, Math.ceil(maxVal * 1.15)));
+  return ecMount(el, {
+    animationDuration: 850, animationEasing: "cubicOut",
+    tooltip: Object.assign({ trigger: "item", renderMode: "richText" }, ecTooltipBase(c)),
+    radar: {
+      radius: "62%", center: ["50%", "52%"],
+      indicator: list.map(function(b){ return { name: b.label, max: ceil }; }),
+      axisName: { color: c.muted, fontSize: 11 },
+      splitArea: { areaStyle: { color: ["transparent", "rgba(128,128,128,.04)"] } },
+      splitLine: { lineStyle: { color: c.line } },
+      axisLine: { lineStyle: { color: c.line } }
+    },
+    series: [{
+      type: "radar",
+      data: [{
+        value: list.map(function(b){ return Math.round((b.share || 0) * 100); }),
+        name: "兴趣占比 (%)",
+        symbol: "circle", symbolSize: 6,
+        lineStyle: { color: c.accent, width: 2.2 },
+        itemStyle: { color: c.accent, borderColor: c.surface, borderWidth: 2 },
+        areaStyle: { color: c.accent.indexOf("#") === 0 ? c.accent + "38" : "rgba(229,72,77,.22)" }
+      }]
+    }]
+  });
+}
+function ecMountWeekday(el, names, avgs){
+  var c = ecColors();
+  return ecMount(el, {
+    animationDuration: 750, animationEasing: "cubicOut",
+    grid: { left: 6, right: 6, top: 14, bottom: 24, containLabel: false },
+    tooltip: Object.assign({ trigger: "axis", axisPointer: { type: "none" },
+      formatter: function(p){ var it = p[0]; return esc(it.name) + "日均 · <b>" + esc(it.value) + "</b> 分钟"; }
+    }, ecTooltipBase(c)),
+    xAxis: { type: "category", data: names, axisLine: { show: false }, axisTick: { show: false }, axisLabel: { color: c.muted, fontSize: 11 } },
+    yAxis: { type: "value", show: false },
+    series: [{
+      type: "bar", barMaxWidth: 24,
+      data: avgs.map(function(v, i){
+        return { value: v, itemStyle: { color: i >= 5 ? c.accent : c.text, opacity: i >= 5 ? 1 : .78, borderRadius: [7, 7, 3, 3] } };
+      })
+    }]
+  });
+}
+var S={state:null,digest:null,filter:{domain:"",topic:""},profile:null,models:[],modelField:"itemModel",view:"report"};
+
+/* 当前选中的日期：以日期输入框为准 */
+function currentDate(){ return S.currentDate || ""; }
+function $(id){return document.getElementById(id);}
+function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){
+  return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];});}
+/* 只放行 http/https 协议，其余（javascript:、data:、vbscript: 等）一律返回空串 */
+function safeUrl(u){
+  var s=String(u==null?"":u).trim();
+  return /^https?:\/\//i.test(s)?s:"";
+}
+function toast(msg){
+  var t=$("toast"); t.textContent=msg; t.classList.add("on");
+  clearTimeout(t._h); t._h=setTimeout(function(){t.classList.remove("on");},2200);
+}
+
+/* ---------------- Markdown ---------------- */
+function md(src){
+  var lines=String(src||"").split(/\r?\n/),out=[],list=null,table=null,quote=false;
+  function closeAll(){ if(list){out.push("</"+list+">");list=null;}
+    if(table){out.push("</table>");table=null;}
+    if(quote){out.push("</blockquote>");quote=false;} }
+  function inline(t){
+    return esc(t)
+      .replace(/\*\*([^*]+)\*\*/g,"<strong>$1</strong>")
+      .replace(/`([^`]+)`/g,"<code>$1</code>")
+      .replace(/(^|[^*])\*([^*]+)\*/g,"$1<em>$2</em>")
+      .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g,'<a href="$2" target="_blank" rel="noopener">$1</a>');
+  }
+  lines.forEach(function(raw){
+    var line=raw.replace(/\s+$/,"");
+    var h=/^(#{1,4})\s+(.*)$/.exec(line);
+    if(h){closeAll();var lv=Math.min(4,h[1].length+1);
+      out.push("<h"+lv+">"+inline(h[2])+"</h"+lv+">");return;}
+    if(/^\s*\|.*\|\s*$/.test(line)){
+      var cells=line.trim().replace(/^\||\|$/g,"").split("|").map(function(c){return c.trim();});
+      if(cells.every(function(c){return /^:?-{2,}:?$/.test(c);}))return;
+      if(!table){out.push("<table>");table=true;}
+      out.push("<tr>"+cells.map(function(c){return "<td>"+inline(c)+"</td>";}).join("")+"</tr>");
+      return;
+    } else if(table){out.push("</table>");table=null;}
+    var ul=/^\s*[-*]\s+(.*)$/.exec(line),ol=/^\s*\d+\.\s+(.*)$/.exec(line);
+    if(ul||ol){var want=ul?"ul":"ol";
+      if(list!==want){if(list)out.push("</"+list+">");out.push("<"+want+">");list=want;}
+      out.push("<li>"+inline((ul||ol)[1])+"</li>");return;}
+    if(/^>\s?/.test(line)){
+      if(list){out.push("</"+list+">");list=null;}
+      if(!quote){out.push("<blockquote>");quote=true;}
+      out.push("<p>"+inline(line.replace(/^>\s?/,""))+"</p>");return;}
+    if(!line.trim()){closeAll();return;}
+    closeAll(); out.push("<p>"+inline(line)+"</p>");
+  });
+  closeAll();
+  return out.join("");
+}
+
+var EV={strong:["字幕完整","ev-strong"],medium:["部分字幕/画面","ev-medium"],
+        weak:["仅标题简介",""],unknown:["未知",""]};
+
+/* ---------------- API ---------------- */
+function api(path,opts){
+  return fetch(path,opts).then(function(r){
+    return r.json().then(function(j){
+      if(!r.ok||j.ok===false) throw new Error(j.error||("HTTP "+r.status));
+      return j;
+    });
+  });
+}
+
+/* ---------------- Hero ---------------- */
+function fmtDur(min){
+  min=Number(min||0);
+  if(min<60) return {v:Math.round(min)+"",u:"分钟"};
+  var h=Math.floor(min/60), m=Math.round(min%60);
+  return {v:h+"", u:"小时"+(m?" "+m+" 分":"")};
+}
+function renderHero(d){
+  var s=d.stats||{};
+  var dur=fmtDur(s.total_minutes);
+  var completion=Math.round((s.completion_rate||0)*100);
+  var items=[
+    {k:"估算观看时长",v:dur.v,u:dur.u,p:Math.min(100,(s.total_minutes||0)/120*100)},
+    {k:"观看条数",v:(s.video_count||0)+"",u:"条",p:Math.min(100,(s.video_count||0)/20*100)},
+    {k:"完播率",v:completion+"",u:"%",p:completion},
+    {k:"单条中位观看",v:(s.median_watch_minutes||0)+"",u:"分钟",p:Math.min(100,(s.median_watch_minutes||0)/20*100)},
+    {k:"最长连续观看",v:(s.longest_session_minutes||0)+"",u:"分钟",p:Math.min(100,(s.longest_session_minutes||0)/60*100)}
+  ];
+  var html='<div class="hero fade">';
+  html+='<div class="hero-top"><div><div class="hero-date">'+esc(d.date)+'</div>'+
+        '<div class="hero-sub">'+(s.first_view?esc(s.first_view)+" – "+esc(s.last_view):"暂无观看时段")+
+        ' · 观己 · B站观看日报</div></div>';
+  html+='<div class="hero-chips">';
+  (s.top_ups||[]).slice(0,2).forEach(function(u){
+    html+='<span class="chip">UP <b>'+esc(u.name)+'</b> '+u.minutes+' 分钟</span>';
+  });
+  html+='</div></div>';
+  html+='<div class="stats">';
+  items.forEach(function(it){
+    html+='<div class="stat"><div class="k">'+esc(it.k)+'</div>'+
+      '<div class="v">'+esc(it.v)+'<small>'+esc(it.u)+'</small></div>'+
+      '<div class="bar"><i style="width:'+Math.max(2,Math.min(100,it.p))+'%"></i></div></div>';
+  });
+  html+='</div></div>';
+  $("hero").innerHTML=html;
+}
+
+/* ---------------- 图表 ---------------- */
+function renderCharts(d){
+  var s=d.stats||{};
+  var html='<div class="grid-3">';
+
+  // 时段分布
+  var hourly=s.hourly_distribution||{};
+  var slots=[];
+  for(var h=0;h<24;h++){
+    var key=(h<10?"0"+h:h)+":00";
+    slots.push({k:key,v:hourly[key]||0});
+  }
+  var maxV=Math.max.apply(null,slots.map(function(x){return x.v;}))||1;
+  var peakSlot=slots.reduce(function(best,x){return x.v>(best?best.v:0)?x:best;},null);
+  html+='<div class="panel"><h3>观看时段分布'+
+    (peakSlot&&peakSlot.v>0?'<span class="muted" style="margin-left:auto;font-weight:500;font-size:11.5px;font-family:var(--mono)">高峰 '+peakSlot.k.slice(0,2)+'时 · '+peakSlot.v+'分</span>':'')+
+    '</h3><div id="ecHourly" style="width:100%;height:150px"></div></div>';
+
+  // 内容依据 + 分区
+  var mix=s.evidence_mix||{}, keys=Object.keys(mix);
+  var colors={strong:"var(--ok)",medium:"var(--warn)",weak:"var(--accent)",unknown:"var(--muted)"};
+  html+='<div class="panel"><h3>内容依据</h3>';
+  html+='<div class="donut" style="gap:16px">';
+  html+='<div id="ecEvidence" style="width:96px;height:96px;flex:none"></div>';
+  html+='<div class="legend" style="flex:1">';
+  keys.forEach(function(k){
+    html+='<div class="row"><span class="sw" style="background:'+(colors[k]||"var(--muted)")+'"></span>'+
+      esc((EV[k]&&EV[k][0])||k)+'<span class="n">'+mix[k]+'</span></div>';
+  });
+  if(!keys.length) html+='<div class="row muted">暂无数据</div>';
+  html+='</div></div>';
+
+  var cats=s.categories||{},ck=Object.keys(cats);
+  if(ck.length){
+    html+='<h3 style="margin-top:16px">分区分布</h3><div class="barlist">';
+    var maxC=Math.max.apply(null,ck.map(function(k){return cats[k];}))||1;
+    ck.slice(0,6).forEach(function(k,idx){
+      var pct=Math.max(6,Math.round(cats[k]/maxC*100));
+      html+='<div class="bl-row" style="grid-template-columns:68px 1fr 34px;padding:3px 0">'+
+        '<div class="bl-name" title="'+esc(k)+'">'+esc(k)+'</div>'+
+        '<div class="bl-track"><i style="width:'+pct+'%;background:'+(idx===0?'var(--accent)':'var(--text)')+'"></i></div>'+
+        '<div class="bl-val">'+cats[k]+'</div></div>';
+    });
+    html+='</div>';
+  }
+  html+='</div>';   // 关闭内容依据面板
+
+  // 高频标签（跨整行）
+  var tags=s.top_tags||{},tk=Object.keys(tags);
+  if(tk.length){
+    html+='<div class="panel" style="grid-column:1/-1"><h3>高频标签</h3><div class="tagcloud">';
+    tk.slice(0,18).forEach(function(k){
+      html+='<span>'+esc(k)+'<b>'+tags[k]+'</b></span>';
+    });
+    html+='</div></div>';
+  }
+  html+='</div>';
+  return html;
+}
+
+/* ---------------- 日报正文 ---------------- */
+function renderReport(d){
+  renderHero(d);
+  var a=d.analysis||{};
+  var mainHtml='', asideHtml='';
+
+  if(a.overview_md){
+    mainHtml+='<div class="sec"><div class="sec-head"><h2>整体分析</h2>'+
+      '<span class="sub">跨视频归纳，数字本地算好再交给模型</span></div>'+
+      '<div class="prose">'+md(a.overview_md)+'</div></div>';
+  }else{
+    mainHtml+='<div class="sec"><div class="prose muted">这一天还没有生成整体分析。'+
+      '点右上角「生成」生成这一天的日报。</div></div>';
+  }
+  mainHtml+='<div id="itemsSec">'+itemsSectionHtml(d)+'</div>';
+
+  asideHtml+='<div class="sec">'+renderCharts(d)+'</div>';
+
+  if(a.themes&&a.themes.length){
+    asideHtml+='<div class="sec"><div class="sec-head"><h2>今日主题</h2></div><div class="themes">';
+    a.themes.forEach(function(t){
+      asideHtml+='<div class="theme"><div class="t">'+esc(t.name||"未命名")+'</div>';
+      if(t.items&&t.items.length) asideHtml+='<div class="items">'+esc(t.items.join("、"))+'</div>';
+      if(t.insight) asideHtml+='<div class="ins">'+esc(t.insight)+'</div>';
+      asideHtml+='</div>';
+    });
+    asideHtml+='</div></div>';
+  }
+
+  if(a.insights&&a.insights.length){
+    asideHtml+='<div class="sec"><div class="sec-head"><h2>收获与提醒</h2></div><div class="prose"><div class="insights">';
+    a.insights.forEach(function(i){
+      asideHtml+='<div class="insight"><span class="pill">'+esc(i.type||"记录")+'</span>'+
+        '<span class="tx">'+esc(i.text||"")+'</span></div>';
+    });
+    asideHtml+='</div></div></div>';
+  }
+
+  $("report").innerHTML='<div class="report-layout"><div class="report-main">'+mainHtml+
+    '</div><aside class="report-aside">'+asideHtml+'</aside></div>';
+  ecSweep();
+  var s=d.stats||{}, hourly=s.hourly_distribution||{}, slots=[];
+  for(var h=0;h<24;h++){var k=(h<10?"0"+h:h)+":00";slots.push({k:k,v:hourly[k]||0});}
+  ecMountHourly($("ecHourly"), slots);
+  var mix=s.evidence_mix||{}, c=ecColors(), evCol={strong:c.ok,medium:c.warn,weak:c.accent,unknown:c.muted};
+  var evItems=Object.keys(mix).map(function(k){
+    return {label:(EV[k]&&EV[k][0])||k, val:mix[k], color:evCol[k]||c.muted};
+  });
+  if(evItems.length) ecMountDonut($("ecEvidence"), evItems);
+}
+
+/* 单条视频总结 + 筛选标签：单独渲染，筛选时只重绘这一块 */
+function itemsSectionHtml(d){
+  var items=(d&&d.items)||[];
+  var html='';
+
+  // ---- 主题筛选
+  var domainsSeen={}, topicsSeen={};
+  items.forEach(function(it){
+    if(it.domain&&it.domain_label) (domainsSeen[it.domain]=domainsSeen[it.domain]||{label:it.domain_label,color:it.domain_color,count:0}).count++;
+    (it.topics||[]).forEach(function(t){ topicsSeen[t]=(topicsSeen[t]||0)+1; });
+  });
+  if(S.filter.domain && !domainsSeen[S.filter.domain]) S.filter.domain="";
+  if(S.filter.topic && !topicsSeen[S.filter.topic]) S.filter.topic="";
+  var shown=items.filter(function(it){
+    if(S.filter.domain && it.domain!==S.filter.domain) return false;
+    if(S.filter.topic && (it.topics||[]).indexOf(S.filter.topic)<0) return false;
+    return true;
+  });
+
+  html+='<div class="sec"><div class="sec-head"><h2>单条视频总结</h2>'+
+    '<span class="sub">共 '+items.length+' 条'+
+    ((S.filter.domain||S.filter.topic)?(' · 命中 '+shown.length+' 条'):'')+'</span></div>';
+
+  if(Object.keys(domainsSeen).length){
+    html+='<div class="filterbar"><span class="lbl">按主题筛选</span>'+
+      '<span class="fchip'+(S.filter.domain?'':' on')+'" data-fd="">全部</span>';
+    Object.keys(domainsSeen).forEach(function(k){
+      var d=domainsSeen[k];
+      html+='<span class="fchip'+(S.filter.domain===k?' on':'')+'" data-fd="'+esc(k)+'">'+
+        '<span class="dot" style="display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;background:'+
+        esc(d.color||'var(--muted)')+'"></span>'+esc(d.label)+' <b style="opacity:.6">'+d.count+'</b></span>';
+    });
+    if(S.filter.topic){
+      html+='<span class="fchip on" data-ft="">细分主题：'+esc(S.filter.topic)+' ✕</span>';
+    }
+    html+='</div>';
+  }
+
+  if(!shown.length){
+    if(items.length){
+      html+='<div class="empty">没有符合筛选条件的视频。</div>';
+    }else{
+      html+='<div class="empty">这一天还没有记录。<br><br>'+
+        '<button id="btnFetchThis" class="primary">生成 '+esc(d.date)+' 这一天</button>'+
+        '<div class="muted" style="margin-top:10px;font-size:12px">'+
+        '会去 B 站拉取该日期的观看记录，然后逐条总结</div></div>';
+    }
+  }
+  shown.forEach(function(it,i){
+    var ev=EV[it.evidence]||EV.unknown;
+    html+='<article class="item fade">';
+    html+='<div class="head">';
+    var cover=safeUrl(it.cover), videoUrl=safeUrl(it.url);
+    if(cover) html+='<img class="thumb" src="./thumb?u='+esc(encodeURIComponent(cover))+'" loading="lazy" alt="" onerror="this.style.display=\'none\'">';
+    html+='<div style="flex:1;min-width:0">';
+    html+='<h3><span class="idx">'+(i+1)+'</span>'+
+      (videoUrl?'<a href="'+esc(videoUrl)+'" target="_blank" rel="noopener">'+esc(it.title)+'</a>':esc(it.title))+'</h3>';
+    var m=[esc(it.up||"—"),esc(it.watched_at),it.watch_minutes+" 分钟"];
+    if(it.completion) m.push("完播 "+Math.round(it.completion*100)+"%");
+    if(it.quality_score!=null) m.push("信息密度 "+it.quality_score+"/10");
+    html+='<div class="meta">'+m.map(function(x){return "<span>"+x+"</span>";}).join("")+
+      '<span class="badge '+ev[1]+'">'+esc(ev[0])+'</span></div>';
+    html+='</div></div>';
+    if(it.one_liner) html+='<div class="oneliner">'+esc(it.one_liner)+'</div>';
+    if(it.summary) html+='<details open><summary>详细总结</summary><div class="prose" style="margin-top:9px;box-shadow:none">'+md(it.summary)+'</div></details>';
+    if(it.episodes){
+      html+='<div class="warn okbox"><strong>系列 '+it.episodes+' 集</strong><ul>';
+      (it.series_titles||[]).forEach(function(x){html+="<li>"+esc(x)+"</li>";});
+      html+='</ul></div>';
+    }
+    if(it.chapters&&it.chapters.length){
+      html+='<details open><summary>章节（点击跳转）</summary><div class="prose" style="margin-top:9px;box-shadow:none"><ul>';
+      var base=safeUrl((it.url||"").split("?")[0]);
+      it.chapters.forEach(function(ch){
+        if(!base) return;
+        html+='<li><a href="'+esc(base+"?t="+(ch.start||0))+'" target="_blank" rel="noopener">'+esc(ch.label||"")+'</a> '+esc(ch.title||"")+'</li>';
+      });
+      html+='</ul></div></details>';
+    }
+    if(it.key_points&&it.key_points.length){
+      html+='<details open><summary>要点</summary><div class="prose" style="margin-top:9px;box-shadow:none"><ul>';
+      it.key_points.forEach(function(p){html+="<li>"+esc(p)+"</li>";});
+      html+='</ul></div></details>';
+    }
+    if(it.action_items&&it.action_items.length){
+      html+='<div class="warn okbox"><strong>可以去做</strong><ul>';
+      it.action_items.forEach(function(p){html+="<li>"+esc(p)+"</li>";});
+      html+='</ul></div>';
+    }
+    if(it.ads&&it.ads.length){
+      html+='<div class="warn">⚠️ 含推广段落：'+it.ads.map(function(ad){
+        return esc((ad.ts||"")+" "+(ad.why||""));}).join("；")+'</div>';
+    }
+    if(it.status==="failed"||it.error) html+='<div class="warn">总结未完成：'+esc(it.error||"未知原因")+'</div>';
+    if(it.domain_label||(it.topics&&it.topics.length)){
+      html+='<div class="theme-line">';
+      if(it.domain_label){
+        html+='<span class="theme-chip" data-fd="'+esc(it.domain)+'">'+
+          '<span class="dot" style="background:'+esc(it.domain_color||'var(--muted)')+'"></span>'+
+          esc(it.domain_label)+'</span>';
+      }
+      if(it.format_label) html+='<span class="theme-chip" title="内容形态">'+esc(it.format_label)+'</span>';
+      if(it.intent_label) html+='<span class="theme-chip" title="观看用途">'+esc(it.intent_label)+'</span>';
+      (it.topics||[]).forEach(function(t){
+        html+='<span class="theme-chip" data-ft="'+esc(t)+'">#'+esc(t)+'</span>';
+      });
+      html+='</div>';
+    }
+    if(it.tags&&it.tags.length){
+      html+='<div class="tags">'+it.tags.map(function(t){return '<span class="tag">'+esc(t)+'</span>';}).join("")+'</div>';
+    }
+    html+='<div class="item-actions"><button data-tr="'+esc(it.bvid)+'">查看字幕原文</button>'+
+      '<span class="badge">'+(it.transcript_chars||0)+' 字 · '+esc(it.transcript_source||"none")+'</span>'+
+      (it.transcript_notes?'<span class="muted" style="font-size:11.5px">'+esc(it.transcript_notes)+'</span>':'')+
+      '</div></article>';
+  });
+  html+='</div>';
+  return html;
+}
+
+/* ---------------- 趋势 ---------------- */
+var TREND = { data: [], heat: [], metric: "minutes", range: "7d", customFrom: "", customTo: "", stats: null };
+
+/* 顶部统计区间：预设 + 自定义，统一换算成闭区间日期 */
+function trendRangeDates(key){
+  var today = S.today || new Date().toISOString().slice(0, 10);
+  function shift(base, days){
+    var d = new Date(base + "T00:00:00");
+    d.setDate(d.getDate() + days);
+    return d.toISOString().slice(0, 10);
+  }
+  if (key === "today") return [today, today];
+  if (key === "24h")   return [shift(today, -1), today];
+  if (key === "7d")    return [shift(today, -6), today];
+  if (key === "14d")   return [shift(today, -13), today];
+  if (key === "30d")   return [shift(today, -29), today];
+  if (key === "90d")   return [shift(today, -89), today];
+  if (key === "all") {
+    var all = ((S.state && S.state.dates) || []).map(function (x) { return x.date; }).sort();
+    return all.length ? [all[0], today] : [today, today];
+  }
+  var a = TREND.customFrom || today, b = TREND.customTo || today;
+  return a <= b ? [a, b] : [b, a];
+}
+
+var RANGE_LABEL = { "7d": "近 7 天", "14d": "近 14 天", "30d": "近 30 天", "90d": "近 90 天", all: "全部", custom: "自定义区间" };
+
+function trendRangeBar(){
+  var presets = ["7d", "14d", "30d", "90d", "all"];
+  var html = '<div class="rangebar" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px">';
+  html += '<div class="set-tabs" style="padding:3px">';
+  presets.forEach(function (k) {
+    html += '<button type="button" class="set-tab rbtn' + (TREND.range === k ? " on" : "") +
+      '" data-range="' + k + '" style="padding:5px 12px;font-size:12.5px">' + RANGE_LABEL[k] + "</button>";
+  });
+  html += '</div>';
+  var cText = RANGE_LABEL.custom;
+  if (TREND.customFrom && TREND.customTo) {
+    cText = TREND.customFrom.slice(5) + " ~ " + TREND.customTo.slice(5);
+    if (TREND.customFrom.slice(0, 4) !== TREND.customTo.slice(0, 4)) {
+      cText = TREND.customFrom + " ~ " + TREND.customTo;
+    }
+  }
+  html += '<button type="button" class="rbtn' + (TREND.range === "custom" ? " on" : "") +
+    '" data-range="custom" style="height:32px;padding:0 12px;font-size:12.5px">' +
+    '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 11h18"/></svg> ' +
+    cText + '</button>';
+  html += '<span class="rangelabel muted" id="rangeLabel" style="margin-left:auto;font-size:12px;font-family:var(--mono)"></span></div>';
+  return html;
+}
+
+function loadTrendStats(){
+  var r = trendRangeDates(TREND.range);
+  var url = "./api/stats?from=" + encodeURIComponent(r[0]) + "&to=" + encodeURIComponent(r[1]);
+  // 热力图固定看最近一年，与顶部区间无关
+  var today = S.today || r[1];
+  var yearAgo = new Date(today + "T00:00:00");
+  yearAgo.setDate(yearAgo.getDate() - 370);
+  var heatUrl = "./api/stats?from=" + encodeURIComponent(yearAgo.toISOString().slice(0, 10)) +
+    "&to=" + encodeURIComponent(today);
+
+  Promise.all([
+    api(url),
+    TREND.heat.length ? Promise.resolve({ dates: TREND.heat }) : api(heatUrl)
+  ]).then(function (res) {
+    TREND.stats = res[0];
+    TREND.data = (res[0].dates || []);
+    TREND.heat = (res[1].dates || []);
+    renderTrendBody();
+  }).catch(function (e) {
+    $("trendStats").innerHTML = '<div class="prose muted">统计加载失败：' + esc(e.message) + "</div>";
+  });
+}
+
+/* 趋势页用：返回展示用字符串（Hero 用的是 fmtDur，返回 {v,u}，两者不能同名） */
+function fmtDurText(mins){
+  var m = Math.round(mins || 0);
+  if (m < 60) return m + " 分钟";
+  var h = Math.floor(m / 60), rest = m % 60;
+  return rest ? (h + " 小时 " + rest + " 分") : (h + " 小时");
+}
+
+function weekdayOf(dateStr){
+  var d = new Date(dateStr + "T00:00:00");
+  return (d.getDay() + 6) % 7;   // 0 = 周一
+}
+
+/* 统计卡片 */
+function trendKpis(data, summary){
+  var days = (summary && summary.days_with_data) || data.length;
+  var total = (summary && summary.minutes) || data.reduce(function(s, d){ return s + (d.minutes || 0); }, 0);
+  var peak = data.reduce(function(m, d){ return Math.max(m, d.minutes || 0); }, 0);
+  var avg = days ? total / days : 0;
+  var card = function(label, value, hint){
+    return '<div class="kpi"><div class="kpi-label">' + label + '</div>' +
+      '<div class="kpi-value">' + value + '</div>' +
+      '<div class="kpi-hint">' + hint + '</div></div>';
+  };
+  return '<div class="kpi-row">' +
+    card("有记录天数", days + " 天", "所选区间内") +
+    card("总时长", fmtDurText(total), "所选区间合计") +
+    card("日均", fmtDurText(avg), "按有记录的日子平均") +
+    card("单日峰值", fmtDurText(peak), "最高的一天") +
+    '</div>';
+}
+
+/* 主图：ECharts 面积线图（当日 + 7 日均线），由 renderTrendBody 挂载到 #ecTrend */
+function trendPanelHtml(metric, first, last){
+  return '<div class="panel trend-panel">' +
+    '<div class="trend-head">' +
+      '<div class="trend-tabs">' +
+        '<button type="button" class="ttab' + (metric === "minutes" ? " on" : "") + '" data-metric="minutes">观看时长</button>' +
+        '<button type="button" class="ttab' + (metric === "videos" ? " on" : "") + '" data-metric="videos">观看条数</button>' +
+      '</div>' +
+      '<div class="trend-legend"><i class="lg-line"></i>当日<i class="lg-ma"></i>7 日均线</div>' +
+    '</div>' +
+    '<div class="trendchart"><div id="ecTrend" style="width:100%;height:260px"></div></div>' +
+    '<div class="trend-axis"><span>' + esc(first) + '</span><span>' + esc(last) + '</span></div>' +
+  '</div>';
+}
+
+/* 铺满宽度的热力图：列=周，行=周一到周日，悬停看当天明细 */
+function fmtDay(d){
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+}
+
+function trendHeatmap(data){
+  var byDate = {};
+  data.forEach(function(d){ byDate[d.date] = d; });
+  var endStr = (S.today && S.today) || (data.length ? data[data.length - 1].date : "");
+  var end = new Date(endStr + "T00:00:00");
+  var endWd = (end.getDay() + 6) % 7;                 // 0 = 周一
+  var last = new Date(end.getTime() + (6 - endWd) * 86400000);   // 本周周日
+  var WEEKS = 53;   // 一年视图，格子接近正方形并铺满宽度
+  var first = new Date(last.getTime() - (WEEKS * 7 - 1) * 86400000);
+  var max = data.reduce(function(m, d){ return Math.max(m, d.minutes || 0); }, 0) || 1;
+
+  var cells = [], months = [], prevMonth = -1;
+  for (var w = 0; w < WEEKS; w++) {
+    var label = "";
+    for (var d = 0; d < 7; d++) {
+      var cur = new Date(first.getTime() + (w * 7 + d) * 86400000);
+      if (d === 0) {
+        var mo = cur.getMonth();
+        if (mo !== prevMonth) { label = (mo + 1) + " 月"; prevMonth = mo; }
+      }
+      var key = fmtDay(cur);
+      var rec = byDate[key];
+      var lvl = rec ? Math.min(4, Math.max(1, Math.ceil((rec.minutes || 0) / max * 4))) : 0;
+      cells.push({ date: key, rec: rec, lvl: lvl, future: key > (S.today || key) });
+    }
+    months.push(label);
+  }
+
+  var grid = cells.map(function(c){
+    var cls = "hmx-cell lv" + c.lvl + (c.rec ? " has" : "") + (c.future ? " future" : "");
+    return '<i class="' + cls + '" data-date="' + c.date + '"></i>';
+  }).join("");
+
+  var monthRow = months.map(function(m){ return '<span>' + esc(m) + '</span>'; }).join("");
+
+  return '<div class="sec-head" style="margin-top:26px"><h2>热力图</h2>' +
+    '<span class="sub">最近 ' + WEEKS + ' 周（固定看全年，不随上方区间变化），悬停看当天明细</span></div>' +
+    '<div class="hmx">' +
+      '<div class="hmx-body">' +
+        '<div class="hmx-wd"><span>周一</span><span></span><span>周三</span><span></span><span>周五</span><span></span><span>周日</span></div>' +
+        '<div class="hmx-main">' +
+          '<div class="hmx-months">' + monthRow + '</div>' +
+          '<div class="hmx-grid" id="hmxGrid">' + grid + '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="hmx-legend"><span id="hmxDrag" class="hmx-drag" hidden>↔ 可左右拖动</span><span>少</span><i class="lv0"></i><i class="lv1"></i><i class="lv2"></i><i class="lv3"></i><i class="lv4"></i><span>多</span></div>' +
+    '</div>' +
+    '<div class="hmtip" id="hmTip" hidden></div>';
+}
+
+/* 按容器宽度算格子大小：能放下就缩放，放不下就保持最小尺寸并可横向拖动 */
+function layoutHeatmap(){
+  var grid = $("hmxGrid");
+  if (!grid) return;
+  var main = grid.closest(".hmx-main");
+  var months = main ? main.querySelector(".hmx-months") : null;
+  var wd = document.querySelector(".hmx-wd");
+  if (!main) return;
+  var cells = grid.querySelectorAll(".hmx-cell").length;
+  if (!cells) return;
+  var weeks = Math.ceil(cells / 7);
+  var gap = 3;
+  var avail = main.clientWidth;
+  var cell = (avail - gap * (weeks - 1)) / weeks;   // 不取整，保证正好铺满
+  cell = Math.max(9, Math.min(18, cell));
+  var total = cell * weeks + gap * (weeks - 1);
+  grid.style.gridAutoColumns = cell.toFixed(2) + "px";
+  grid.style.gridTemplateRows = "repeat(7," + cell.toFixed(2) + "px)";
+  grid.style.width = total + "px";
+  if (months) {
+    months.style.gridAutoColumns = cell.toFixed(2) + "px";
+    months.style.width = total + "px";
+  }
+  if (wd) wd.style.height = (cell * 7 + gap * 6).toFixed(2) + "px";
+  var overflow = total > avail + 1;
+  main.classList.toggle("scrollable", overflow);
+  if ($("hmxDrag")) $("hmxDrag").hidden = !overflow;
+  if (overflow) main.scrollLeft = total - avail;   // 默认停在最新一端
+}
+
+/* 热力图悬停：日期 + 条数 + 总时长 */
+function bindHeatmap(){
+  var tip = $("hmTip");
+  var grid = $("hmxGrid");
+  if (!tip || !grid) return;
+  var byDate = {};
+  (TREND.heat.length ? TREND.heat : TREND.data).forEach(function(d){ byDate[d.date] = d; });
+
+  function show(cell, ev){
+    var key = cell.dataset.date;
+    var rec = byDate[key];
+    var dt = new Date(key + "T00:00:00");
+    var names = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+    var head = dt.getFullYear() + " 年 " + (dt.getMonth() + 1) + " 月 " + dt.getDate() + " 日 " + names[(dt.getDay() + 6) % 7];
+    var body = rec
+      ? '<div class="tctip-row"><span>视频</span><span>' + rec.videos + ' 条</span></div>' +
+        '<div class="tctip-row"><span>总时长</span><span>' + fmtDurText(rec.minutes) + '</span></div>'
+      : '<div class="tctip-row"><span>视频</span><span>无记录</span></div>';
+    tip.innerHTML = '<b>' + head + '</b>' + body;
+    tip.hidden = false;
+    move(ev);
+  }
+  function move(ev){
+    var x = ev.clientX, y = ev.clientY;
+    var w = tip.offsetWidth, h = tip.offsetHeight;
+    var left = Math.min(x + 14, window.innerWidth - w - 8);
+    var top = y - h - 10;
+    if (top < 8) top = y + 16;
+    tip.style.left = Math.max(8, left) + "px";
+    tip.style.top = top + "px";
+  }
+
+  grid.querySelectorAll(".hmx-cell").forEach(function(cell){
+    cell.addEventListener("mouseenter", function(ev){ show(cell, ev); });
+    cell.addEventListener("mousemove", move);
+    cell.addEventListener("mouseleave", function(){ tip.hidden = true; });
+    if (cell.classList.contains("has")) {
+      cell.addEventListener("click", function(){ jumpToDate(cell.dataset.date); });
+    }
+  });
+}
+
+function trendTable(list){
+  var max = list.reduce(function(m, d){ return Math.max(m, d.minutes || 0); }, 0) || 1;
+  var html = '<div class="sec-head" style="margin-top:26px"><h2>每日明细</h2>' +
+    '<span class="sub">点日期看当天日报</span></div><div class="prose"><table><tr>' +
+    '<th>日期</th><th>条数</th><th>时长</th><th style="width:34%">占比</th><th>已总结</th></tr>';
+  list.forEach(function(d){
+    var pct = Math.max(2, Math.round((d.minutes || 0) / max * 100));
+    html += '<tr class="trow" data-date="' + esc(d.date) + '" style="cursor:pointer">' +
+      '<td>' + esc(d.date) + '</td><td>' + d.videos + '</td><td>' + fmtDurText(d.minutes) + '</td>' +
+      '<td><div class="tbar"><i style="width:' + pct + '%"></i></div></td>' +
+      '<td>' + d.summarized + '</td></tr>';
+  });
+  return html + '</table></div>';
+}
+
+
+function jumpToDate(date){
+  if (!date) return;
+  S.currentDate = date;
+  if ($("dateBtnText")) $("dateBtnText").textContent = date;
+  switchView("report");
+  loadDigest(date);
+}
+
+function renderTrend(){
+  var html = '<div class="sec">' +
+    '<div class="sec-head"><h2>观看统计</h2>' +
+    '<span class="sub">先选区间，下面的指标、曲线与热力图都按它统计</span></div>' +
+    '<div id="trendRangeBar">' + trendRangeBar() + '</div>' +
+    '<div id="trendStats"><div class="prose muted">加载中…</div></div>' +
+    '</div>';
+  $("trend").innerHTML = html;
+  bindRangeBar();
+  loadTrendStats();
+}
+
+function bindRangeBar(){
+  document.querySelectorAll("#trend .rbtn").forEach(function(btn){
+    btn.addEventListener("click", function(e){
+      if (btn.dataset.range === "custom") {
+        e.stopPropagation();
+        openStatRange(btn);
+        return;
+      }
+      TREND.range = btn.dataset.range;
+      document.querySelectorAll("#trend .rbtn").forEach(function(b){
+        b.classList.toggle("on", b.dataset.range === TREND.range);
+      });
+      loadTrendStats();
+    });
+  });
+}
+
+/* ---------- 自定义区间日历 ---------- */
+var SR = { y: 0, m: 0, clicks: [], anchor: null };
+
+function srKey(y, m, d) {
+  return y + "-" + String(m + 1).padStart(2, "0") + "-" + String(d).padStart(2, "0");
+}
+
+function srRange() {
+  if (!SR.clicks.length) return [null, null];
+  var a = SR.clicks[0], b = SR.clicks[SR.clicks.length - 1];
+  return a <= b ? [a, b] : [b, a];
+}
+
+function srRender() {
+  $("srTitle").textContent = SR.y + "年" + (SR.m + 1) + "月";
+  var first = new Date(SR.y, SR.m, 1);
+  var offset = (first.getDay() + 6) % 7;
+  var days = new Date(SR.y, SR.m + 1, 0).getDate();
+  var r = srRange(), a = r[0], b = r[1];
+  var hasData = {};
+  ((S.state && S.state.dates) || []).forEach(function (d) { hasData[d.date] = true; });
+
+  var html = "";
+  for (var i = 0; i < offset; i++) html += '<span class="rp-day muted"></span>';
+  for (var d = 1; d <= days; d++) {
+    var k = srKey(SR.y, SR.m, d);
+    var cls = "rp-day";
+    var future = k > S.today;
+    if (a && b && k > a && k < b) cls += " inrange";
+    if (k === a || k === b) cls += " edge";
+    if (k === S.today) cls += " today";
+    if (hasData[k]) cls += " has-digest";
+    if (future) cls += " disabled";
+    html += '<button type="button" class="' + cls + '" data-sday="' + k + '"' +
+      (future ? " disabled" : "") + ">" + d + "</button>";
+  }
+  $("srGrid").innerHTML = html;
+  $("srHint").textContent = (a && b)
+    ? a + " ~ " + b
+    : (a ? "再点一天作为结束" : "先点开始，再点结束");
+}
+
+function openStatRange(anchorEl) {
+  var pop = $("statRangePop");
+  if (!pop) return;
+  if (!pop.hidden) { pop.hidden = true; return; }
+  SR.anchor = anchorEl;
+  SR.clicks = (TREND.customFrom && TREND.customTo) ? [TREND.customFrom, TREND.customTo] : [];
+  var base = new Date((SR.clicks.length ? SR.clicks[SR.clicks.length - 1] : S.today) + "T00:00:00");
+  SR.y = base.getFullYear();
+  SR.m = base.getMonth();
+  pop.hidden = false;
+  srRender();
+  var r = anchorEl.getBoundingClientRect();
+  var w = pop.offsetWidth || 308;
+  var h = pop.offsetHeight || 360;
+  // 右对齐按钮，弹窗不会盖住按钮本身
+  var left = Math.min(r.right - w, window.innerWidth - w - 12);
+  var top = r.bottom + 8;
+  if (top + h > window.innerHeight - 12 && r.top - h - 8 > 12) top = r.top - h - 8;
+  pop.style.left = Math.max(12, left) + "px";
+  pop.style.top = Math.max(12, top) + "px";
+}
+
+function srPick(k) {
+  if (k > S.today) return;
+  SR.clicks.push(k);
+  if (SR.clicks.length > 2) SR.clicks.shift();
+  srRender();
+  if (SR.clicks.length === 2) {
+    var r = srRange();
+    TREND.customFrom = r[0];
+    TREND.customTo = r[1];
+    TREND.range = "custom";
+    $("statRangePop").hidden = true;
+    renderTrend();
+  }
+}
+
+/* 趋势页补充维度：周几观看规律 + 峰值与习惯洞察（纯前端基于区间数据计算） */
+function trendInsightsRow(data){
+  var peak=null, wdWork=0, wdWorkN=0, wdEnd=0, wdEndN=0;
+  var datesSet={};
+  data.forEach(function(it){
+    var m=Number(it.minutes||0);
+    datesSet[it.date]=true;
+    if(!peak || m>Number(peak.minutes||0)) peak=it;
+    var dt=new Date(it.date+"T00:00:00");
+    var idx=(dt.getDay()+6)%7;
+    if(idx<5){wdWork+=m; wdWorkN++;} else {wdEnd+=m; wdEndN++;}
+  });
+  // 周几观看规律已改由 ECharts（#ecWeekday）绘制，这里不再拼 HTML 柱条
+
+  // 最长连续记录天数
+  var sorted=Object.keys(datesSet).sort();
+  var maxStreak=0, cur=0, prev=null;
+  sorted.forEach(function(ds){
+    var t=new Date(ds+"T00:00:00").getTime();
+    if(prev!==null && Math.round((t-prev)/86400000)===1) cur++; else cur=1;
+    if(cur>maxStreak) maxStreak=cur;
+    prev=t;
+  });
+  var workAvg=wdWorkN?Math.round(wdWork/wdWorkN):0;
+  var endAvg=wdEndN?Math.round(wdEnd/wdEndN):0;
+  var hi='<div class="kv"><span>峰值观看日</span><b>'+
+    (peak?('<a href="#" class="trow" data-date="'+esc(peak.date)+'" style="text-decoration:none;color:var(--accent)">'+esc(peak.date)+'</a> · '+Math.round(peak.minutes||0)+' 分钟'):'—')+'</b></div>'+
+    '<div class="kv"><span>最长连续记录</span><b>'+maxStreak+' 天</b></div>'+
+    '<div class="kv"><span>工作日日均</span><b>'+workAvg+' 分钟</b></div>'+
+    '<div class="kv"><span>周末日均</span><b>'+endAvg+' 分钟</b></div>';
+
+  return '<div class="grid-3" style="margin-top:16px">'+
+    '<div class="panel"><h3>周几观看规律 <span class="muted" style="font-weight:400;font-size:11.5px">日均分钟（红=周末）</span></h3>'+
+    '<div id="ecWeekday" style="width:100%;height:165px"></div></div>'+
+    '<div class="panel"><h3>区间亮点与节奏</h3>'+hi+'</div>'+
+    '</div>';
+}
+
+/* 只重绘统计主体，顶部区间按钮保持不动 */
+function renderTrendBody(){
+  var d = TREND.stats || {};
+  var data = TREND.data || [];
+  var box = $("trendStats");
+  if (!box) return;
+
+  var label = $("rangeLabel");
+  if (label) {
+    label.textContent = d.date_from
+      ? d.date_from + " → " + d.date_to + " · " + (d.days_with_data || 0) + " 天有记录"
+      : "";
+  }
+
+  if (!data.length) {
+    box.innerHTML = '<div class="prose muted">这个区间还没有观看记录。换个区间，或先跑一次「生成」。</div>';
+    return;
+  }
+
+  var html = trendKpis(data, d);
+  if (data.length >= 3) {
+    html += trendPanelHtml(TREND.metric === "videos" ? "videos" : "minutes",
+      data[0].date, data[data.length - 1].date);
+  } else {
+    html += '<div class="prose" style="margin-top:14px"><p class="muted" style="margin:0">' +
+      '这个区间只有 <b>' + data.length + '</b> 天数据，画曲线会失真。' +
+      '换成 7 天或 30 天看看。</p></div>';
+  }
+  html += trendInsightsRow(data);
+  html += trendHeatmap(TREND.heat.length ? TREND.heat : data) + trendTable(data.slice().reverse());
+  box.innerHTML = html;
+
+  // 旧的图表容器已随 innerHTML 一起移除：先把这些实例 dispose 掉再挂新的
+  ecSweep();
+  if (data.length >= 3) {
+    ecMountTrend($("ecTrend"), data);
+  }
+  var ew = $("ecWeekday");
+  if (ew && window.echarts) {
+    var ws=[0,0,0,0,0,0,0], wc=[0,0,0,0,0,0,0];
+    data.forEach(function(it){
+      var idx=(new Date(it.date+"T00:00:00").getDay()+6)%7;
+      ws[idx]+=Number(it.minutes||0); wc[idx]++;
+    });
+    ecMountWeekday(ew, ["周一","周二","周三","周四","周五","周六","周日"],
+      ws.map(function(s,i){ return wc[i]?Math.round(s/wc[i]):0; }));
+  }
+  bindHeatmap();
+  layoutHeatmap();
+
+  document.querySelectorAll("#trend .ttab").forEach(function(btn){
+    btn.addEventListener("click", function(){
+      TREND.metric = btn.dataset.metric;
+      renderTrendBody();
+    });
+  });
+  document.querySelectorAll("#trend .hm-cell.has, #trend .trow").forEach(function(el){
+    el.addEventListener("click", function(){ jumpToDate(el.dataset.date); });
+  });
+}
+
+/* ---------------- 画像 ---------------- */
+var DONUT_PAL = ["var(--accent)", "#3b82f6", "#10b981", "#f59e0b", "#8b5cf6", "#64748b"];
+
+function barList(buckets,opts){
+  opts=opts||{};
+  var max=Math.max.apply(null,buckets.map(function(b){return b.minutes||b.count||0;}))||1;
+  var html='<div class="barlist">';
+  buckets.forEach(function(b){
+    var val=b.minutes||b.count||0;
+    var pct=Math.max(2,val/max*100);
+    var color=b.color||"var(--accent)";
+    html+='<div class="bl-row"><div class="bl-name" title="'+esc(b.label)+'">'+esc(b.label)+'</div>'+
+      '<div class="bl-track"><i style="width:'+pct+'%;background:'+color+'"></i></div>'+
+      '<div class="bl-val">'+Math.round((b.share||0)*100)+'%</div></div>';
+  });
+  if(!buckets.length) html+='<div class="muted" style="font-size:13px">暂无数据</div>';
+  html+='</div>';
+  return html;
+}
+
+function renderProfile(){
+  $("profile").innerHTML='<div class="empty">加载中…</div>';
+  api("./api/profile?days=30").then(function(p){
+    S.profile=p;
+    var html='';
+    var nDays=p.days_with_data||0;
+    var coverTxt = nDays===0 ? "暂无记录"
+      : (nDays===1 ? "仅 1 天有记录（"+esc(p.first_date||"")+"）"
+        : nDays+" 天有记录（"+esc(p.first_date)+" ~ "+esc(p.last_date)+"）");
+    html+='<div class="profile-hero fade"><h2>你的观看画像</h2>'+
+      '<div class="sub">'+coverTxt+' · 统计窗口 '+p.days+' 天 · '+
+      p.videos+' 条视频 · 约 '+Math.round(p.minutes)+' 分钟'+
+      (p.weight_mode==="count"?' ·（无观看时长，按条数计权）':'')+'</div>';
+    if(nDays>0 && nDays<7){
+      html+='<div class="warn" style="margin:0 0 12px">样本偏少：只有 '+nDays+
+        ' 天数据，画像波动会很大，建议先积累一周再看趋势。</div>';
+    }
+    html+='<div class="prose" style="box-shadow:none;background:transparent;border:0;padding:0;backdrop-filter:none">'+
+      md(p.narrative_md||"")+'</div>';
+
+    if(p.learning_share||p.leisure_share){
+      var lPct=Math.round((p.learning_share||0)*100), rPct=Math.round((p.leisure_share||0)*100);
+      var lMin=Math.round((p.minutes||0)*(p.learning_share||0)), rMin=Math.round((p.minutes||0)*(p.leisure_share||0));
+      var ratio=(p.leisure_share>0.01)?((p.learning_share/p.leisure_share).toFixed(1)+' : 1'):'纯学习';
+      var mood=lPct>=65?'深度学习主导':(lPct>=40?'学玩均衡':'放松消遣主导');
+      html+='<div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--line-soft)">'+
+        '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:8px">'+
+        '<div><span style="font-size:18px;font-weight:750;color:var(--ok);font-variant-numeric:tabular-nums">'+lPct+'%</span>'+
+        '<span class="muted" style="font-size:12px;margin-left:6px">学习侧 · 约 '+lMin+' 分钟</span></div>'+
+        '<div class="badge" style="font-family:var(--mono)">'+mood+' · 学/玩比 '+ratio+'</div>'+
+        '<div style="text-align:right"><span class="muted" style="font-size:12px;margin-right:6px">约 '+rMin+' 分钟 · 放松侧</span>'+
+        '<span style="font-size:18px;font-weight:750;color:var(--accent);font-variant-numeric:tabular-nums">'+rPct+'%</span></div></div>'+
+        '<div class="split" style="margin:0">'+
+        '<i style="width:'+(p.learning_share*100).toFixed(1)+'%;background:var(--ok)"></i>'+
+        '<i style="width:'+(p.leisure_share*100).toFixed(1)+'%;background:var(--accent)"></i>'+
+        '</div></div>';
+    }
+    html+='</div>';
+
+    var domTop=(p.by_domain||[]).slice(0,6);
+    var intentItems=(p.by_intent||[]).filter(function(b){return (b.share||0)>=0.005;}).map(function(b){
+      return {label:b.label,val:Math.round((b.share||0)*100),right:Math.round((b.share||0)*100)+'%',color:b.color};
+    });
+    var upList=(p.top_ups||[]).slice(0,6).map(function(u){
+      return {label:u.name,val:Number(u.minutes||0),right:u.minutes+' 分'};
+    });
+    var topT=(p.top_topics||[]).slice().sort(function(a,b){return (b.count||0)-(a.count||0);}).slice(0,16);
+
+    html+='<div class="profile-grid">';
+    // 1. 领域兴趣雷达
+    html+='<div class="panel"><h3>领域兴趣雷达</h3>'+
+      (domTop.length>=3?'<div id="ecRadar" style="width:100%;height:200px;margin:auto 0"></div>':barList(p.by_domain.slice(0,8)))+'</div>';
+    // 2. 观看用途
+    html+='<div class="panel"><h3>观看用途</h3>'+
+      '<div class="donut" style="gap:14px;margin:auto 0"><div id="ecIntent" style="width:132px;height:132px;flex:none"></div>'+
+      '<div class="legend" style="flex:1;min-width:0">'+intentItems.map(function(it,i){
+        var col=it.color||DONUT_PAL[i%DONUT_PAL.length];
+        return '<div class="row"><span class="sw" style="background:'+col+'"></span>'+
+          '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(it.label)+'</span>'+
+          '<span class="n">'+it.right+'</span></div>';
+      }).join('')+'</div></div></div>';
+    // 3. 投入最多的 UP
+    if(upList.length){
+      html+='<div class="panel"><h3>投入最多的 UP</h3>'+
+        '<div class="donut" style="gap:14px;margin:auto 0"><div id="ecTopUps" style="width:132px;height:132px;flex:none"></div>'+
+        '<div class="legend" style="flex:1;min-width:0">'+upList.map(function(u,i){
+          var col=DONUT_PAL[i%DONUT_PAL.length];
+          return '<div class="row"><span class="sw" style="background:'+col+'"></span>'+
+            '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(u.label)+'</span>'+
+            '<span class="n">'+u.right+'</span></div>';
+        }).join('')+'</div></div></div>';
+    }
+    // 4. 内容形态
+    html+='<div class="panel"><h3>内容形态</h3>'+barList(p.by_format.slice(0,6))+'</div>';
+    // 5. 注意力深度
+    html+='<div class="panel"><h3>注意力深度</h3>'+barList(p.by_depth)+'</div>';
+    // 6. 常看的细分主题
+    if(topT.length){
+      html+='<div class="panel"><h3>常看的细分主题 <span class="muted" style="font-weight:400;font-size:11.5px">Top '+topT.length+'</span></h3><div class="tagcloud">';
+      topT.forEach(function(t){ html+='<span>'+esc(t.topic)+'<b>'+t.count+'</b></span>'; });
+      html+='</div></div>';
+    }
+    html+='</div>';
+
+    if(p.trends&&p.trends.length){
+      html+='<div class="sec"><div class="sec-head"><h2>最近的变化</h2>'+
+        '<span class="sub">对比上一个 '+p.days+' 天</span></div><div class="prose">';
+      p.trends.forEach(function(t){
+        var up=t.direction==="up";
+        html+='<div class="kv"><span>'+esc(t.label)+'</span>'+
+          '<span><b class="'+(up?"trend-up":"trend-down")+'">'+(up?"↑":"↓")+' '+
+          Math.abs(Math.round(t.delta*100))+' 个百分点</b>'+
+          '<span class="muted"> · '+Math.round(t.previous*100)+'% → '+Math.round(t.recent*100)+'%</span></span></div>';
+      });
+      html+='</div></div>';
+    }
+
+    html+='<div class="sec"><div class="sec-head"><h2>标签体系</h2>'+
+      '<span class="sub">所有视频都落在这套坐标里，才能跨天聚合</span></div><div class="prose">';
+    html+='<p class="muted" style="font-size:13px">领域：'+
+      p.vocab.domains.map(function(d){return esc(d.label);}).join(' · ')+'</p>';
+    html+='<p class="muted" style="font-size:13px">形态：'+
+      p.vocab.formats.map(function(d){return esc(d.label);}).join(' · ')+'</p>';
+    html+='<p class="muted" style="font-size:13px">用途：'+
+      p.vocab.intents.map(function(d){return esc(d.label);}).join(' · ')+'</p>';
+    html+='</div></div>';
+
+    $("profile").innerHTML=html;
+    ecSweep();
+    if(p.by_domain&&p.by_domain.length>=3){
+      ecMountRadar($("ecRadar"), p.by_domain);
+    }
+    if(intentItems.length){
+      ecMountDonut($("ecIntent"), intentItems, intentItems.length+' 类', '用途构成');
+    }
+    if(p.top_ups&&p.top_ups.length){
+      var uData=p.top_ups.slice(0,6).map(function(u){return {label:u.name,val:Number(u.minutes||0)};});
+      var uTot=Math.round(uData.reduce(function(s,x){return s+x.val;},0));
+      ecMountDonut($("ecTopUps"), uData, uTot+' 分', 'Top '+uData.length);
+    }
+  }).catch(function(e){
+    $("profile").innerHTML='<div class="empty">画像加载失败：'+esc(e.message)+'</div>';
+  });
+}
+
+/* ---------------- 加载 ---------------- */
+function renderDates(list, defaults){
+  S.dates = list || [];
+  S.today = (defaults && defaults.today) || "";
+  if (!S.currentDate) {
+    var yesterday = (defaults && defaults.yesterday) || "";
+    var hasYesterday = list.some(function(d){ return d.date === yesterday; });
+    S.currentDate = hasYesterday ? yesterday : (list.length ? list[0].date : (yesterday || S.today));
+  }
+  $("dateBtnText").textContent = S.currentDate || "选择日期";
+}
+
+/* ---------------- 单日切换日历 ---------------- */
+var DP = { y: 0, m: 0 };
+
+function dpRender(){
+  $("dpTitle").textContent = DP.y + "年" + (DP.m + 1) + "月";
+  var first = new Date(DP.y, DP.m, 1);
+  var offset = (first.getDay() + 6) % 7;
+  var days = new Date(DP.y, DP.m + 1, 0).getDate();
+  var digest = {};
+  (S.dates || []).forEach(function(d){ if (d.has_digest) digest[d.date] = true; });
+  var html = "";
+  for (var i = 0; i < offset; i++) html += '<span class="rp-day muted"></span>';
+  for (var d = 1; d <= days; d++) {
+    var k = rpKey(DP.y, DP.m, d);
+    var cls = "rp-day";
+    if (digest[k]) cls += " has-digest";
+    if (k === S.currentDate) cls += " sel";
+    if (k === S.today) cls += " today";
+    var future = k > S.today;
+    if (future) cls += " disabled";
+    html += '<button type="button" class="' + cls + '" data-day="' + k + '"' +
+      (future ? " disabled" : "") + ">" + d + "</button>";
+  }
+  $("dpGrid").innerHTML = html;
+}
+
+function openDayPick(){
+  var base = rpParse(S.currentDate || S.today);
+  var now = new Date();
+  DP.y = base ? base.y : now.getFullYear();
+  DP.m = base ? base.m : now.getMonth();
+  var btn = $("dateBtn").getBoundingClientRect();
+  var pop = $("dayPop");
+  pop.hidden = false;
+  pop.style.left = Math.round(btn.left) + "px";
+  pop.style.top = Math.round(btn.bottom + window.scrollY) + "px";
+  dpRender();
+}
+
+$("dateBtn").addEventListener("click", function (e) {
+  e.stopPropagation();
+  if ($("dayPop").hidden) openDayPick(); else $("dayPop").hidden = true;
+});
+$("dayPop").addEventListener("click", function (e) { e.stopPropagation(); });
+document.addEventListener("click", function () {
+  if (!$("dayPop").hidden) $("dayPop").hidden = true;
+});
+$("dpPrev").addEventListener("click", function () {
+  DP.m--; if (DP.m < 0) { DP.m = 11; DP.y--; } dpRender();
+});
+$("dpNext").addEventListener("click", function () {
+  var cy = parseInt(S.today.slice(0,4)), cm = parseInt(S.today.slice(5,7)) - 1;
+  if (DP.y > cy || (DP.y === cy && DP.m >= cm)) return;
+  DP.m++; if (DP.m > 11) { DP.m = 0; DP.y++; } dpRender();
+});
+$("dpGrid").addEventListener("click", function (e) {
+  var b = e.target.closest("button[data-day]");
+  if (!b) return;
+  S.currentDate = b.dataset.day;
+  $("dateBtnText").textContent = S.currentDate;
+  $("dayPop").hidden = true;
+  S.filter.domain = ""; S.filter.topic = "";
+  loadDigest(S.currentDate);
+});
+$("dpToday").addEventListener("click", function () {
+  S.currentDate = S.today;
+  $("dateBtnText").textContent = S.currentDate;
+  $("dayPop").hidden = true;
+  loadDigest(S.currentDate);
+});
+
+function loadState(){
+  return api("./api/state").then(function(st){
+    S.state=st;
+    renderDates(st.dates||[], {yesterday: st.yesterday, today: st.today});
+    fillSettings(st.config);
+    renderAbout(st.app||{});
+    pollJob();
+    if(currentDate()) loadDigest(currentDate());
+    if($("view-trend").style.display!=="none") renderTrend();
+  }).catch(function(e){
+    $("report").innerHTML='<div class="empty">加载失败：'+esc(e.message)+'</div>';
+  });
+}
+function loadDigest(date){
+  $("report").innerHTML='<div class="empty">加载中…</div>';
+  $("rawLink").href="./api/report?date="+encodeURIComponent(date);
+  api("./api/digest?date="+encodeURIComponent(date))
+    .then(function(d){ S.digest=d; renderReport(d); })
+    .catch(function(e){ $("report").innerHTML='<div class="empty">'+esc(e.message)+'</div>'; });
+}
+
+/* ---------------- 设置 ---------------- */
+function fillSettings(c){
+  $("sessdataHint").textContent=c.bilibili.sessdata.configured
+    ? "已配置（末 4 位 "+c.bilibili.sessdata.tail+"），留空不修改":"未配置";
+  $("bilijctHint").textContent=c.bilibili.bili_jct.configured?"已配置":"未配置";
+  $("apiKeyHint").textContent=c.llm.api_key.configured
+    ? "已配置（末 4 位 "+c.llm.api_key.tail+"），留空不修改":"未配置";
+  $("reqInterval").value=c.bilibili.request_interval;
+  $("riskPolicy").value=c.bilibili.risk_policy;
+  $("baseUrl").value=c.llm.base_url;
+  $("itemModel").value=c.llm.item_model;
+  $("digestModel").value=c.llm.digest_model;
+  $("visionModel").value=c.llm.vision_model||"";
+  $("temperature").value=c.llm.temperature;
+  $("visionEnabled").checked=!!c.vision.enabled;
+  $("sceneDetect").checked=c.vision.scene_detect!==false;
+  $("window").value=c.digest.window;
+  $("maxVideos").value=c.digest.max_videos_per_day;
+  $("includeTrend").checked=!!c.digest.include_trend;
+  var h=c.webhook||{};
+  $("hookEnabled").checked=!!h.enabled;
+  $("hookUrl").value="";
+  $("hookUrl").dataset.configured=h.url_configured?"yes":"";
+  $("hookFormat").value=h.format||"generic";
+  $("hookMode").value=h.mode||"summary";
+  $("hookReportUrl").value=h.report_url||"";
+  syncHookFormatUI();
+  $("hookSecretHint").textContent = (h.secret&&h.secret.configured)
+    ? "已配置（末 4 位 "+h.secret.tail+"），留空不修改"
+    : "钉钉/飞书机器人开了「加签」才需要填";
+  var w=c.web||{};
+  var gatewayManaged=!!w.gateway_managed;
+  $("tcpNetworkDesc").hidden=gatewayManaged;
+  $("tcpNetworkControls").style.display=gatewayManaged?"none":"";
+  $("gatewayNetworkDesc").hidden=!gatewayManaged;
+  $("tcpAuth").hidden=gatewayManaged;
+  $("gatewayAuthDesc").hidden=!gatewayManaged;
+  if (gatewayManaged) {
+    $("lanUrls").textContent=new URL("./", location.href).href;
+    $("lanNote").textContent="";
+    $("managedWebHint").textContent="";
+    $("authPassword").value="";
+    $("authPassword2").value="";
+    return;
+  }
+  $("authEnabled").checked=!!w.auth_enabled;
+  $("authEnabled").disabled=!!w.auth_from_env;
+  $("authPassword").value="";$("authPassword2").value="";
+  $("authStatus").textContent = w.auth_from_env
+    ? "已由环境变量开启，界面不可修改"
+    : (w.auth_enabled ? "已开启：打开面板需要登录" : "未开启：同网段设备可直接打开面板");
+  $("logoutControls").hidden = !w.auth_enabled;
+  $("authEnvNote").textContent = w.auth_from_env
+    ? "当前口令来自部署环境变量 GAZE_PANEL_TOKEN，如需修改请改部署配置。"
+    : "";
+  $("allowLan").checked=!!w.allow_lan;
+  $("webPort").value=w.port||8787;
+  var locked = (w.env_overrides||[]).filter(function(row){return row.active && row.section==="web";});
+  [["allowLan","allow_lan"],["webPort","port"]].forEach(function(pair){
+    $(pair[0]).disabled=locked.some(function(row){return row.key===pair[1];});
+  });
+  $("managedWebHint").textContent=locked.length?"部分设置由部署环境控制："+locked.map(function(row){return row.env;}).join("、")+"。Docker 宿主机端口请在 Compose 中修改。":"";
+  (function(){
+    if (w.docker_managed) {
+      $("lanUrls").textContent=location.origin;
+      $("lanNote").textContent="容器内监听地址不代表宿主机对外开放；访问范围与端口以 Compose 映射为准。";
+      return;
+    }
+    var urls=(w.urls||[]);
+    var list = urls.length
+      ? urls.map(function(u){var h=safeUrl(u);
+          return h?'<a href="'+esc(h)+'" target="_blank" rel="noopener" style="color:var(--accent)">'+esc(h)+'</a>':'';}).join(' · ')
+      : '<span class="muted">未检测到局域网地址</span>';
+    $("lanUrls").innerHTML = (w.allow_lan ? "" : '<span class="muted">（开启后可用）</span> ') + list;
+    var note="";
+    if(w.allow_lan && !w.listening_lan){
+      note='<div class="warn">已开启，但当前进程仍在监听 '+esc(w.bound_host||"127.0.0.1")+
+        '，<b>需要重启面板才生效</b>：关闭窗口后重新运行 <code>python -m gaze.cli serve</code>。</div>';
+    }else if(w.allow_lan){
+      note='<div class="warn okbox">已在监听 '+esc(w.bound_host)+'，同网段设备可用上面的地址访问。</div>';
+    }else{
+      note='<div class="hint">当前仅本机可访问：http://127.0.0.1:'+(w.bound_port||8787)+'</div>';
+    }
+    $("lanNote").innerHTML=note;
+  })();
+}
+function saveSettings(){
+  var body={
+    bilibili:{sessdata:$("sessdata").value,bili_jct:$("bilijct").value,
+      request_interval:parseFloat($("reqInterval").value)||1.2,risk_policy:$("riskPolicy").value},
+    llm:{api_key:$("apiKey").value,base_url:$("baseUrl").value.trim(),
+      item_model:$("itemModel").value.trim(),digest_model:$("digestModel").value.trim(),
+      vision_model:$("visionModel").value.trim(),temperature:parseFloat($("temperature").value)},
+    vision:{enabled:$("visionEnabled").checked,
+      scene_detect:$("sceneDetect").checked},
+    digest:{window:$("window").value,max_videos_per_day:parseInt($("maxVideos").value,10)||60,
+      include_trend:$("includeTrend").checked},
+    web:{allow_lan:$("allowLan").checked, port:parseInt($("webPort").value,10)||8787,
+      auth_enabled:$("authEnabled").checked, auth_password:$("authPassword").value},
+    webhook:{enabled:$("hookEnabled").checked, url:$("hookUrl").value.trim(),
+      format:$("hookFormat").value, mode:$("hookMode").value,
+      secret:$("hookSecret").value, report_url:$("hookReportUrl").value.trim()}
+  };
+  if($("tcpAuth").hidden){
+    delete body.web;
+  }else{
+    if($("allowLan").disabled) delete body.web.allow_lan;
+    if($("authEnabled").disabled) delete body.web.auth_enabled;
+    // 开启口令时先校验两次输入
+    if(body.web.auth_enabled && body.web.auth_password){
+      if(body.web.auth_password.length<10){ $("saveMsg").textContent="口令至少 10 位"; return; }
+      if(body.web.auth_password!==$("authPassword2").value){ $("saveMsg").textContent="两次输入的口令不一致"; return; }
+    }
+    if($("webPort").disabled) delete body.web.port;
+  }
+  $("saveMsg").textContent="保存中…";
+  api("./api/config",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
+    .then(function(r){
+      fillSettings(r.config);
+      $("sessdata").value="";$("bilijct").value="";$("apiKey").value="";$("hookSecret").value="";
+      if(r.restarting){
+        var target=r.restart_url||(location.origin);
+        $("saveMsg").textContent="已保存，面板正在重启…";
+        toast("配置已保存，正在重启面板");
+        waitForRestart(target);
+        return;
+      }
+      $("saveMsg").textContent="已保存";
+      toast("设置已保存");
+    })
+    .catch(function(e){$("saveMsg").textContent="保存失败："+e.message;});
+}
+
+/* 面板重启后：轮询直到服务回来，再自动跳转 */
+function waitForRestart(target){
+  var tries=0, maxTries=25;
+  function ping(){
+    tries++;
+    fetch("./api/state",{cache:"no-store"})
+      .then(function(r){ return r.ok ? r.json() : null; })
+      .then(function(){
+        $("saveMsg").textContent="面板已重启 ✓";
+        toast("面板已重启");
+        var base=new URL("./", location.href);
+        var dest=null;
+        try{ if(target) dest=new URL(target, base); }catch(e){ dest=null; }
+        if(dest && dest.origin!==location.origin){
+          $("saveMsg").textContent="面板已重启，即将跳转到 "+dest.origin+base.pathname;
+          setTimeout(function(){ location.href=dest.origin+base.pathname+"#settings"; }, 800);
+        }else{
+          setTimeout(function(){ location.reload(); }, 700);
+        }
+      })
+      .catch(function(){
+        if(tries<maxTries){
+          $("saveMsg").textContent="正在等待面板重启…（"+tries+"）";
+          setTimeout(ping,900);
+        }else{
+          $("saveMsg").textContent="重启超时，请手动重新运行 python -m gaze.cli serve";
+        }
+      });
+  }
+  setTimeout(ping,900);
+}
+
+/* 关于：版本 / 仓库链接 */
+function renderAbout(app){
+  var ver=app.version||"—";
+  $("aboutVersion").textContent=ver;
+  var gh=safeUrl(app.github);
+  $("aboutGithub").innerHTML = gh
+    ? '<a href="'+esc(gh)+'" target="_blank" rel="noopener" style="color:var(--accent)">'+esc(gh.replace(/^https?:\/\//,""))+' ↗</a>'
+    : '<span class="muted">—</span>';
+  var foot=document.querySelector(".side-foot");
+  if(foot && ver!=="—"){
+    foot.innerHTML='观己 · gaze v'+esc(ver)+'<br>数据仅存本机 · 只读访问你的观看记录';
+  }
+}
+
+/* ---------------- Webhook 格式联动（飞书只需要 token） ---------------- */
+function syncHookFormatUI() {
+  var sel = $("hookFormat");
+  if (!sel) return;
+  var f = sel.value || "generic";
+  var isFs = f === "feishu";
+  if ($("hookUrlLabel")) $("hookUrlLabel").textContent = isFs ? "飞书 Token / 地址" : "Webhook 地址";
+  if ($("hookUrl")) {
+    $("hookUrl").placeholder = isFs
+      ? "a18aaede-7976-470e-bc27-287028bc0c1d（或整条 Webhook 地址）"
+      : "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...";
+  }
+  if ($("hookUrlHint")) {
+    $("hookUrlHint").textContent = isFs
+      ? "只填 token 即可，程序会自动拼成 https://open.feishu.cn/open-apis/bot/v2/hook/<token>"
+      : "群机器人里复制来的完整 URL";
+  }
+  if ($("hookUrl") && $("hookUrl").dataset.configured) {
+    $("hookUrl").placeholder = "已配置，留空不修改";
+    $("hookUrlHint").textContent = "地址不回显；留空可测试已保存的地址。";
+  }
+  if ($("feishuHelp")) $("feishuHelp").style.display = isFs ? "" : "none";
+  if ($("hookReportRow")) $("hookReportRow").style.display = isFs ? "" : "none";
+  if ($("hookSecretHint")) {
+    if (isFs) $("hookSecretHint").textContent = "飞书机器人开了「签名校验」才需要填；没开就留空";
+    else if (f === "dingtalk") $("hookSecretHint").textContent = "钉钉机器人开了「加签」才需要填；没开就留空";
+    else $("hookSecretHint").textContent = "该平台一般不需要加签";
+  }
+}
+
+function autoPickHookFormat() {
+  var el = $("hookUrl");
+  if (!el) return;
+  var u = (el.value || "").toLowerCase();
+  var map = [["open.feishu.cn", "feishu"], ["open.larksuite.com", "feishu"],
+             ["qyapi.weixin.qq.com", "wecom"], ["oapi.dingtalk.com", "dingtalk"],
+             ["hooks.slack.com", "slack"]];
+  for (var i = 0; i < map.length; i++) {
+    if (u.indexOf(map[i][0]) >= 0) {
+      if ($("hookFormat") && $("hookFormat").value !== map[i][1]) {
+        $("hookFormat").value = map[i][1];
+        syncHookFormatUI();
+      }
+      return;
+    }
+  }
+}
+
+(function bindHookUI() {
+  if ($("hookFormat")) $("hookFormat").addEventListener("change", syncHookFormatUI);
+  if ($("hookUrl")) {
+    $("hookUrl").addEventListener("input", autoPickHookFormat);
+    $("hookUrl").addEventListener("blur", autoPickHookFormat);
+  }
+})();
+
+/* ---------------- 模型下拉（上筛选 + 下列表） ---------------- */
+function modelLabel(id) {
+  var parts = String(id).split("/");
+  return parts[parts.length - 1] || id;
+}
+
+function renderModelList(filter) {
+  var f = (filter || "").trim().toLowerCase();
+  var models = S.models || [];
+  var list = models.filter(function (m) { return !f || String(m).toLowerCase().indexOf(f) >= 0; });
+  if ($("modelMeta")) {
+    $("modelMeta").textContent = f
+      ? "匹配 " + list.length + " / 共 " + models.length + " 个"
+      : "共 " + models.length + " 个模型，点选即可";
+  }
+  if (!$("modelList")) return;
+  var current = (S.modelField && $(S.modelField)) ? String($(S.modelField).value || "") : "";
+  $("modelList").innerHTML = list.length
+    ? list.map(function (m) {
+        var active = String(m) === current ? " active" : "";
+        return '<button type="button" class="modelitem' + active + '" data-model="' + esc(String(m)) + '">' +
+          "<b>" + esc(modelLabel(m)) + "</b><span>" + esc(String(m)) + "</span></button>";
+      }).join("")
+    : '<div class="modelempty">' + (models.length ? "没有匹配的模型" : "还没有扫描结果，先点「扫描模型」") + "</div>";
+}
+
+/* 把弹窗贴在对应输入框下方；下方放不下就翻到上方，并夹在视口内。 */
+function positionModelPop(anchorEl) {
+  var pop = $("modelPop");
+  if (!pop || pop.hidden || !anchorEl) return;
+  var wrap = anchorEl.closest ? (anchorEl.closest(".modelwrap") || anchorEl) : anchorEl;
+  var rect = wrap.getBoundingClientRect ? wrap.getBoundingClientRect() : null;
+  var vw = window.innerWidth, vh = window.innerHeight;
+  var width = Math.min(420, vw - 24);
+  pop.style.width = width + "px";
+  pop.style.maxHeight = Math.max(200, vh - 24) + "px";
+  pop.style.overflowY = "auto";
+  if (!rect) { pop.style.left = "12px"; pop.style.top = "12px"; return; }
+  pop.style.left = Math.max(12, Math.min(rect.left, vw - width - 12)) + "px";
+  var h = pop.offsetHeight || 300;
+  var below = rect.bottom + 8;
+  var above = rect.top - h - 8;
+  var top = below;
+  if (below + h > vh - 12 && above >= 12) top = above;
+  if (top + h > vh - 12) top = Math.max(12, vh - 12 - h);
+  pop.style.top = Math.round(Math.max(12, top)) + "px";
+}
+
+function openModelPick(field, anchorEl) {
+  S.modelField = field;
+  S.modelAnchor = anchorEl;
+  var pop = $("modelPop");
+  if (!pop) return;
+  pop.hidden = false;
+  $("modelSearch").value = "";
+  renderModelList("");
+  positionModelPop(anchorEl);
+  $("modelSearch").focus();
+}
+
+/* 没有扫描结果时，点开下拉自动扫一次；有缓存则直接展示。 */
+function openModelPicker(field, btn) {
+  var models = S.models || [];
+  openModelPick(field, btn);
+  if (models.length) return;
+  $("modelMeta").textContent = "还没有模型列表，正在自动扫描…";
+  $("modelList").innerHTML = '<div class="modelempty">扫描中…</div>';
+  scanModels().then(function () {
+    if (!$("modelPop").hidden) { renderModelList(""); positionModelPop(S.modelAnchor); }
+  }).catch(function (e) {
+    $("modelMeta").textContent = "";
+    $("modelList").innerHTML = '<div class="modelempty">' + esc(e.message) + '</div>';
+    positionModelPop(S.modelAnchor);
+  });
+}
+
+window.addEventListener("resize", function () {
+  if ($("modelPop") && !$("modelPop").hidden) positionModelPop(S.modelAnchor);
+  layoutHeatmap();
+});
+window.addEventListener("scroll", function () {
+  if ($("modelPop") && !$("modelPop").hidden) positionModelPop(S.modelAnchor);
+}, true);
+
+function closeModelPick() { if ($("modelPop")) $("modelPop").hidden = true; }
+
+function pickModel(value) {
+  var el = $(S.modelField || "itemModel");
+  if (el) { el.value = value; el.dispatchEvent(new Event("change", { bubbles: true })); }
+  closeModelPick();
+}
+
+document.addEventListener("click", function (e) {
+  var field = e.target.closest && e.target.closest(".modelwrap input[data-pick]");
+  if (field) { e.preventDefault(); e.stopPropagation(); openModelPicker(field.id, field); return; }
+  var item = e.target.closest && e.target.closest(".modelitem[data-model]");
+  if (item) { pickModel(item.dataset.model); return; }
+  if (!e.target.closest || !e.target.closest("#modelPop")) closeModelPick();
+});
+
+if ($("modelSearch")) {
+  $("modelSearch").addEventListener("input", function () { renderModelList(this.value); });
+  $("modelSearch").addEventListener("keydown", function (e) {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      var typed = (this.value || "").trim();
+      var first = $("modelList").querySelector(".modelitem[data-model]");
+      if (typed && first) pickModel(first.dataset.model);
+      else if (typed) pickModel(typed);   // 允许手填任意模型 id
+    } else if (e.key === "Escape") { closeModelPick(); }
+  });
+}
+
+$("btnSave").addEventListener("click", saveSettings);
+
+$("btnLogout").addEventListener("click", function () {
+  fetch("./api/logout", { method: "POST", headers: { "Content-Type": "application/json" } })
+    .finally(function () { location.href = new URL("./login", location.href).href; });
+});
+
+var scanning = null;
+
+/* 扫描模型；手动点按钮和点开下拉都会走这里，重复点击复用同一次请求。 */
+function scanModels() {
+  var base = ($("baseUrl").value || "").trim();
+  if (!base) return Promise.reject(new Error("请先填写 Base URL"));
+  if (scanning) return scanning;
+  $("scanMsg").textContent = "扫描中…";
+  $("btnScanModels").disabled = true;
+  scanning = api("./api/llm/models", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ base_url: base, api_key: $("apiKey").value })
+  }).then(function (r) {
+    S.models = r.models || [];
+    var msg = "找到 " + r.count + " 个模型，点模型框右侧 ▾ 选择";
+    if (r.vision_candidates && r.vision_candidates.length) {
+      msg += "；疑似支持图像：" + r.vision_candidates.slice(0, 3).join("、");
+    }
+    $("scanMsg").textContent = msg;
+    renderModelList("");
+    return r;
+  }).catch(function (e) {
+    $("scanMsg").textContent = "扫描失败：" + e.message;
+    throw e;
+  });
+  scanning.then(finish, finish);
+  function finish() { scanning = null; $("btnScanModels").disabled = false; }
+  return scanning;
+}
+
+/* 手动点击扫描：只更新提示与缓存，不自动弹出下拉。 */
+$("btnScanModels").addEventListener("click", function () {
+  scanModels().then(function (r) {
+    toast("已获取 " + r.count + " 个模型");
+  }).catch(function () {});
+});
+
+$("btnHookTest").addEventListener("click", function () {
+  var url = ($("hookUrl").value || "").trim();
+  if (!url && !$("hookUrl").dataset.configured) { $("hookTestMsg").textContent = "请先填写 Webhook 地址"; return; }
+  $("hookTestMsg").textContent = "发送中…";
+  api("./api/webhook/test", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url: url, format: $("hookFormat").value, secret: $("hookSecret").value })
+  }).then(function (r) {
+    var res = r.result || {};
+    var code = res.status ? ("（HTTP " + res.status + "）") : "";
+    $("hookTestMsg").textContent = res.ok ? "✓ 发送成功" : ("✗ 失败" + code + "：" + (res.detail || "未知"));
+  }).catch(function (e) {
+    $("hookTestMsg").textContent = "✗ 失败：" + e.message;
+  });
+});
+
+/* ---------------- 任务 ---------------- */
+function setBusy(on){
+  ["btnBatch","dateBtn","btnFetchThis"].forEach(function(id){
+    var el=$(id); if(el){ el.disabled=!!on; el.style.opacity=on?0.6:""; }
+  });
+}
+
+var jobPolling=false;
+function pollJob(loop){
+  if(jobPolling) return;
+  jobPolling=true;
+  function tick(){
+    api("./api/job").then(function(j){
+      var logs=j.logs||[], p=j.progress||{}, result=j.last_result;
+      $("logBox").textContent=logs.join("\n");
+      if(j.running || (result && !result.ok)) $("logWrap").style.display="block";
+      setBusy(j.running);
+      if(j.running){
+        loop=true;
+        $("jobBar").textContent="任务运行中："+(p.completed||0)+" / "+(p.total||0)+" 天"+(p.current_date?" · "+p.current_date:"");
+        setTimeout(tick,1200);
+        return;
+      }
+      jobPolling=false;
+      if(result){
+        var outcomes=result.outcomes||[], good=outcomes.filter(function(o){return o.ok;}).length;
+        $("jobBar").textContent=(result.ok?"已完成":"未全部成功")+"：成功 "+good+" 天 / 失败 "+(outcomes.length-good)+" 天"+(result.error?" · "+result.error:"");
+      }else $("jobBar").textContent="";
+      if(loop){loadState();toast(result && result.ok?"已完成":"任务已结束，请查看结果");}
+    }).catch(function(){
+      if(loop){$("jobBar").textContent="暂时无法读取任务状态，正在重试…";setTimeout(tick,2000);}
+      else jobPolling=false;
+    });
+  }
+  tick();
+}
+
+/* ---------------- 字幕弹窗 ---------------- */
+function openTranscript(bvid){
+  $("modalTitle").textContent="字幕原文";
+  $("modalMeta").textContent="加载中…";
+  $("modalBody").innerHTML="";
+  $("modal").classList.add("on");
+  api("./api/transcript?bvid="+encodeURIComponent(bvid)).then(function(t){
+    $("modalMeta").textContent="来源 "+t.source+" · 语言 "+(t.language||"—")+
+      " · "+t.chars+" 字 · 覆盖率 "+Math.round((t.coverage||0)*100)+"%"+
+      (t.notes?" · "+t.notes:"");
+    if(!t.segments.length){
+      $("modalBody").innerHTML='<div class="muted">这条视频没有可用的字幕。'+
+        esc(t.notes||"")+'</div>';
+      return;
+    }
+    $("modalBody").innerHTML=t.segments.map(function(s){
+      var m=Math.floor(s.start/60),sec=Math.floor(s.start%60);
+      var ts=(m<10?"0":"")+m+":"+(sec<10?"0":"")+sec;
+      return '<div class="segline"><span class="ts">'+ts+'</span><span>'+esc(s.text)+'</span></div>';
+    }).join("");
+  }).catch(function(e){$("modalMeta").textContent="加载失败："+e.message;});
+}
+
+/* ---------------- 导航 ---------------- */
+function switchView(name){
+  S.view=name;
+  ecSweep();
+  document.querySelectorAll(".nav-item").forEach(function(el){
+    el.classList.toggle("on",el.getAttribute("data-view")===name);
+  });
+  $("view-report").style.display=name==="report"?"":"none";
+  $("view-trend").style.display=name==="trend"?"":"none";
+  $("view-profile").style.display=name==="profile"?"":"none";
+  $("view-logs").style.display=name==="logs"?"":"none";
+  $("view-settings").style.display=name==="settings"?"":"none";
+  if(name==="trend") renderTrend();
+  if(name==="profile") renderProfile();
+  if(name==="logs") refreshLogs();
+  if(document.querySelector('[data-stab="backup"].on')){
+    if(name==="settings") enterBackup(); else leaveBackup();
+  }
+  document.body.scrollTop=0;window.scrollTo(0,0);
+  history.replaceState(null,"",name==="report"?"#":"#"+name);
+}
+document.querySelectorAll(".nav-item").forEach(function(el){
+  el.addEventListener("click",function(){switchView(el.getAttribute("data-view"));});
+});
+
+/* 进入「日志」页时补一次当前日志，并滚到末尾 */
+function refreshLogs(){
+  api("./api/job").then(function(j){
+    var box=$("logBox");
+    var lines=j.logs||[];
+    box.textContent=lines.length?lines.join("\n")
+      :"还没有日志。点右上角「生成」跑一次任务，过程会显示在这里。";
+    box.scrollTop=box.scrollHeight;
+    var p=j.progress||{}, result=j.last_result;
+    if(j.running){
+      $("jobBar").textContent="任务运行中："+(p.completed||0)+" / "+(p.total||0)+" 天"+(p.current_date?" · "+p.current_date:"");
+    }else if(result){
+      var outs=result.outcomes||[], good=outs.filter(function(o){return o.ok;}).length;
+      $("jobBar").textContent=(result.ok?"已完成":"未全部成功")+"：成功 "+good+" 天 / 失败 "+(outs.length-good)+" 天";
+    }
+  }).catch(function(){});
+}
+/* ---------------- 自绘日期区间日历 ----------------
+   语义：只保留「最近两次点击」——
+   点1 = 开始；点2 = 结束（自动按大小排序）；
+   点3 顶掉点1（点2 变开始，点3 变结束），依此类推。 */
+var RP = { y: 0, m: 0, clicks: [] };
+
+function rpPad(n) { return (n < 10 ? "0" : "") + n; }
+function rpKey(y, m, d) { return y + "-" + rpPad(m + 1) + "-" + rpPad(d); }
+function rpParse(s) {
+  var p = (s || "").split("-");
+  return p.length === 3 ? { y: +p[0], m: +p[1] - 1, d: +p[2] } : null;
+}
+
+/* 返回 [开始, 结束]（按日期先后排序，未选完时结束为空） */
+function rpRange() {
+  if (!RP.clicks.length) return ["", ""];
+  if (RP.clicks.length === 1) return [RP.clicks[0], ""];
+  var a = RP.clicks[0], b = RP.clicks[1];
+  return a <= b ? [a, b] : [b, a];
+}
+
+function rpDayCount() {
+  var r = rpRange(), a = r[0], b = r[1];
+  if (!a) return 0;
+  if (!b || b === a) return 1;
+  return Math.max(1, Math.round((new Date(b) - new Date(a)) / 86400000));
+}
+
+function rpLabel() {
+  var r = rpRange(), a = r[0], b = r[1];
+  if (!a) return "选择日期区间";
+  if (!b || b === a) return a + "（单日）";
+  return a + " 00:00 → " + b + " 00:00（" + rpDayCount() + " 天）";
+}
+
+/* 实际会生成的日期列表预览 */
+function rpPreview() {
+  var r = rpRange(), a = r[0], b = r[1];
+  if (!a) return "还没有选择日期";
+  var days = rpDayCount();
+  var first = a;
+  var last;
+  if (!b || b === a) {
+    last = a;
+  } else {
+    last = shiftDay(a, Math.min(days,60)-1);
+  }
+  var tip = "将生成 " + Math.min(days,60) + " 天：" + (days > 1 ? first + " … " + last : first);
+  if (days > 60) tip += "（上限 60 天，超出部分会被截断）";
+  return tip;
+}
+
+function rpRender() {
+  $("rpTitle").textContent = RP.y + "年" + (RP.m + 1) + "月";
+  var first = new Date(RP.y, RP.m, 1);
+  var offset = (first.getDay() + 6) % 7;            // 周一为第一列
+  var days = new Date(RP.y, RP.m + 1, 0).getDate();
+  var r = rpRange(), a = r[0], b = r[1];
+  var tk = S.today;
+  var digest = {};
+  (S.dates || []).forEach(function (d) { if (d.has_digest) digest[d.date] = true; });
+  var html = "";
+  for (var i = 0; i < offset; i++) html += '<span class="rp-day muted"></span>';
+  for (var d = 1; d <= days; d++) {
+    var k = rpKey(RP.y, RP.m, d);
+    var cls = "rp-day";
+    var future = k > tk;                     // 今天之后的都不允许选
+    if (digest[k]) cls += " has-digest";     // 已有日报：加深底色
+    if (a && b && k > a && k < b) cls += " inrange";
+    if (k === a || k === b) cls += " edge";
+    if (k === tk) cls += " today";
+    if (future) cls += " disabled";
+    html += '<button type="button" class="' + cls + '" data-day="' + k + '"' +
+      (future ? " disabled" : "") + ">" + d + "</button>";
+  }
+  $("rpGrid").innerHTML = html;
+  $("rangeTrigger").textContent = rpLabel();
+  $("rpPreview").textContent = rpPreview();
+  $("batchFrom").value = a || "";
+  $("batchTo").value = a ? (b || a) : "";
+}
+
+/* 关键：只保留最近两次点击 */
+function rpPick(k) {
+  var today = S.today;
+  if (k > today) return;                     // 未来日期不可选
+  RP.clicks.push(k);
+  if (RP.clicks.length > 2) RP.clicks.shift();
+  rpRender();
+}
+
+function rpOpen() {
+  var last = RP.clicks.length ? RP.clicks[RP.clicks.length - 1] : "";
+  var base = rpParse(last && last <= S.today ? last : S.today);
+  if(!base) return;
+  RP.y = base.y;
+  RP.m = base.m;
+  $("rangePop").hidden = false;
+  rpRender();
+}
+
+$("rangeTrigger").addEventListener("click", function (e) {
+  e.stopPropagation();
+  if ($("rangePop").hidden) rpOpen(); else $("rangePop").hidden = true;
+});
+$("rangePop").addEventListener("click", function (e) { e.stopPropagation(); });
+document.addEventListener("click", function () {
+  if (!$("rangePop").hidden) $("rangePop").hidden = true;
+});
+$("rpPrev").addEventListener("click", function () {
+  RP.m--; if (RP.m < 0) { RP.m = 11; RP.y--; } rpRender();
+});
+$("rpNext").addEventListener("click", function () {
+  var today = rpParse(S.today);
+  if (!today || RP.y > today.y || (RP.y === today.y && RP.m >= today.m)) return;
+  RP.m++; if (RP.m > 11) { RP.m = 0; RP.y++; } rpRender();
+});
+$("rpGrid").addEventListener("click", function (e) {
+  var b = e.target.closest("button[data-day]");
+  if (b) rpPick(b.dataset.day);
+});
+$("rpClear").addEventListener("click", function () {
+  RP.clicks = []; rpRender();
+});
+$("rpToday").addEventListener("click", function () {
+  if(!S.today) return;
+  RP.clicks = [S.today]; rpOpen();
+});
+
+(function bindStatRange(){
+  var pop = $("statRangePop");
+  if (!pop) return;
+  pop.addEventListener("click", function (e) { e.stopPropagation(); });
+  document.addEventListener("click", function () { if (pop && !pop.hidden) pop.hidden = true; });
+  // 浮层是 position:fixed，页面一滚就会"定在原地"，所以滚动/缩放时直接收起
+  var close = function () { if (pop && !pop.hidden) pop.hidden = true; };
+  window.addEventListener("scroll", close, { passive: true, capture: true });
+  window.addEventListener("resize", close);
+  pop.addEventListener("click", function (e) {
+    var nav = e.target.closest("[data-srn]");
+    if (nav) {
+      SR.m += Number(nav.dataset.srn);
+      if (SR.m < 0) { SR.m = 11; SR.y--; }
+      if (SR.m > 11) { SR.m = 0; SR.y++; }
+      srRender();
+      return;
+    }
+    var day = e.target.closest("button[data-sday]");
+    if (day) { srPick(day.dataset.sday); return; }
+  });
+  $("srClear").addEventListener("click", function () { SR.clicks = []; srRender(); });
+  $("srToday").addEventListener("click", function () {
+    var today = S.today || new Date().toISOString().slice(0, 10);
+    var from = shiftDay(today, -6);
+    SR.clicks = [from, today];
+    srRender();
+    TREND.customFrom = from; TREND.customTo = today; TREND.range = "custom";
+    pop.hidden = true;
+    renderTrend();
+  });
+})();
+
+// A preview token belongs only to the displayed file; never persist tokens or passwords.
+var backupState={allowed:false,busy:false,epoch:0,token:null};
+var backupScopes={all:"数据和设置",data:"数据",settings:"设置"};
+function resetBackupPreview(){
+  var dialog=$("backupConfirmDialog");
+  if(dialog.open) dialog.close();
+  backupState.token=null;
+  $("backupPreview").hidden=true;
+  $("backupInspectMsg").textContent="";
+}
+function leaveBackup(){
+  backupState.epoch++;
+  backupState.allowed=false;
+  $("backupControls").disabled=true;
+  $("backupPassword").value=$("backupUnlock").value=$("backupFile").value="";
+  $("backupCreateMsg").textContent="";
+  resetBackupPreview();
+}
+async function enterBackup(){
+  var epoch=++backupState.epoch;
+  backupState.allowed=false;
+  $("backupControls").disabled=true;
+  $("backupStatus").textContent="正在检查备份权限…";
+  try{
+    var status=await api("./api/backup/status",{cache:"no-store"});
+    if(epoch!==backupState.epoch) return;
+    backupState.allowed=status.allowed===true;
+    $("backupStatus").textContent=backupState.allowed?"":(status.reason||"当前账户不可备份或恢复。");
+    var allowedScopes=status.scopes||[];
+    Array.from($("backupScope").options).forEach(function(option){option.disabled=!allowedScopes.includes(option.value);});
+    if(!allowedScopes.includes($("backupScope").value)) $("backupScope").value="data";
+    backupSyncScope();
+    $("backupControls").disabled=!backupState.allowed||backupState.busy;
+  }catch(e){if(epoch===backupState.epoch) $("backupStatus").textContent="无法检查备份权限："+e.message;}
+}
+function beginBackup(){
+  if(!backupState.allowed||backupState.busy) return false;
+  backupState.busy=true;
+  $("backupControls").disabled=true;
+  return true;
+}
+function finishBackup(){
+  backupState.busy=false;
+  $("backupControls").disabled=!backupState.allowed;
+}
+function backupSyncScope(){
+  var scope=$("backupScope").value;
+  $("backupCredentials").disabled=scope==="data";
+  if(scope==="data") $("backupCredentials").checked=false;
+}
+backupSyncScope();
+$("backupScope").addEventListener("change",function(){
+  backupSyncScope();
+});
+$("backupCreate").addEventListener("click",async function(){
+  var password=$("backupPassword").value, credentials=$("backupCredentials").checked;
+  if(credentials&&!password){$("backupCreateMsg").textContent="包含凭据时必须设置加密口令。";$("backupPassword").focus();return;}
+  if(!beginBackup()) return;
+  $("backupPassword").value="";
+  var epoch=backupState.epoch;
+  $("backupCreateMsg").textContent="正在打包…";
+  try{
+    var r=await fetch("./api/backup/create",{method:"POST",redirect:"error",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({scope:$("backupScope").value,credentials:credentials,password:password})});
+    if(!r.ok){var err=await r.json();throw new Error(err.error||("HTTP "+r.status));}
+    var blob=await r.blob();
+    if(epoch!==backupState.epoch) return;
+    var url=URL.createObjectURL(blob), a=document.createElement("a");
+    var filename=/filename="?([\w.\-]+)"?/i.exec(r.headers.get("Content-Disposition")||"");
+    a.href=url;a.download=filename?filename[1]:"gaze-backup.gazebak";
+    document.body.appendChild(a);a.click();a.remove();
+    setTimeout(function(){URL.revokeObjectURL(url);},30000);
+    $("backupCreateMsg").textContent="已开始下载，请妥善保管备份文件。";
+  }catch(e){if(epoch===backupState.epoch) $("backupCreateMsg").textContent="创建失败："+backupError(e,password);}
+  finally{finishBackup();}
+});
+function backupError(e,password){
+  var msg=String(e.message||"请求失败");
+  if(e instanceof URIError) return "口令包含无法编码的字符。";
+  if(password){
+    var encoded;
+    try{encoded=encodeURIComponent(password);}catch(ignore){}
+    if(msg.includes(password)||(encoded&&msg.includes(encoded))) return "请检查备份口令。";
+  }
+  return msg;
+}
+$("backupFile").addEventListener("change",function(){$("backupUnlock").value="";resetBackupPreview();});
+$("backupUnlock").addEventListener("input",resetBackupPreview);
+$("backupInspect").addEventListener("click",async function(){
+  resetBackupPreview();
+  var file=$("backupFile").files[0],password=$("backupUnlock").value;
+  if(!file){$("backupInspectMsg").textContent="请先选择备份文件。";return;}
+  if(!beginBackup()) return;
+  var epoch=backupState.epoch;
+  $("backupUnlock").value="";
+  $("backupInspectMsg").textContent="正在上传并校验备份…";
+  try{
+    var result=await api("./api/backup/preview",{method:"POST",redirect:"error",headers:{"Content-Type":"application/octet-stream",
+      "X-Gaze-Backup-Password":encodeURIComponent(password)},body:file});
+    if(epoch!==backupState.epoch) return;
+    var m=result.manifest;
+    if(!m||!["data","settings","all"].includes(m.scope)||!result.token) throw new Error("预览响应无效");
+    $("backupScopeText").textContent=backupScopes[m.scope];
+    $("backupCreated").textContent=m.created_at||"未知";
+    $("backupVersion").textContent=m.app_version||"未知";
+    $("backupEncrypted").textContent=m.encrypted?"已加密":"未加密";
+    $("backupHasCredentials").textContent=m.credentials?"是":"否";
+    var available=result.restorable_parts||[];
+    var hasData=available.some(function(part){return ["database","cache","exports"].includes(part);});
+    var hasSettings=available.includes("settings");
+    $("backupDataPart").checked=hasData;$("backupDataPart").disabled=!hasData;
+    $("backupSettingsPart").checked=hasSettings;$("backupSettingsPart").disabled=!hasSettings;
+    backupState.token=result.token;
+    $("backupPreview").hidden=false;$("backupInspectMsg").textContent="校验完成；尚未恢复。";
+  }catch(e){if(epoch===backupState.epoch) $("backupInspectMsg").textContent="预览失败："+backupError(e,password);}
+  finally{finishBackup();}
+});
+function backupSelectedParts(){
+  var parts=[];
+  if($("backupDataPart").checked&&!$("backupDataPart").disabled) parts.push("data");
+  if($("backupSettingsPart").checked&&!$("backupSettingsPart").disabled) parts.push("settings");
+  return parts;
+}
+$("backupRestore").addEventListener("click",function(){
+  var dialog=$("backupConfirmDialog");
+  if(dialog.open||!backupState.token||!backupState.allowed||backupState.busy) return;
+  var parts=backupSelectedParts();
+  if(!parts.length){$("backupInspectMsg").textContent="请至少选择一项要恢复的内容。";return;}
+  var names=parts.map(function(p){return backupScopes[p];}).join("和");
+  $("backupConfirmText").textContent="恢复会用此备份覆盖当前的"+names+"。";
+  dialog.showModal();
+});
+$("backupConfirmCancel").addEventListener("click",function(){$("backupConfirmDialog").close();});
+$("backupConfirmApply").addEventListener("click",async function(){
+  if(!$("backupConfirmDialog").open||!backupState.token) return;
+  var parts=backupSelectedParts();
+  if(!parts.length||!beginBackup()) return;
+  var names=parts.map(function(p){return backupScopes[p];}).join("和");
+  var token=backupState.token;
+  resetBackupPreview();
+  $("backupInspectMsg").textContent="正在恢复，请勿关闭页面…";
+  try{
+    var r=await api("./api/backup/restore",{method:"POST",redirect:"error",headers:{"Content-Type":"application/json"},body:JSON.stringify({token:token,parts:parts})});
+    if(r.ok!==true) throw new Error("未收到恢复成功确认");
+    $("backupInspectMsg").textContent="已恢复："+names+"。";
+    $("backupFile").value="";
+    toast("恢复完成");loadState();
+  }catch(e){$("backupInspectMsg").textContent="恢复未确认："+e.message+"。请检查当前内容，重新预览后再试。";}
+  finally{finishBackup();}
+});
+
+$("setTabs").addEventListener("click",function(e){
+  var b=e.target.closest(".set-tab");
+  if(!b) return;
+  var k=b.getAttribute("data-stab");
+  if(b.classList.contains("on")) return;
+  document.querySelector(".set-savebar").hidden=k==="backup";
+  if(k==="backup") enterBackup(); else leaveBackup();
+  document.querySelectorAll("#setTabs .set-tab").forEach(function(el){
+    el.classList.toggle("on", el===b);
+  });
+  document.querySelectorAll("#view-settings .set-group").forEach(function(el){
+    el.classList.toggle("on", el.getAttribute("data-sgroup")===k);
+  });
+});
+
+function shiftDay(day,delta){
+  return new Date(Date.parse(day)+delta*86400000).toISOString().slice(0,10);
+}
+function openBatch(date){
+  var base=date||currentDate()||S.today;
+  if(!base || !(S.today) || base>S.today){toast("暂未取得可用日期，请刷新后重试");return;}
+  RP.clicks=[base];
+  $("dayPop").hidden=true;
+  $("batchHint").textContent="";
+  $("batchModal").classList.add("on");
+  rpOpen();
+}
+$("btnBatch").addEventListener("click",function(e){e.stopPropagation();openBatch();});
+document.addEventListener("click",function(e){
+  if(e.target.closest("#btnFetchThis")){e.stopImmediatePropagation();openBatch();}
+},true);
+
+/* 主题筛选：点标签就地切换，不重绘整页、不改变滚动位置 */
+document.addEventListener("click", function (e) {
+  var chip = e.target.closest && e.target.closest("[data-fd],[data-ft]");
+  var sec = document.getElementById("itemsSec");
+  if (!chip || !sec || !sec.contains(chip)) return;
+  if (chip.closest(".item-actions") || chip.closest("a")) return;
+  e.preventDefault();
+  if (chip.hasAttribute("data-fd")) S.filter.domain = chip.getAttribute("data-fd");
+  if (chip.hasAttribute("data-ft")) S.filter.topic = chip.getAttribute("data-ft");
+
+  // 以筛选栏为锚点：内容高度变化时不移动视觉位置；
+  // 若文档变短导致滚动被夹住，则把筛选栏贴到视口顶部，至少让用户看到结果开头。
+  var barBefore = sec.querySelector(".filterbar");
+  var prevTop = barBefore ? barBefore.getBoundingClientRect().top : null;
+  var prevY = window.scrollY;
+  sec.innerHTML = itemsSectionHtml(S.digest || {});
+  var barAfter = sec.querySelector(".filterbar");
+  if (prevTop !== null && barAfter) {
+    var delta = barAfter.getBoundingClientRect().top - prevTop;
+    if (Math.abs(delta) > 1) window.scrollBy(0, delta);
+  } else if (Math.abs(window.scrollY - prevY) > 1) {
+    window.scrollTo(0, prevY);
+  }
+  if (Math.abs(window.scrollY - prevY) > 1) {
+    var bar = sec.querySelector(".filterbar") || sec;
+    window.scrollTo(0, Math.max(0, window.scrollY + bar.getBoundingClientRect().top - 12));
+  }
+});
+
+
+$("batchClose").addEventListener("click",function(){
+  $("batchModal").classList.remove("on");
+});
+$("batchModal").addEventListener("click",function(e){
+  if(e.target===this) this.classList.remove("on");
+});
+$("btnBatchStart").addEventListener("click",function(){
+  var from=$("batchFrom").value, to=$("batchTo").value;
+  if(!from||!to){ $("batchHint").textContent="请填写起止日期"; return; }
+  var force=$("batchForce").checked;
+  $("btnBatchStart").disabled=true;
+  $("batchHint").textContent="已提交，运行日志见下方…";
+  api("./api/run",{method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({from:from,to:to,ingest:true,summarize:true,force:force})})
+    .then(function(r){
+      $("batchModal").classList.remove("on");
+      switchView("logs");
+      toast("任务已开始（"+r.dates.length+" 天）"+((r.skipped_future||[]).length?"；已跳过未来日期："+r.skipped_future.join("、"):""));
+      pollJob(true);
+    })
+    .catch(function(e){ $("batchHint").textContent="启动失败："+e.message; })
+    .finally(function(){ $("btnBatchStart").disabled=false; });
+});
+function applyTheme(mode){
+  if (mode === "dark") document.documentElement.setAttribute("data-theme", "dark");
+  else document.documentElement.removeAttribute("data-theme");
+  try { localStorage.setItem("gaze-theme", mode); } catch (e) {}
+  redrawChartsForTheme();
+}
+
+/* 深/浅色切换后，ECharts 用的是 canvas 里的旧配色，需要按当前页重绘一遍 */
+function redrawChartsForTheme(){
+  ecSweep();
+  var charts=EC_INSTANCES.some(function(rec){
+    return rec.chart && !rec.chart.isDisposed() && rec.el && rec.el.isConnected;
+  });
+  if(!charts) return;   /* 当前页没有图表（设置/日志页）就不重绘 */
+  try {
+    if (S.view === "trend" && typeof renderTrendBody === "function") renderTrendBody();
+    else if (S.view === "profile" && typeof renderProfile === "function") renderProfile();
+    else if (S.view === "report" && S.digest && typeof renderReport === "function") renderReport(S.digest);
+  } catch (e) {}
+}
+
+$("btnTheme").addEventListener("click",function(){
+  var cur=document.documentElement.getAttribute("data-theme");
+  var sysDark=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches;
+  var next=cur==="dark"?"light":cur==="light"?"dark":(sysDark?"light":"dark");
+  applyTheme(next); toast(next==="dark"?"已切换到深色":"已切换到浅色");
+});
+(function initTheme(){
+  var q=new URLSearchParams(location.search);
+  var forced=q.get("theme");
+  if(forced==="dark"||forced==="light"){ applyTheme(forced); return; }
+  var saved=null;
+  try{saved=localStorage.getItem("gaze-theme");}catch(e){}
+  if(saved) applyTheme(saved);
+})();
+
+/* 启动 */
+loadState();
+(function hashRoute(){
+  var h=location.hash.replace("#","");
+  if(h==="settings"||h==="trend"||h==="profile"||h==="logs") switchView(h);
+})();
+window.addEventListener("hashchange",function(){
+  var h=location.hash.replace("#","");
+  switchView((h==="settings"||h==="trend"||h==="profile"||h==="logs")?h:"report");
+});
+})();

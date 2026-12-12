@@ -1,10 +1,11 @@
 """运行日志已独立成左侧「日志」页，别再塞回日报里。"""
 
 import pathlib
+from ui_source import panel_source as _panel_source, panel_root as _panel_root
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-UI = ROOT / "gaze" / "web" / "ui.html"
-HTML = UI.read_text(encoding="utf-8")
+UI = _panel_source()
+HTML = UI
 
 
 def test_nav_has_logs_between_profile_and_settings():

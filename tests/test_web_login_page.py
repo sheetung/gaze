@@ -7,6 +7,7 @@ import pathlib
 import pytest
 
 from gaze.web import app
+from ui_source import panel_source as _panel_source, panel_root as _panel_root
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PANEL_TOKEN_ENV = "GAZE_" + "PANEL_TOKEN"
@@ -156,7 +157,7 @@ def test_basic_auth_still_works_for_scripts(cfg):
 
 
 def test_ui_shows_the_fixed_username_and_logout():
-    html = (ROOT / "gaze" / "web" / "ui.html").read_text(encoding="utf-8")
+    html = _panel_source()
     assert 'id="btnLogout"' in html
     login = (ROOT / "gaze" / "web" / "login.html").read_text(encoding="utf-8")
     assert "登录面板" in login

@@ -55,6 +55,18 @@ p,ol,figcaption {color:var(--sub)}
 [aria-pressed=true],[aria-selected=true],.tabs button:hover,.modes button:hover {color:var(--ink)!important;background:var(--line)}
 .expand {position:absolute;right:4px;color:var(--sub)}
 .shot,.shot img {display:block;width:100%;border-radius:14px;aspect-ratio:16/9;cursor:zoom-in;position:relative}
+.shot img,dialog img {transition:opacity .16s ease-out}
+.shot:has(.pending),dialog:has(.pending) {
+  background:linear-gradient(120deg,var(--card),var(--bg));
+}
+.shot:has(.pending)::after,dialog:has(.pending)::after {
+  content:"正在加载预览…";position:absolute;inset:0;display:grid;place-items:center;
+  font-size:14px;color:var(--sub);pointer-events:none;
+  animation:show-loading .15s .25s backwards;
+}
+@keyframes show-loading {from {opacity:0} to {opacity:1}}
+img.pending {opacity:0}
+dialog img.pending {width:min(96vw,167dvh);aspect-ratio:16/9}
 section[id] {max-width:1120px;width:91%;margin:130px auto}
 h2 {font-size:clamp(30px,3vw,44px);margin:0;letter-spacing:-.03em}
 h2+p {margin:8px 0 0}

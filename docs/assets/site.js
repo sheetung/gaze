@@ -1,14 +1,29 @@
 const root = document.documentElement;
 const theme = document.querySelector('#theme');
-const hero = document.querySelector('.hero img');
-const preview = document.querySelector('#preview img');
+const hero = document.querySelector('.hero .shot');
+const preview = document.querySelector('#preview .shot');
 const modes = document.querySelectorAll('[data-mode]');
 const dialog = document.querySelector('dialog');
-const large = dialog.querySelector('img');
+
+// Browsers can keep painting the previous bitmap while a new src loads.
+// A detached request can only reveal its own image, even after rapid switches.
+function setShot(container, src, alt, capture) {
+  const current = container.querySelector('img');
+  if (current.getAttribute('src') === src) return;
+  const next = new Image();
+  next.alt = alt;
+  next.dataset.capture = capture;
+  next.fetchPriority = 'high';
+  next.src = src;
+  current.replaceWith(next);
+  if (next.complete && next.naturalWidth) return;
+  next.className = 'pending';
+  const reveal = () => next.classList.remove('pending');
+  next.decode().then(reveal, reveal);
+}
 
 function showReport(mode) {
-  hero.src = './images/report-' + mode + '.png';
-  hero.alt = mode === 'dark' ? '深色观看日报' : '浅色观看日报';
+  setShot(hero, './images/report-' + mode + '.png', mode === 'dark' ? '深色观看日报' : '浅色观看日报', mode);
   modes.forEach(btn => btn.setAttribute('aria-pressed', btn.dataset.mode === mode));
 }
 
@@ -16,9 +31,7 @@ function showPreview(btn) {
   const name = btn.dataset.image;
   const themed = name === 'report' || name === 'report-items';
   const file = themed ? name + '-' + root.dataset.theme : name;
-  preview.src = './images/' + file + '.png';
-  preview.dataset.capture = themed ? root.dataset.theme : 'light';
-  preview.alt = btn.textContent;
+  setShot(preview, './images/' + file + '.png', btn.textContent, themed ? root.dataset.theme : 'light');
   document.querySelector('figcaption').textContent = btn.dataset.caption;
 }
 
@@ -79,16 +92,14 @@ theme.onclick = () => setTheme(root.dataset.theme === 'dark' ? 'light' : 'dark')
 document.querySelectorAll('.shot, .expand').forEach(btn => {
   btn.onclick = () => {
     const source = btn.closest('section').querySelector('img');
-    large.src = source.src;
-    large.dataset.capture = source.dataset.capture || root.dataset.theme;
-    large.alt = source.alt;
-    large.classList.remove('full');
+    setShot(dialog, source.getAttribute('src'), source.alt, source.dataset.capture);
+    dialog.querySelector('img').classList.remove('full');
     dialog.showModal();
     dialog.scrollTo(0, 0);
   };
 });
 dialog.onclick = event => {
-  if (event.target === large) large.classList.toggle('full');
+  if (event.target.matches('img')) event.target.classList.toggle('full');
   else dialog.close();
 };
 
@@ -155,4 +166,10 @@ function drawWaves() {
   }
 }
 syncTheme();
+window.addEventListener('load', () => {
+  if (navigator.connection?.saveData) return;
+  const alternate = new Image();
+  alternate.fetchPriority = 'low';
+  alternate.src = './images/report-' + (root.dataset.theme === 'dark' ? 'light' : 'dark') + '.png';
+});
 new ResizeObserver(drawWaves).observe(canvas);

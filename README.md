@@ -6,7 +6,7 @@
 
 单条总结 → 每日回顾 → 长期画像 · 词表自己长 · 本地运行 · 只读访问
 
-![Version](https://img.shields.io/badge/version-0.7.4-fb5c8d?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.7.5-fb5c8d?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![Deps](https://img.shields.io/badge/运行时依赖-httpx%20%2B%20cryptography%20%2B%20tzdata-fb5c8d?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-0f9d76?style=flat-square)
@@ -76,7 +76,7 @@ docker build -t gaze:local \
 
 镜像以非 root 的 `uid 10001` 运行，数据目录需要对应属主（见下）。
 
-镜像默认跟随 `ghcr.io/sheetung/gaze:latest`。要固定版本，在 `.env` 里设 `GAZE_IMAGE_TAG=v0.7.4`。
+镜像默认跟随 `ghcr.io/sheetung/gaze:latest`。要固定版本，在 `.env` 里设 `GAZE_IMAGE_TAG=v0.7.5`。
 
 > 镜像以非 root 的 `uid 10001` 运行。首次部署或从旧版本升级后，如果容器日志提示权限不足，先执行 `sudo chown -R 10001:10001 data config`；也可以在 `.env` 里用 `GAZE_UID` / `GAZE_GID` 改成宿主机当前用户。
 

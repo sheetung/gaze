@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'docs/**'
+      - 'pyproject.toml'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -25,6 +26,26 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+      - name: Sync homepage badge with project version
+        shell: python
+        run: |
+          import re
+          import tomllib
+          from pathlib import Path
+
+          version = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+          if not re.fullmatch(r"[0-9]+[A-Za-z0-9.+!-]*", version):
+              raise ValueError(f"Invalid project version: {version}")
+          page = Path("docs/index.html")
+          html, count = re.subn(
+              r'(<a id="project-version"[^>]*>)[^<]*(</a>)',
+              rf"\g<1>v{version}\g<2>",
+              page.read_text(encoding="utf-8"),
+          )
+          if count != 1:
+              raise ValueError(f"Expected one version badge, found {count}")
+          page.write_text(html, encoding="utf-8")
+          print(f"Pages version: v{version}")
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

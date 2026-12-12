@@ -201,3 +201,26 @@ def test_fetch_thumb_prefers_https_for_http_cover_urls(monkeypatch):
     data = app._fetch_thumb("http://i0.hdslb.com/bfs/archive/a.jpg")
     assert data == b"\xff\xd8\xff\xe0ok"
     assert seen == ["https://i0.hdslb.com/bfs/archive/a.jpg"]
+
+
+def test_thumb_target_safe_allows_fake_ip_for_bilibili_host_but_blocks_lan(monkeypatch):
+    import socket
+
+    def fake_dns(ip_str):
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [
+            (socket.AF_INET6 if ":" in ip_str else socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip_str, 80)),
+        ])
+
+    fake_dns("198.18.0.42")
+    assert app._thumb_target_safe("https://i0.hdslb.com/bfs/archive/a.jpg") is True
+
+    for blocked in ("192.168.31.200", "10.0.0.1", "127.0.0.1", "169.254.169.254", "::ffff:192.168.1.1"):
+        fake_dns(blocked)
+        assert app._thumb_target_safe("https://i0.hdslb.com/bfs/archive/a.jpg") is False
+
+
+def test_thumb_ssl_context_loads_certifi_bundle():
+    import ssl
+
+    ctx = app._thumb_ssl_context()
+    assert isinstance(ctx, ssl.SSLContext)

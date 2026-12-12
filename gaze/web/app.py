@@ -17,13 +17,16 @@ import gzip
 import hashlib
 import binascii
 import hmac
+import ipaddress
 import json
 import os
 import mimetypes
 import signal
 import socket
 import socketserver
+import ssl
 import stat
+import sys
 import threading
 import time
 import traceback
@@ -462,12 +465,43 @@ def _thumb_cache_path(cache_dir: Path, url: str) -> Path:
     return cache_dir / "covers" / f"thumb-{digest}.img"
 
 
+_FAKE_IP_NET = ipaddress.ip_network("198.18.0.0/15")
+_THUMB_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+)
+
+
+def _ip_allowed_for_thumb(addr: str) -> bool:
+    """拒绝内网/回环/保留地址，仅对已通过 B 站白名单的域名放行透明代理 Fake-IP 段。"""
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv4Address) and ip in _FAKE_IP_NET:
+        return True
+    if (ip.is_private or ip.is_loopback or ip.is_link_local
+            or ip.is_reserved or ip.is_multicast or ip.is_unspecified):
+        return False
+    return True
+
+
+def _thumb_ssl_context() -> ssl.SSLContext:
+    """优先使用 certifi CA 束，避免 fnOS 独立 python312 缺系统根证书导致握手失败。"""
+    try:
+        import certifi
+
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
+
+
 def _thumb_target_safe(url: str) -> bool:
     """解析后的主机必须仍是 B 站图床，且不能落在内网/回环/元数据地址。"""
     if not _thumb_url_allowed(url):
         return False
-    import ipaddress
-    import socket
 
     host = urllib.parse.urlsplit(url).hostname or ""
     try:
@@ -476,11 +510,7 @@ def _thumb_target_safe(url: str) -> bool:
         return False
     for info in infos:
         addr = info[4][0].split("%", 1)[0]
-        try:
-            ip = ipaddress.ip_address(addr)
-        except ValueError:
-            return False
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+        if not _ip_allowed_for_thumb(addr):
             return False
     return True
 
@@ -511,24 +541,34 @@ def _fetch_thumb(url: str) -> bytes | None:
     请求引到内网或云元数据地址上；遇到 http:// 封面优先直连 https:// 避免 301。
     """
     candidates = [f"https://{url[7:]}", url] if url.lower().startswith("http://") else [url]
-    opener = urllib.request.build_opener(_NoRedirect)
+    opener = urllib.request.build_opener(
+        _NoRedirect,
+        urllib.request.HTTPSHandler(context=_thumb_ssl_context()),
+    )
+    last_reason = ""
     for candidate in candidates:
         if not _thumb_target_safe(candidate):
+            last_reason = "unsafe-ip"
             continue
         req = urllib.request.Request(candidate, headers={
-            "User-Agent": "Mozilla/5.0 (compatible; gaze/1.0)",
+            "User-Agent": _THUMB_USER_AGENT,
             "Referer": "https://www.bilibili.com/",
             "Accept": "image/avif,image/webp,image/png,image/jpeg,*/*;q=0.8",
         })
         try:
             with opener.open(req, timeout=12) as resp:
                 if resp.status != 200 or not _thumb_target_safe(resp.geturl()):
+                    last_reason = f"status-{resp.status}"
                     continue
                 data = resp.read(THUMB_MAX_BYTES + 1)
-        except Exception:
+        except Exception as exc:
+            last_reason = type(exc).__name__
             continue
         if data and len(data) <= THUMB_MAX_BYTES:
             return data
+        last_reason = "empty-or-too-large"
+    host = urllib.parse.urlsplit(url).hostname or "-"
+    print(f"[WARN] /thumb 拉取失败 host={host} reason={last_reason or 'unknown'}", file=sys.stderr, flush=True)
     return None
 
 

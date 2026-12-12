@@ -6,7 +6,7 @@
 
 单条总结 → 每日回顾 → 长期画像 · 词表自己长 · 本地运行 · 只读访问
 
-![Version](https://img.shields.io/badge/version-0.7.2-fb5c8d?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.7.3-fb5c8d?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![Deps](https://img.shields.io/badge/运行时依赖-httpx%20%2B%20cryptography%20%2B%20tzdata-fb5c8d?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-0f9d76?style=flat-square)
@@ -76,7 +76,7 @@ docker build -t gaze:local \
 
 镜像以非 root 的 `uid 10001` 运行，数据目录需要对应属主（见下）。
 
-镜像默认跟随 `ghcr.io/sheetung/gaze:latest`。要固定版本，在 `.env` 里设 `GAZE_IMAGE_TAG=v0.7.2`。
+镜像默认跟随 `ghcr.io/sheetung/gaze:latest`。要固定版本，在 `.env` 里设 `GAZE_IMAGE_TAG=v0.7.3`。
 
 > 镜像以非 root 的 `uid 10001` 运行。首次部署或从旧版本升级后，如果容器日志提示权限不足，先执行 `sudo chown -R 10001:10001 data config`；也可以在 `.env` 里用 `GAZE_UID` / `GAZE_GID` 改成宿主机当前用户。
 
@@ -114,7 +114,7 @@ docker compose logs -f --tail=100 gaze
 | 想做什么 | 该执行 |
 | --- | --- |
 | 升级到新版本 | `docker compose pull && docker compose up -d` |
-| 固定到某个版本 | `.env` 里设 `GAZE_IMAGE_TAG=v0.7.2`，再同上 |
+| 固定到某个版本 | `.env` 里设 `GAZE_IMAGE_TAG=v0.7.3`，再同上 |
 | 改了 compose（端口、挂载、环境变量） | `docker compose up -d` |
 | 只想重启 | `docker compose restart gaze` |
 
@@ -131,7 +131,7 @@ docker compose logs -f --tail=100 gaze
 
 ### 飞牛 fnOS
 
-在应用中心手动安装 `.fpk`，授权后用日常账号从飞牛桌面直接打开「观己」。应用复用飞牛的访问地址和登录状态，不需要单独映射端口。见 [fnOS 安装说明](fnos/README.md)。
+在应用中心手动安装 `.fpk`，授权后用日常账号从飞牛桌面直接打开「观己」。应用中心卡片的「开发者」处也可以直接点到[产品主页](https://sheetung.github.io/gaze/)（介绍、截图与安装说明）。应用复用飞牛的访问地址和登录状态，不需要单独映射端口。见 [fnOS 安装说明](fnos/README.md)。
 
 ### 本地运行
 

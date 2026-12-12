@@ -44,6 +44,8 @@ python fnos/release.py --fnpack /path/to/fnpack --key /private/developer.key --c
 
 脚本准备源码与依赖、同步 manifest 版本并调用 fnpack。本包是源码直跑，不使用容器镜像。
 
+应用中心的「开发者」信息来自 manifest：`maintainer_url` 指向产品主页 `https://sheetung.github.io/gaze/`（可点击打开介绍、截图与安装说明），`distributor_url` 指向源码仓库。
+
 ### CI 为什么不签名
 
 公开仓库的工作流不接触签名私钥，只用 `fnpack build --nosign` 生成供手动安装测试的包。正式签名由发布者在可信环境完成；如已准备好代码与依赖，也可直接运行 `fnpack build --key /private/developer.key --cert /private/developer.crt --directory fnos/fnos-app`。

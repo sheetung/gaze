@@ -4,7 +4,7 @@
 检查三件事：
 1. 敏感路径（config.toml / data / .work）没有被 git 跟踪；
 2. 已跟踪的文本文件里没有 SESSDATA、API Key 之类的凭据；
-3. 已跟踪的文本文件里没有真实 bvid（演示数据用 ``BV1demo`` 前缀，会被放行）。
+3. 已跟踪的文本文件里没有真实 bvid（演示/测试数据用 ``BV1demo`` / ``BV1test`` 前缀，会被放行）。
 
 用法：
     python scripts/check_privacy.py
@@ -31,8 +31,8 @@ SECRET_PATTERNS = [
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "AWS Access Key"),
 ]
 
-# 真实 bvid 形态：BV1 + 9 位字母数字；演示数据统一用 BV1demo 前缀
-BV_PATTERN = re.compile(r"\bBV1(?!demo)[0-9A-Za-z]{9}\b")
+# 真实 bvid 形态：BV1 + 9 位字母数字；测试/演示数据统一用 BV1demo / BV1test 前缀
+BV_PATTERN = re.compile(r"\bBV1(?!demo|test)[0-9A-Za-z]{9}\b")
 
 TEXT_SUFFIX = {".py", ".md", ".toml", ".html", ".txt", ".yml", ".yaml", ".json", ".cfg", ""}
 

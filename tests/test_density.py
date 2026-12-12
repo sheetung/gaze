@@ -78,7 +78,7 @@ def test_summarizer_attaches_hybrid_density_and_breakdown():
 
     llm = _StubLLM()
     tr = Transcript(
-        bvid="BV1xx411c7mD",
+        bvid="BV1demo411c7m",
         source="cc",
         text="详细讲解 Python 3.13 asyncio 性能优化原理与 40% 吞吐提升测试结果，包含完整 benchmark 参数。" * 2,
         coverage=0.9,

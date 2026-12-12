@@ -84,7 +84,7 @@ def test_short_transcript_inlines_timestamps_without_duplicate_timeline():
         {"start": 65.0, "end": 90.0, "text": seg3},
     ]
     tr = Transcript(
-        bvid="BV1xx411c7mD",
+        bvid="BV1demo411c7m",
         source="cc",
         text=f"{seg1}{seg2}{seg3}",
         segments=segments,
@@ -155,7 +155,7 @@ def test_inline_taxonomy_skips_second_tagging_llm_call(tmp_path):
     store.upsert_events(
         [
             WatchEvent(
-                bvid="BV1ab411c7mD",
+                bvid="BV1demo0001",
                 aid=1001,
                 title="Python 性能优化实战",
                 up_name="测试UP",
@@ -170,7 +170,7 @@ def test_inline_taxonomy_skips_second_tagging_llm_call(tmp_path):
         ]
     )
     store.save_transcript(
-        "BV1ab411c7mD",
+        "BV1demo0001",
         source="cc",
         language="zh",
         text="这是一段足够长的字幕正文" * 20,
@@ -209,7 +209,7 @@ def test_inline_taxonomy_skips_second_tagging_llm_call(tmp_path):
 
     assert summary.processed == 1
     assert len(llm.calls) == 1  # 总结 + 打标一次完成，不再发第 2 次请求
-    saved_tags = store.get_video_tags("BV1ab411c7mD")
+    saved_tags = store.get_video_tags("BV1demo0001")
     assert saved_tags is not None
     assert saved_tags["domain"] == "dev"
     assert saved_tags["intent"] == "learn"
@@ -228,7 +228,7 @@ def test_skip_watched_under_sec_skips_short_watch_but_keeps_unknown(tmp_path):
     store.upsert_events(
         [
             WatchEvent(
-                bvid="BV1short00001",
+                bvid="BV1demo0003",
                 aid=1,
                 title="长视频但只看8秒划走",
                 up_name="UP1",
@@ -241,7 +241,7 @@ def test_skip_watched_under_sec_skips_short_watch_but_keeps_unknown(tmp_path):
                 progress=8,
             ),
             WatchEvent(
-                bvid="BV1unkn000002",
+                bvid="BV1demo0004",
                 aid=2,
                 title="观看时长未知的视频",
                 up_name="UP2",
@@ -288,5 +288,5 @@ def test_skip_watched_under_sec_skips_short_watch_but_keeps_unknown(tmp_path):
     assert summary.processed == 1
     assert len(llm.calls) == 1
     assert llm.calls[0]["max_tokens"] == 800
-    assert store.get_video_digest("BV1short00001") is None
-    assert store.get_video_digest("BV1unkn000002") is not None
+    assert store.get_video_digest("BV1demo0003") is None
+    assert store.get_video_digest("BV1demo0004") is not None

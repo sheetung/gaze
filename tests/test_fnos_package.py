@@ -60,3 +60,15 @@ def test_health_probe_checks_http_and_json(code, body, expected):
                 os.unlink(path)
         assert requests and requests[0].startswith(b'GET /app/com-gaze/healthz ')
         assert result.returncode == expected
+
+
+def test_developer_link_points_to_the_product_homepage():
+    """应用中心「开发者」里的链接要能点开，指向产品主页而不是仓库根。"""
+    fields = {}
+    for line in (PKG / "manifest").read_text(encoding="utf-8").splitlines():
+        if "=" in line:
+            key, _, value = line.partition("=")
+            fields[key.strip()] = value.strip()
+    assert fields["maintainer"] == "sheetung"
+    assert fields["maintainer_url"] == "https://sheetung.github.io/gaze/"
+    assert fields["distributor_url"] == "https://github.com/sheetung/gaze"

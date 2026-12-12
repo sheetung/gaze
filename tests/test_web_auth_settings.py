@@ -95,7 +95,10 @@ def test_auth_is_off_by_default(cfg):
 def test_enabling_auth_requires_a_long_enough_password(cfg):
     code, payload = _post("/api/config", {"web": {"auth_enabled": True, "auth_password": "123"}})
     assert code == 400
-    assert "至少 6 位" in payload["error"]
+    assert "至少 10 位" in payload["error"]
+    # 9 位仍然太短（边界值），10 位才允许
+    assert _post("/api/config", {"web": {"auth_enabled": True, "auth_password": "123456789"}})[0] == 400
+    assert _post("/api/config", {"web": {"auth_enabled": True, "auth_password": "1234567890"}})[0] == 200
 
 
 def test_enabling_auth_stores_a_salted_hash_not_the_password(cfg):

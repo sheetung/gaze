@@ -109,7 +109,8 @@ def main() -> int:
     subprocess.run(cmd, check=True, cwd=str(REPO))
 
     # 3) 校验产物
-    fpks = sorted(REPO.glob("*.fpk"))
+    # 取最新生成的那个：按名字排序在有历史包时会挑到旧版本
+    fpks = sorted(REPO.glob("*.fpk"), key=lambda path: path.stat().st_mtime, reverse=True)
     if not fpks:
         raise SystemExit("没有找到生成的 .fpk")
     fpk = fpks[0]

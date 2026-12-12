@@ -5,6 +5,7 @@
 """
 
 import pathlib
+import re
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PANEL = (ROOT / "gaze" / "web" / "ui.html").read_text(encoding="utf-8")
@@ -54,16 +55,20 @@ def test_scrollbar_is_thin_with_transparent_track():
 
 def test_dark_theme_uses_a_light_thumb():
     for name, text in SURFACES:
-        # 深色根的 --sb-thumb 必须是浅色系（241,245,249）。
+        # 深色根必须「深底浅条」：--sb-thumb 要用浅色系（白色系高亮），且来自 token。
         # 面板/登录页用 data-theme，导出日报用 prefers-color-scheme。
         for sel in ('html[data-theme="dark"]', "@media (prefers-color-scheme: dark)"):
             if sel in text:
                 dark_block = text[text.index(sel):]
                 dark_block = dark_block[: dark_block.index("}")]
-                assert "241,245,249" in dark_block, f"{name} 深色滚动条应为浅色"
                 break
         else:
             raise AssertionError(f"{name} 找不到深色定义")
+        m = re.search(r"--sb-thumb:\s*([^;]+);", dark_block)
+        assert m, f"{name} 深色缺少 --sb-thumb token"
+        val = m.group(1).strip()
+        assert "255,255,255" in val or "241,245,249" in val, \
+            f"{name} 深色滚动条应为浅色 token（白色系高亮），实际 {val}"
 
 
 def test_html_has_background_to_avoid_white_gutter():

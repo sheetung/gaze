@@ -336,6 +336,41 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 PBKDF2_ROUNDS = 200_000
+MAX_JSON_BYTES = 1024 * 1024          # 未鉴权请求体上限，防内存打满
+CLIENT_TIMEOUT_SEC = 30              # 慢连接不能无限占着线程
+LOGIN_WINDOW_SEC = 60
+LOGIN_MAX_FAILURES = 5
+PBKDF2_SEMAPHORE = threading.BoundedSemaphore(2)
+_LOGIN_FAILURES: dict[str, list[float]] = {}
+_LOGIN_LOCK = threading.Lock()
+
+
+class PayloadTooLarge(Exception):
+    """请求体超过 MAX_JSON_BYTES，映射为 413。"""
+
+
+def _login_blocked(key: str) -> int:
+    """滑动窗口限流：窗口内失败次数过多返回需要等待的秒数，0 表示放行。"""
+    now = time.monotonic()
+    with _LOGIN_LOCK:
+        hits = [stamp for stamp in _LOGIN_FAILURES.get(key, []) if now - stamp < LOGIN_WINDOW_SEC]
+        _LOGIN_FAILURES[key] = hits
+    if len(hits) < LOGIN_MAX_FAILURES:
+        return 0
+    return max(1, int(LOGIN_WINDOW_SEC - (now - hits[0])))
+
+
+def _record_login_failure(key: str) -> None:
+    now = time.monotonic()
+    with _LOGIN_LOCK:
+        hits = [stamp for stamp in _LOGIN_FAILURES.get(key, []) if now - stamp < LOGIN_WINDOW_SEC]
+        hits.append(now)
+        _LOGIN_FAILURES[key] = hits[-LOGIN_MAX_FAILURES * 2:]
+
+
+def _clear_login_failures(key: str) -> None:
+    with _LOGIN_LOCK:
+        _LOGIN_FAILURES.pop(key, None)
 
 
 THUMB_HOST_SUFFIXES = (".hdslb.com", ".bilibili.com", ".bilivideo.com", ".biliimg.com")
@@ -363,16 +398,46 @@ def _thumb_cache_path(cache_dir: Path, url: str) -> Path:
     return cache_dir / "covers" / f"thumb-{digest}.img"
 
 
+def _thumb_target_safe(url: str) -> bool:
+    """解析后的主机必须仍是 B 站图床，且不能落在内网/回环/元数据地址。"""
+    if not _thumb_url_allowed(url):
+        return False
+    import ipaddress
+    import socket
+
+    host = urllib.parse.urlsplit(url).hostname or ""
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        return False
+    for info in infos:
+        addr = info[4][0].split("%", 1)[0]
+        try:
+            ip = ipaddress.ip_address(addr)
+        except ValueError:
+            return False
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+            return False
+    return True
+
+
 def _fetch_thumb(url: str) -> bytes | None:
-    """同步拉取封面；失败返回 None（前端会退回占位）。"""
+    """同步拉取封面；失败返回 None（前端会退回占位）。
+
+    只允许 B 站图床，且禁止跟随 30x 跳转——否则一个被劫持的图床域名就能把
+    请求引到内网或云元数据地址上。
+    """
+    if not _thumb_target_safe(url):
+        return None
     req = urllib.request.Request(url, headers={
         "User-Agent": "Mozilla/5.0 (compatible; gaze/1.0)",
         "Referer": "https://www.bilibili.com/",
         "Accept": "image/avif,image/webp,image/png,image/jpeg,*/*;q=0.8",
     })
+    opener = urllib.request.build_opener(_NoRedirect)
     try:
-        with urllib.request.urlopen(req, timeout=12) as resp:
-            if resp.status != 200:
+        with opener.open(req, timeout=12) as resp:
+            if resp.status != 200 or not _thumb_target_safe(resp.geturl()):
                 return None
             data = resp.read(THUMB_MAX_BYTES + 1)
     except Exception:
@@ -451,8 +516,10 @@ def _session_value() -> str:
     """
     auth = _web_auth_settings()
     material = f"{auth.get('auth_salt', '')}:{auth.get('auth_hash', '')}:{auth.get('auth_epoch', 0)}"
-    return hmac.new(_session_secret().encode("utf-8"),
-                    material.encode("utf-8"), hashlib.sha256).hexdigest()
+    expires = int(time.time()) + SESSION_DAYS * 86400
+    mac = hmac.new(_session_secret().encode("utf-8"),
+                   f"{material}|{expires}".encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{expires}.{mac}"
 
 
 def _session_valid(headers: Any) -> bool:
@@ -461,8 +528,19 @@ def _session_valid(headers: Any) -> bool:
     raw = headers.get("Cookie") or ""
     for part in raw.split(";"):
         name, _, value = part.strip().partition("=")
-        if name == SESSION_COOKIE and value:
-            return hmac.compare_digest(value, _session_value())
+        if name != SESSION_COOKIE or not value:
+            continue
+        candidate = value.strip('"')
+        expires_text, _, mac = candidate.partition(".")
+        try:
+            expires = int(expires_text)
+        except ValueError:
+            return False
+        # 服务端也要判断过期，不能只依赖浏览器丢弃 cookie
+        if expires <= int(time.time()) or not mac:
+            return False
+        expected = _session_value()
+        return hmac.compare_digest(f"{expires}.{mac}", expected)
     return False
 
 
@@ -650,8 +728,16 @@ def _write_config(raw: dict[str, Any]) -> None:
 
     temp = path.with_name(path.name + ".tmp")
     try:
-        temp.write_text(text, encoding="utf-8")
+        # 配置里有 Cookie 与 API Key，别让同机其他用户读到
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
         os.replace(temp, path)
+        if path.exists():
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                pass
         return
     except OSError:
         # bind mount 的文件不能被 rename 覆盖（EBUSY），退回就地写
@@ -675,9 +761,9 @@ def _apply_auth(web: dict[str, Any], raw: dict[str, Any]) -> None:
         section.pop("auth_hash", None)
         section.pop("auth_salt", None)
         return
-    if len(password) < 6:
+    if len(password) < 10:
         if not (section.get("auth_enabled") and section.get("auth_hash")):
-            raise ConfigError("启用口令时，请设置至少 6 位的新口令")
+            raise ConfigError("启用口令时，请设置至少 10 位的新口令")
         section["auth_enabled"] = True
         return
     salt, digest = _hash_password(password)
@@ -1364,14 +1450,33 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"{}")
             self.close_connection = True
             return
+        client = self._client_key()
+        wait = _login_blocked(client)
+        if wait:
+            self.send_response(429)
+            self.send_header("Retry-After", str(wait))
+            payload = json.dumps({"ok": False, "error": f"尝试过于频繁，请 {wait} 秒后再试"},
+                                 ensure_ascii=False).encode("utf-8")
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(payload)
+            self.close_connection = True
+            return
         body = self._read_json()
         password = str(body.get("password") or "")
         if not _panel_auth_required():
             self._json({"ok": True, "auth_required": False})
             return
-        if not _check_password(password):
+        # PBKDF2 很贵：限并发，避免并发请求把 CPU 打满
+        with PBKDF2_SEMAPHORE:
+            ok = _check_password(password)
+        if not ok:
+            _record_login_failure(client)
             self._error("口令不正确", 401)
             return
+        _clear_login_failures(client)
         cookie = (f"{SESSION_COOKIE}={_session_value()}; Path=/; "
                   f"Max-Age={SESSION_DAYS * 86400}; HttpOnly; SameSite=Lax")
         payload = json.dumps({"ok": True}, ensure_ascii=False).encode("utf-8")
@@ -1384,11 +1489,27 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
         self.close_connection = True
 
+    timeout = CLIENT_TIMEOUT_SEC  # 慢速/挂起连接最多占线程 30 秒
+
+    def _client_key(self) -> str:
+        peer = getattr(self, "client_address", None) or ("",)
+        return str(peer[0])
+
     def _read_json(self) -> dict[str, Any]:
-        length = int(self.headers.get("Content-Length") or 0)
+        raw_length = self.headers.get("Content-Length")
+        try:
+            length = int(raw_length or 0)
+        except ValueError:
+            raise ConfigError("请求体长度无效") from None
+        if length < 0:
+            raise ConfigError("请求体长度无效")
+        if length > MAX_JSON_BYTES:
+            raise PayloadTooLarge("请求体过大")
         if not length:
             return {}
         raw = self.rfile.read(length)
+        if len(raw) != length:
+            raise ConfigError("请求体不完整")
         try:
             body = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
@@ -1642,7 +1763,18 @@ class Handler(BaseHTTPRequestHandler):
                 self._error("登录与退出由 fnOS 管理", 405)
                 return
         elif path in ("/api/login", "/api/logout"):
-            self._handle_session(path)
+            content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+            if content_type != "application/json":
+                # 跨站表单发不出 application/json，这一条就足以挡掉 CSRF；
+                # 同时不清除 Origin 校验，避免再次误伤飞牛 App 的内嵌 WebView。
+                self._error("仅接受 application/json 请求", 415)
+                return
+            try:
+                self._handle_session(path)
+            except PayloadTooLarge:
+                self._error("请求体过大", 413)
+            except ConfigError as exc:
+                self._error(str(exc), 400)
             return
         elif not _panel_authorized(self.headers):
             self._error("未登录", 401)
@@ -1817,6 +1949,8 @@ class Handler(BaseHTTPRequestHandler):
                             "skipped_future": skipped, "default_date": defaulted})
                 return
             self._error("未找到", 404)
+        except PayloadTooLarge:
+            self._error("请求体过大", 413)
         except ConfigError as exc:
             self._error(str(exc), 400)
         except Exception as exc:  # pragma: no cover

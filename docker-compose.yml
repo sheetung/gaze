@@ -6,6 +6,10 @@ services:
     # 不需要本地构建：docker compose up -d 会直接拉这个镜像。
     # 要自己改代码构建，用 docker-compose.build.yml（见 README「本地构建镜像」）。
     container_name: gaze
+    # 镜像以非 root 的 uid 10001 运行。宿主机 ./data 与 ./config 的属主必须是
+    # 这个 uid，否则容器写不进去：先 chown -R 10001:10001 data config，
+    # 或者在这里把 GAZE_UID/GAZE_GID 改成宿主机实际 uid/gid。
+    user: "${GAZE_UID:-10001}:${GAZE_GID:-10001}"
     restart: unless-stopped
     ports:
       # 默认只发布到 Docker 宿主机的回环地址。

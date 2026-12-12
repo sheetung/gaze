@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..config import LLMSettings
-from ..llm.client import LLMClient
+from ..llm.client import LLMClient, Usage
 from ..transcript.pipeline import Transcript
 from ..vision.sampler import VisualResult
 
@@ -272,7 +272,9 @@ class VideoSummarizer:
         visual: VisualResult | None = None,
         watched_seconds: int = 0,
     ) -> VideoResult:
-        usage_before = self.llm.usage.total
+        # 本视频自己的用量 = 本次涉及的各次 LLMResponse.usage 之和。
+        # 不再用「全局差值」：并发处理多个视频时，差值会把别的视频的用量算进来。
+        usage_total = Usage()
         visual = visual or VisualResult()
         tags = "、".join(meta.get("tags") or []) or meta.get("category") or "无"
         watch_note = (
@@ -281,10 +283,16 @@ class VideoSummarizer:
             else "观看时长未知"
         )
 
+        def _accumulate(response: Any) -> None:
+            usage = getattr(response, "usage", None)
+            if isinstance(usage, Usage):
+                usage_total.add(usage)
+
         if transcript.usable:
             try:
-                chunk_text = await self._map_chunks(transcript)
-                data, _ = await self.llm.chat_json(
+                chunk_text, chunk_usage = await self._map_chunks(transcript)
+                usage_total.add(chunk_usage)
+                data, response = await self.llm.chat_json(
                     [
                         {"role": "system", "content": FINAL_SYSTEM},
                         {"role": "user", "content": FINAL_PROMPT.format(
@@ -303,6 +311,7 @@ class VideoSummarizer:
                     model=self.settings.item_model,
                     max_tokens=self.settings.max_tokens,
                 )
+                _accumulate(response)
                 result = self._from_json(
             data, visual, duration=int(meta.get("duration") or 0)
         )
@@ -313,7 +322,7 @@ class VideoSummarizer:
                 result = self._local_fallback(meta, transcript, visual, str(exc))
         else:
             try:
-                data, _ = await self.llm.chat_json(
+                data, response = await self.llm.chat_json(
                     [
                         {"role": "system", "content": FINAL_SYSTEM},
                         {"role": "user", "content": FALLBACK_PROMPT.format(
@@ -331,6 +340,7 @@ class VideoSummarizer:
                     model=self.settings.item_model,
                     max_tokens=2000,
                 )
+                _accumulate(response)
                 result = self._from_json(
             data, visual, duration=int(meta.get("duration") or 0)
         )
@@ -341,19 +351,20 @@ class VideoSummarizer:
 
         result.transcript_source = transcript.source
         result.transcript_chars = transcript.chars
-        result.token_usage = {"total_tokens": self.llm.usage.total - usage_before}
+        result.token_usage = usage_total.as_dict()
         if not result.tags:
             result.tags = [t for t in (meta.get("tags") or [])][:5]
         return result
 
     # ------------------------------------------------------------------ map
-    async def _map_chunks(self, transcript: Transcript) -> str:
+    async def _map_chunks(self, transcript: Transcript) -> tuple[str, Usage]:
+        """分段提炼，返回 (拼接后的要点文本, 本阶段累计用量)。"""
         chunks = split_chunks(
             transcript.text, self.settings.chunk_chars, self.settings.chunk_overlap
         )
         if len(chunks) <= 1:
             text = chunks[0] if chunks else ""
-            return f"【全文约 {len(text)} 字】\n{_clip(text, self.settings.chunk_chars * 3)}"
+            return f"【全文约 {len(text)} 字】\n{_clip(text, self.settings.chunk_chars * 3)}", Usage()
 
         # 长视频：分段提炼。最多处理 12 段，防止超长直播回放烧钱
         if len(chunks) > 12:
@@ -362,11 +373,11 @@ class VideoSummarizer:
 
         import asyncio
 
-        async def one(index: int, chunk: str) -> str:
+        async def one(index: int, chunk: str) -> tuple[str, Usage]:
             if len(chunk) < 400:
-                return f"[第{index + 1}段]\n{chunk}"
+                return f"[第{index + 1}段]\n{chunk}", Usage()
             try:
-                data, _ = await self.llm.chat_json(
+                data, response = await self.llm.chat_json(
                     [
                         {"role": "system", "content": CHUNK_SYSTEM},
                         {"role": "user", "content": CHUNK_PROMPT.format(
@@ -377,7 +388,9 @@ class VideoSummarizer:
                     max_tokens=900,
                 )
             except Exception:
-                return f"[第{index + 1}段]\n{_clip(chunk, 1200)}"
+                return f"[第{index + 1}段]\n{_clip(chunk, 1200)}", Usage()
+            chunk_usage = getattr(response, "usage", None)
+            usage = chunk_usage if isinstance(chunk_usage, Usage) else Usage()
             points = data.get("points") or [] if isinstance(data, dict) else []
             topics = data.get("topics") or [] if isinstance(data, dict) else []
             quotable = (data.get("quotable") or "") if isinstance(data, dict) else ""
@@ -387,10 +400,15 @@ class VideoSummarizer:
                 lines.append(f"- 主题：{'、'.join(str(t) for t in topics[:6])}")
             if quotable:
                 lines.append(f"- 金句：{quotable}")
-            return "\n".join(lines)
+            return "\n".join(lines), usage
 
-        results = await asyncio.gather(*(one(i, c) for i, c in enumerate(chunks)))
-        return "\n\n".join(results)
+        gathered = await asyncio.gather(*(one(i, c) for i, c in enumerate(chunks)))
+        total = Usage()
+        parts: list[str] = []
+        for text, usage in gathered:
+            parts.append(text)
+            total.add(usage)
+        return "\n\n".join(parts), total
 
     # ------------------------------------------------------------------ 解析
     def _from_json(self, data: Any, visual: VisualResult,

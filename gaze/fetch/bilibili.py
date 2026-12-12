@@ -60,8 +60,12 @@ _MIXIN_KEY_ENC_TAB = [
     36, 20, 34, 44, 52,
 ]
 
-# 这些业务码代表“被风控/需要登录”，不是普通错误
-RISK_CODES = {-352, -412, -101, -400, -403, 412}
+# 这些业务码代表“被风控/需要登录”，不是普通错误。
+# 注意：这里只留“退避可能自愈”的码。-101（未登录）/ -400（请求错误）属于
+# 配置或参数问题，重试多少次都一样：既浪费时间，又会把一次错误放大成 N 次
+# 请求、加速触发真风控。它们不在 RISK_CODES 里，走下面的 BilibiliError
+# 分支 → 立即抛出，不重试。
+RISK_CODES = {-352, -412, -403, 412}
 RISK_HTTP_STATUS = {412, 403}
 
 
@@ -168,9 +172,26 @@ class BilibiliClient:
         self._limiter = RateLimiter(settings.request_interval, settings.request_jitter)
         self._wbi_mixin: str | None = None
         self._wbi_fetched_at = 0.0
+        # WBI 密钥首次获取要发请求；并发 worker 同时冷启动会各自请求 nav，
+        # 既浪费请求又可能把同一个密钥互相覆盖。用锁把“取密钥”收敛成一次。
+        self._wbi_lock = asyncio.Lock()
         self.stop_requested = False
-        # 最近一次因“错轨/不稳定”被丢弃的字幕原因，供上层写入备注
-        self.last_subtitle_note = ""
+        # 向后兼容的只读备注：并发场景请使用 fetch_subtitles_with_note 的返回值，
+        # 不要再依赖这个共享属性（worker 之间会互相覆盖）。
+        self._last_subtitle_note = ""
+
+    @property
+    def last_subtitle_note(self) -> str:
+        """最近一次字幕处理的备注（只读，向后兼容）。
+
+        注意：这是共享状态，并发处理多个视频时会被后一次覆盖。新代码应当直接
+        使用 :meth:`fetch_subtitles_with_note` 的返回值，避免串味。
+        """
+        return self._last_subtitle_note
+
+    @last_subtitle_note.setter
+    def last_subtitle_note(self, value: str) -> None:
+        self._last_subtitle_note = value or ""
 
     # ------------------------------------------------------------------ 生命周期
     async def __aenter__(self) -> "BilibiliClient":
@@ -274,15 +295,21 @@ class BilibiliClient:
         now = time.monotonic()
         if self._wbi_mixin and now - self._wbi_fetched_at < 3600:
             return self._wbi_mixin
-        data = await self._get_json(API_NAV)
-        wbi = (data or {}).get("wbi_img") or {}
-        img = _basename_without_ext(wbi.get("img_url", ""))
-        sub = _basename_without_ext(wbi.get("sub_url", ""))
-        if not img or not sub:
-            raise BilibiliError("无法获取 WBI 签名密钥（nav 接口未返回 wbi_img）")
-        self._wbi_mixin = mixin_key("", img, sub)
-        self._wbi_fetched_at = now
-        return self._wbi_mixin
+        # 双检锁：并发 worker 同时冷启动时，只让第一个去请求 nav 并写入缓存，
+        # 其余等它完成后直接读缓存，避免重复请求和互相覆盖。
+        async with self._wbi_lock:
+            now = time.monotonic()
+            if self._wbi_mixin and now - self._wbi_fetched_at < 3600:
+                return self._wbi_mixin
+            data = await self._get_json(API_NAV)
+            wbi = (data or {}).get("wbi_img") or {}
+            img = _basename_without_ext(wbi.get("img_url", ""))
+            sub = _basename_without_ext(wbi.get("sub_url", ""))
+            if not img or not sub:
+                raise BilibiliError("无法获取 WBI 签名密钥（nav 接口未返回 wbi_img）")
+            self._wbi_mixin = mixin_key("", img, sub)
+            self._wbi_fetched_at = now
+            return self._wbi_mixin
 
     # ------------------------------------------------------------------ 登录态
     async def check_login(self) -> dict[str, Any]:
@@ -383,7 +410,26 @@ class BilibiliClient:
         self, bvid: str, *, aid: int | None = None, cid: int | None = None,
         title: str = "", tags: list[str] | None = None,
     ) -> SubtitleResult | None:
+        """按优先级取第一条可用字幕轨（兼容旧接口，只返回结果）。
+
+        内部改用 :meth:`fetch_subtitles_with_note`，把“丢弃原因”通过返回值拿到，
+        不再依赖实例上的共享属性；同时把最近一次备注写入只读属性
+        ``last_subtitle_note`` 以保持向后兼容（并发时请改用 with_note 版本）。
+        """
+        result, note = await self.fetch_subtitles_with_note(
+            bvid, aid=aid, cid=cid, title=title, tags=tags,
+        )
+        self._last_subtitle_note = note
+        return result
+
+    async def fetch_subtitles_with_note(
+        self, bvid: str, *, aid: int | None = None, cid: int | None = None,
+        title: str = "", tags: list[str] | None = None,
+    ) -> tuple[SubtitleResult | None, str]:
         """按优先级取第一条可用字幕轨，并做“内容与标题是否对得上”的校验。
+
+        返回 ``(结果或 None, 备注)``。备注通过返回值传递，不再写共享实例属性，
+        因此并发 worker 处理不同视频时不会互相覆盖。
 
         背景：B站的 AI 字幕 URL 存在指向错误缓存（拿到别的视频的字幕）的情况，
         我们实测遇到过（标题是“日本井盖”，字幕却是某手机评测）。若不再校验，
@@ -394,9 +440,9 @@ class BilibiliClient:
         2. 计算标题/标签关键词在字幕中的命中率；
         3. 命中率过低且字幕本身有实质长度 → 判为错轨，丢弃，继续试下一轨。
         """
-        self.last_subtitle_note = ""
+        note = ""
         if not self.settings.has_login:
-            return None
+            return None, note
         tracks = await self.fetch_subtitle_tracks(bvid, aid=aid, cid=cid)
         rejected: list[str] = []
         for track in tracks:
@@ -419,10 +465,10 @@ class BilibiliClient:
                 text=text, segments=body, language=track.lan, source=source,
                 coverage=_coverage_ratio(body),
                 notes=f"track={track.lan}" + (f"，相关性{score:.2f}" if score is not None else ""),
-            )
+            ), note
         if rejected:
-            self.last_subtitle_note = "字幕被丢弃：" + "；".join(rejected)
-        return None
+            note = "字幕被丢弃：" + "；".join(rejected)
+        return None, note
 
     async def fetch_subtitle_tracks(
         self, bvid: str, *, aid: int | None = None, cid: int | None = None
@@ -452,6 +498,10 @@ class BilibiliClient:
                     wbi=True,
                 ) or {}
                 subtitles = _extract_subtitles(data)
+            except RiskControlError:
+                # 风控必须向上冒泡，不能当成“这条视频没有字幕”吞掉——
+                # 否则上层会继续对其它视频发请求，放大风控影响。
+                raise
             except BilibiliError:
                 subtitles = []
             if subtitles:
@@ -466,6 +516,8 @@ class BilibiliClient:
                     API_PLAYER_V2, {"cid": cid_v, "aid": aid_v}
                 ) or {}
                 subtitles = _extract_subtitles(data)
+            except RiskControlError:
+                raise
             except BilibiliError:
                 subtitles = []
 
@@ -728,6 +780,11 @@ class ScriptedBilibiliClient(BilibiliClient):
             language=sub.get("language", "ai-zh"), source=sub.get("source", "ai"),
             coverage=sub.get("coverage", 0.9),
         )
+
+    async def fetch_subtitles_with_note(
+        self, bvid: str, **_kw: Any
+    ) -> tuple[SubtitleResult | None, str]:
+        return await self.fetch_subtitles(bvid), ""
 
 
 def build_client(config: Config, *, offline_fixtures: dict[str, Any] | None = None) -> BilibiliClient:

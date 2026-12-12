@@ -16,11 +16,12 @@ def test_trend_has_kpi_cards_and_empty_state():
 
 
 def test_trend_chart_supports_hover_details():
-    for anchor in ('id="tcWrap"', 'id="tcTip"', 'id="tcZones"'):
-        assert anchor in HTML
-    assert "function bindTrendChart(" in HTML
-    assert "function trendTipHtml(" in HTML
-    assert "mouseenter" in HTML
+    # 趋势主图已从自绘 SVG 升级为 ECharts：挂载点 + 悬停 tooltip + 点击跳日期
+    assert 'id="ecTrend"' in HTML
+    assert "function ecMountTrend(" in HTML
+    assert 'trigger: "axis"' in HTML
+    assert "axisPointer" in HTML
+    assert "jumpToDate(" in HTML
 
 
 def test_trend_metric_can_switch_between_minutes_and_videos():

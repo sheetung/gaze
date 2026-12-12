@@ -6,6 +6,8 @@ on:
     branches: [main]
     paths:
       - "fnos/**"
+      - "gaze/**"
+      - "pyproject.toml"
       - ".github/workflows/fnos-package.yml"
     tags: ["v*"]
 

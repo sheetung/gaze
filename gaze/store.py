@@ -20,7 +20,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Sequence
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+# SQLite 默认上限约 999 个变量；IN (?,?,...) 超过它会直接报错。
+# 统一按 500 分块，既留余量也避免不同 SQLite 编译选项的差异。
+_SQL_IN_CHUNK = 500
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -216,7 +219,12 @@ class Store:
         self.close()
 
     def _ensure_columns(self) -> None:
-        """给老库补新增列（幂等）。"""
+        """给老库补新增列（幂等）。
+
+        注意：只要这里对表结构做了变更（新增列），就必须同时递增模块级
+        :data:`SCHEMA_VERSION`，否则 ``meta.schema_version`` 与实际表结构会脱节，
+        backup 的 schema 版本校验也会不一致。``chapters_json`` 是 v2 新增的列。
+        """
         wanted = {
             "video_digests": {"chapters_json": "TEXT"},
         }
@@ -552,7 +560,7 @@ class Store:
             "action_items": _json_load(row["action_items_json"], []),
             "ads": _json_load(row["ads_json"], []),
             "visual": _json_load(row["visual_json"], {}),
-        "chapters": _json_load(_row_get(row, "chapters_json"), []),
+            "chapters": _json_load(_row_get(row, "chapters_json"), []),
             "watch_minutes": row["watch_minutes"] or 0.0,
             "token_usage": _json_load(row["token_usage_json"], {}),
             "error": row["error"] or "",
@@ -561,59 +569,84 @@ class Store:
     def digests_for_bvids(self, bvids: Sequence[str]) -> dict[str, dict[str, Any]]:
         if not bvids:
             return {}
-        placeholders = ",".join("?" for _ in bvids)
-        with self._lock:
-            rows = self._conn.execute(
-                f"SELECT * FROM video_digests WHERE bvid IN ({placeholders})",
-                tuple(bvids),
-            ).fetchall()
+        unique = list(dict.fromkeys(bvids))
         result: dict[str, dict[str, Any]] = {}
-        for row in rows:
-            result[row["bvid"]] = {
-                "bvid": row["bvid"], "status": row["status"],
-                "one_liner": row["one_liner"] or "", "summary": row["summary"] or "",
-                "key_points": _json_load(row["key_points_json"], []),
-                "tags": _json_load(row["tags_json"], []),
-                "category": row["category"] or "",
-                "quality_score": row["quality_score"],
-                "sentiment": row["sentiment"] or "",
-                "action_items": _json_load(row["action_items_json"], []),
-                "ads": _json_load(row["ads_json"], []),
-                "visual": _json_load(row["visual_json"], {}),
-        "chapters": _json_load(_row_get(row, "chapters_json"), []),
-                "watch_minutes": row["watch_minutes"] or 0.0,
-                "token_usage": _json_load(row["token_usage_json"], {}),
-                "error": row["error"] or "",
-            }
+        with self._lock:
+            for chunk in _chunked(unique):
+                placeholders = ",".join("?" for _ in chunk)
+                rows = self._conn.execute(
+                    f"SELECT * FROM video_digests WHERE bvid IN ({placeholders})",
+                    tuple(chunk),
+                ).fetchall()
+                for row in rows:
+                    result[row["bvid"]] = {
+                        "bvid": row["bvid"], "status": row["status"],
+                        "one_liner": row["one_liner"] or "", "summary": row["summary"] or "",
+                        "key_points": _json_load(row["key_points_json"], []),
+                        "tags": _json_load(row["tags_json"], []),
+                        "category": row["category"] or "",
+                        "quality_score": row["quality_score"],
+                        "sentiment": row["sentiment"] or "",
+                        "action_items": _json_load(row["action_items_json"], []),
+                        "ads": _json_load(row["ads_json"], []),
+                        "visual": _json_load(row["visual_json"], {}),
+                        "chapters": _json_load(_row_get(row, "chapters_json"), []),
+                        "watch_minutes": row["watch_minutes"] or 0.0,
+                        "token_usage": _json_load(row["token_usage_json"], {}),
+                        "error": row["error"] or "",
+                    }
         return result
 
     def recent_digest_tags(self, days: int, before_date: str) -> list[dict[str, Any]]:
-        """跨日趋势：返回窗口内每日的标签/时长聚合（供 LLM 做趋势对比）。"""
+        """跨日趋势：返回窗口内每日的标签/时长聚合（供 LLM 做趋势对比）。
+
+        不能直接 ``GROUP BY local_date`` 后又 ``SELECT tags_json``——分组后每行
+        只会随机挑一条明细的标签，其它视频的标签会整个丢掉。这里先取明细行，
+        再在 Python 里按日聚合、标签去重合并。
+        """
+        limit = max(1, days)
         with self._lock:
-            rows = self._conn.execute(
-                """
-                SELECT w.local_date AS d,
-                       SUM(w.video_time) AS seconds,
-                       COUNT(DISTINCT w.bvid) AS videos,
-                       v.tags_json AS tags
-                FROM watch_events w
-                LEFT JOIN video_digests v ON v.bvid = w.bvid
-                WHERE w.local_date < ?
-                GROUP BY w.local_date
-                ORDER BY w.local_date DESC
-                LIMIT ?
-                """,
-                (before_date, max(1, days)),
+            date_rows = self._conn.execute(
+                "SELECT DISTINCT local_date AS d FROM watch_events "
+                "WHERE local_date < ? ORDER BY local_date DESC LIMIT ?",
+                (before_date, limit),
             ).fetchall()
-        out = []
+            dates = [r["d"] for r in date_rows]
+            if not dates:
+                return []
+            rows: list[sqlite3.Row] = []
+            for chunk in _chunked(dates):
+                placeholders = ",".join("?" for _ in chunk)
+                rows.extend(
+                    self._conn.execute(
+                        f"""
+                        SELECT w.local_date AS d, w.bvid AS bvid,
+                               w.video_time AS video_time, v.tags_json AS tags_json
+                        FROM watch_events w
+                        LEFT JOIN video_digests v ON v.bvid = w.bvid
+                        WHERE w.local_date IN ({placeholders})
+                        """,
+                        tuple(chunk),
+                    ).fetchall()
+                )
+        per_date: dict[str, dict[str, Any]] = {}
+        seen_bvids: dict[str, set[str]] = {}
+        seen_tags: dict[str, set[str]] = {}
         for row in rows:
-            out.append({
-                "date": row["d"],
-                "seconds": row["seconds"] or 0,
-                "videos": row["videos"] or 0,
-                "tags": _json_load(row["tags"], []),
-            })
-        return out
+            d = row["d"]
+            bucket = per_date.setdefault(
+                d, {"date": d, "seconds": 0, "videos": 0, "tags": []}
+            )
+            bucket["seconds"] += row["video_time"] or 0
+            bvid = row["bvid"]
+            if bvid not in seen_bvids.setdefault(d, set()):
+                seen_bvids[d].add(bvid)
+                bucket["videos"] += 1
+            for tag in _json_load(row["tags_json"], []) or []:
+                if tag not in seen_tags.setdefault(d, set()):
+                    seen_tags[d].add(tag)
+                    bucket["tags"].append(tag)
+        return [per_date[d] for d in dates if d in per_date]
 
     # ------------------------------------------------------------- video_tags
     def save_video_tags(self, bvid: str, payload: dict[str, Any]) -> None:
@@ -659,30 +692,41 @@ class Store:
     def tags_for_bvids(self, bvids: Sequence[str]) -> dict[str, dict[str, Any]]:
         if not bvids:
             return {}
-        placeholders = ",".join("?" for _ in bvids)
+        unique = list(dict.fromkeys(bvids))
+        result: dict[str, dict[str, Any]] = {}
         with self._lock:
-            rows = self._conn.execute(
-                f"SELECT * FROM video_tags WHERE bvid IN ({placeholders})", tuple(bvids)
-            ).fetchall()
-        return {row["bvid"]: self._row_to_tags(row) for row in rows}
+            for chunk in _chunked(unique):
+                placeholders = ",".join("?" for _ in chunk)
+                rows = self._conn.execute(
+                    f"SELECT * FROM video_tags WHERE bvid IN ({placeholders})",
+                    tuple(chunk),
+                ).fetchall()
+                for row in rows:
+                    result[row["bvid"]] = self._row_to_tags(row)
+        return result
 
     def tag_rows_for_dates(self, dates: Sequence[str]) -> list[dict[str, Any]]:
         """取一组日期内所有观看事件的标签 + 时长，用于画像聚合。"""
         if not dates:
             return []
-        placeholders = ",".join("?" for _ in dates)
+        unique = list(dict.fromkeys(dates))
+        rows: list[sqlite3.Row] = []
         with self._lock:
-            rows = self._conn.execute(
-                f"""
-                SELECT w.local_date AS d, w.bvid, w.view_at, w.duration, w.video_time,
-                       w.progress, w.title, w.up_name, t.domain, t.format, t.intent, t.depth,
-                       t.topics_json, t.domain_confidence
-                FROM watch_events w
-                LEFT JOIN video_tags t ON t.bvid = w.bvid
-                WHERE w.local_date IN ({placeholders})
-                """,
-                tuple(dates),
-            ).fetchall()
+            for chunk in _chunked(unique):
+                placeholders = ",".join("?" for _ in chunk)
+                rows.extend(
+                    self._conn.execute(
+                        f"""
+                        SELECT w.local_date AS d, w.bvid, w.view_at, w.duration, w.video_time,
+                               w.progress, w.title, w.up_name, t.domain, t.format, t.intent, t.depth,
+                               t.topics_json, t.domain_confidence
+                        FROM watch_events w
+                        LEFT JOIN video_tags t ON t.bvid = w.bvid
+                        WHERE w.local_date IN ({placeholders})
+                        """,
+                        tuple(chunk),
+                    ).fetchall()
+                )
         out = []
         for row in rows:
             out.append({
@@ -808,6 +852,13 @@ class Store:
             "token_usage": _json_load(row["token_usage_json"], {}),
             "error": row["error"] or "",
         }
+
+
+def _chunked(seq: Sequence[Any], size: int = _SQL_IN_CHUNK) -> Iterator[list[Any]]:
+    """把序列切成不超过 ``size`` 的块，用于 ``IN (?,?,...)`` 分批查询。"""
+    items = list(seq)
+    for start in range(0, len(items), size):
+        yield items[start:start + size]
 
 
 def _row_get(row, key, default=None):

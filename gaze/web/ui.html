@@ -269,12 +269,6 @@
   /* ---------------- 图表圆润化与弹簧动效 ---------------- */
   @keyframes barGrow{from{transform:scaleY(0)}to{transform:scaleY(1)}}
   @keyframes barSlide{from{transform:scaleX(0)}to{transform:scaleX(1)}}
-  @keyframes donutSpin{from{opacity:0;transform:scale(.92) rotate(-24deg)}to{opacity:1;transform:scale(1) rotate(0)}}
-  @keyframes lineDraw{from{stroke-dashoffset:1000}to{stroke-dashoffset:0}}
-  @keyframes areaFade{from{opacity:0}to{opacity:1}}
-  .tc-line{stroke-dasharray:1000;stroke-dashoffset:0;animation:lineDraw .85s cubic-bezier(.22,1,.36,1) both}
-  .tc-area{animation:areaFade .7s ease .18s both}
-  .tc-pt{animation:areaFade .4s ease .45s both}
   .hourly .col i{
     display:block;border-radius:6px 6px 3px 3px;min-height:4px;background:var(--line);
     transform-origin:bottom center;animation:barGrow .65s cubic-bezier(.22,1,.36,1) both;
@@ -282,20 +276,7 @@
   }
   .hourly .col i.has{background:var(--accent)}
   .hourly .col:hover i.has{filter:brightness(1.12);transform:scaleX(1.14)}
-  .barlist .bl-track{height:9px;border-radius:999px;background:var(--line-soft);overflow:hidden}
-  .barlist .bl-track i{
-    display:block;height:100%;border-radius:999px;transform-origin:left center;
-    animation:barSlide .7s cubic-bezier(.22,1,.36,1) both;
-    transition:width .6s cubic-bezier(.22,1,.36,1),filter .18s
-  }
-  .barlist .bl-row:hover .bl-track i{filter:brightness(1.1)}
-  .split{height:14px;border-radius:999px;overflow:hidden;gap:2px}
-  .split i{transform-origin:left center;border-radius:999px;animation:barSlide .75s cubic-bezier(.22,1,.36,1) both}
   .stat .bar i{transform-origin:left center;animation:barSlide .7s cubic-bezier(.22,1,.36,1) both}
-  .donut svg{animation:donutSpin .65s cubic-bezier(.22,1,.36,1) both;overflow:visible}
-  .donut circle{transition:stroke-width .2s ease,opacity .2s ease}
-  .donut svg:hover circle[stroke-dasharray]{opacity:.88}
-  .donut circle[stroke-dasharray]:hover{stroke-width:15;opacity:1}
   .hourly .col b{
     position:absolute;bottom:100%;left:50%;transform:translateX(-50%);font-size:11px;
     background:var(--text);color:var(--bg);padding:3px 8px;border-radius:6px;white-space:nowrap;
@@ -513,6 +494,7 @@
   .barlist .bl-name{font-size:13px;color:var(--text-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .barlist .bl-track{height:8px;border-radius:99px;background:var(--line-soft);overflow:hidden}
   .barlist .bl-track i{display:block;height:100%;border-radius:99px;transition:width .6s cubic-bezier(.2,.8,.2,1)}
+  .barlist .bl-row:hover .bl-track i{filter:brightness(1.1)}
   .barlist .bl-val{font-size:12px;color:var(--text);font-weight:600;text-align:right;font-variant-numeric:tabular-nums}
   .split{display:flex;height:14px;border-radius:99px;overflow:hidden;background:var(--line-soft);margin:8px 0 12px}
   .split i{display:block;height:100%;transition:width .6s cubic-bezier(.2,.8,.2,1)}
@@ -710,12 +692,6 @@
   .trend-legend .lg-line{border-color:var(--accent)}
   .trend-legend .lg-ma{border-color:var(--accent-2);border-top-style:dashed}
   .trendchart{position:relative}
-  .tczones{position:absolute;left:44px;right:16px;top:18px;bottom:30px;display:flex}
-  .tczones span{flex:1;cursor:pointer}
-  .tctip{position:absolute;z-index:5;pointer-events:none;background:var(--surface);
-    border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow-lg);
-    padding:8px 10px;font-size:12px;min-width:132px}
-  .tctip b{display:block;font-size:12.5px;margin-bottom:4px}
   .tctip-row{display:flex;justify-content:space-between;gap:12px;color:var(--text-2);line-height:1.7}
   .trend-axis{display:flex;justify-content:space-between;font-size:11.5px;color:var(--muted);margin:2px 6px 0}
   .hmx{margin:10px 2px 0}
@@ -779,7 +755,6 @@
     #trend th,#trend td{white-space:nowrap}
     .topbar{gap:8px}
     .topbar #rawLink{margin-left:0;font-size:12px}
-    .trend-legend{display:none}
   }
 
   /* ---------------- 趋势区间选择 ---------------- */
@@ -1210,7 +1185,7 @@
                   <div class="hint" id="authStatus"></div></div></div>
                 <div class="f" id="authPwRow"><label>设置新口令</label><div class="ctl">
                   <input type="password" id="authPassword" autocomplete="new-password"
-                         placeholder="至少 6 位，留空表示不修改">
+                         placeholder="至少 10 位，留空表示不修改">
                   <div class="hint">口令保存为加盐哈希，用户名固定为 <code>gaze</code>。</div>
                 </div></div>
                 <div class="f" id="authPw2Row"><label>再输一次</label><div class="ctl">
@@ -1378,11 +1353,11 @@
 </div></div>
 <div class="toast" id="toast"></div>
 
-<script src="./assets/echarts.min.js"></script>
+<script src="./assets/echarts.min.js" defer></script>
 <script>
 (function(){
 "use strict";
-var EC_POOL = [];
+var EC_INSTANCES = [];
 function ecColors(){
   var cs = getComputedStyle(document.documentElement);
   return {
@@ -1398,12 +1373,14 @@ function ecColors(){
 }
 function ecMount(el, opt){
   if (!el || !window.echarts) return null;
+  ecSweep();
   var prev = window.echarts.getInstanceByDom(el);
   if (prev) prev.dispose();
   var lastW = el.clientWidth;
   var ch = window.echarts.init(el);
   ch.setOption(opt);
-  EC_POOL.push(ch);
+  var rec = {chart: ch, ro: null, el: el};
+  EC_INSTANCES.push(rec);
   if (window.ResizeObserver) {
     var ro = new ResizeObserver(function(){
       if (ch.isDisposed()) { ro.disconnect(); return; }
@@ -1411,12 +1388,27 @@ function ecMount(el, opt){
       if (w > 0 && w !== lastW) { lastW = w; ch.resize(); }
     });
     ro.observe(el);
+    rec.ro = ro;
   }
   return ch;
 }
+/* 切日期 / 切页 / 重绘前，释放已经从文档里移除的图表实例与其 ResizeObserver */
+function ecSweep(){
+  EC_INSTANCES = EC_INSTANCES.filter(function(rec){
+    var chart = rec && rec.chart, el = rec && rec.el;
+    var alive = !!chart && !chart.isDisposed() && !!el && el.isConnected;
+    if (!alive) {
+      try { if (rec && rec.ro) rec.ro.disconnect(); } catch (e) {}
+      try { if (chart && !chart.isDisposed()) chart.dispose(); } catch (e) {}
+    }
+    return alive;
+  });
+}
 window.addEventListener("resize", function(){
-  EC_POOL = EC_POOL.filter(function(c){ return c && !c.isDisposed(); });
-  EC_POOL.forEach(function(c){ try{ c.resize(); }catch(e){} });
+  ecSweep();
+  EC_INSTANCES.forEach(function(rec){
+    try { if (rec.chart && !rec.chart.isDisposed()) rec.chart.resize(); } catch(e){}
+  });
 });
 function ecTooltipBase(c){
   return {
@@ -1434,7 +1426,7 @@ function ecMountHourly(el, slots){
     animationDuration: 750, animationEasing: "cubicOut",
     grid: { left: 6, right: 6, top: 12, bottom: 22, containLabel: false },
     tooltip: Object.assign({ trigger: "axis", axisPointer: { type: "none" },
-      formatter: function(p){ var it = p[0]; return it.name + " 时 · <b>" + it.value + "</b> 分钟"; }
+      formatter: function(p){ var it = p[0]; return esc(it.name) + " 时 · <b>" + esc(it.value) + "</b> 分钟"; }
     }, ecTooltipBase(c)),
     xAxis: {
       type: "category", data: slots.map(function(s){ return s.k.slice(0, 2); }),
@@ -1460,7 +1452,9 @@ function ecMountDonut(el, items, centerTop, centerSub){
   if (!data.length) return null;
   return ecMount(el, {
     animationDuration: 750, animationEasing: "cubicOut",
-    tooltip: Object.assign({ trigger: "item", formatter: "{b}：<b>{c}</b> ({d}%)" }, ecTooltipBase(c)),
+    tooltip: Object.assign({ trigger: "item",
+      formatter: function(p){ return esc(p.name) + "：<b>" + esc(p.value) + "</b> (" + esc(p.percent) + "%)"; }
+    }, ecTooltipBase(c)),
     title: centerTop ? {
       text: centerTop, subtext: centerSub || "", left: "center", top: "36%", itemGap: 2,
       textStyle: { color: c.text, fontSize: 13, fontWeight: 700 },
@@ -1488,7 +1482,7 @@ function ecMountTrend(el, data){
     animationDuration: 900, animationEasing: "cubicOut",
     grid: { left: 48, right: 16, top: 18, bottom: 28 },
     tooltip: Object.assign({
-      trigger: "axis",
+      trigger: "axis", renderMode: "richText",
       axisPointer: { type: "line", lineStyle: { color: c.accent, type: "dashed", width: 1 } }
     }, ecTooltipBase(c)),
     xAxis: {
@@ -1539,7 +1533,7 @@ function ecMountRadar(el, buckets){
   var ceil = Math.min(100, Math.max(15, Math.ceil(maxVal * 1.15)));
   return ecMount(el, {
     animationDuration: 850, animationEasing: "cubicOut",
-    tooltip: Object.assign({ trigger: "item" }, ecTooltipBase(c)),
+    tooltip: Object.assign({ trigger: "item", renderMode: "richText" }, ecTooltipBase(c)),
     radar: {
       radius: "62%", center: ["50%", "52%"],
       indicator: list.map(function(b){ return { name: b.label, max: ceil }; }),
@@ -1567,7 +1561,7 @@ function ecMountWeekday(el, names, avgs){
     animationDuration: 750, animationEasing: "cubicOut",
     grid: { left: 6, right: 6, top: 14, bottom: 24, containLabel: false },
     tooltip: Object.assign({ trigger: "axis", axisPointer: { type: "none" },
-      formatter: function(p){ var it = p[0]; return it.name + "日均 · <b>" + it.value + "</b> 分钟"; }
+      formatter: function(p){ var it = p[0]; return esc(it.name) + "日均 · <b>" + esc(it.value) + "</b> 分钟"; }
     }, ecTooltipBase(c)),
     xAxis: { type: "category", data: names, axisLine: { show: false }, axisTick: { show: false }, axisLabel: { color: c.muted, fontSize: 11 } },
     yAxis: { type: "value", show: false },
@@ -1579,13 +1573,18 @@ function ecMountWeekday(el, names, avgs){
     }]
   });
 }
-var S={state:null,digest:null,filter:{domain:"",topic:""},profile:null,models:[],modelField:"itemModel"};
+var S={state:null,digest:null,filter:{domain:"",topic:""},profile:null,models:[],modelField:"itemModel",view:"report"};
 
 /* 当前选中的日期：以日期输入框为准 */
 function currentDate(){ return S.currentDate || ""; }
 function $(id){return document.getElementById(id);}
 function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){
   return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];});}
+/* 只放行 http/https 协议，其余（javascript:、data:、vbscript: 等）一律返回空串 */
+function safeUrl(u){
+  var s=String(u==null?"":u).trim();
+  return /^https?:\/\//i.test(s)?s:"";
+}
 function toast(msg){
   var t=$("toast"); t.textContent=msg; t.classList.add("on");
   clearTimeout(t._h); t._h=setTimeout(function(){t.classList.remove("on");},2200);
@@ -1781,6 +1780,7 @@ function renderReport(d){
 
   $("report").innerHTML='<div class="report-layout"><div class="report-main">'+mainHtml+
     '</div><aside class="report-aside">'+asideHtml+'</aside></div>';
+  ecSweep();
   var s=d.stats||{}, hourly=s.hourly_distribution||{}, slots=[];
   for(var h=0;h<24;h++){var k=(h<10?"0"+h:h)+":00";slots.push({k:k,v:hourly[k]||0});}
   ecMountHourly($("ecHourly"), slots);
@@ -1843,9 +1843,11 @@ function itemsSectionHtml(d){
     var ev=EV[it.evidence]||EV.unknown;
     html+='<article class="item fade">';
     html+='<div class="head">';
-    if(it.cover) html+='<img class="thumb" src="./thumb?u='+encodeURIComponent(it.cover)+'" loading="lazy" alt="" onerror="this.style.display=\'none\'">';
+    var cover=safeUrl(it.cover), videoUrl=safeUrl(it.url);
+    if(cover) html+='<img class="thumb" src="./thumb?u='+esc(encodeURIComponent(cover))+'" loading="lazy" alt="" onerror="this.style.display=\'none\'">';
     html+='<div style="flex:1;min-width:0">';
-    html+='<h3><span class="idx">'+(i+1)+'</span><a href="'+esc(it.url)+'" target="_blank" rel="noopener">'+esc(it.title)+'</a></h3>';
+    html+='<h3><span class="idx">'+(i+1)+'</span>'+
+      (videoUrl?'<a href="'+esc(videoUrl)+'" target="_blank" rel="noopener">'+esc(it.title)+'</a>':esc(it.title))+'</h3>';
     var m=[esc(it.up||"—"),esc(it.watched_at),it.watch_minutes+" 分钟"];
     if(it.completion) m.push("完播 "+Math.round(it.completion*100)+"%");
     if(it.quality_score!=null) m.push("信息密度 "+it.quality_score+"/10");
@@ -1861,8 +1863,9 @@ function itemsSectionHtml(d){
     }
     if(it.chapters&&it.chapters.length){
       html+='<details open><summary>章节（点击跳转）</summary><div class="prose" style="margin-top:9px;box-shadow:none"><ul>';
-      var base=(it.url||"").split("?")[0];
+      var base=safeUrl((it.url||"").split("?")[0]);
       it.chapters.forEach(function(ch){
+        if(!base) return;
         html+='<li><a href="'+esc(base+"?t="+(ch.start||0))+'" target="_blank" rel="noopener">'+esc(ch.label||"")+'</a> '+esc(ch.title||"")+'</li>';
       });
       html+='</ul></div></details>';
@@ -2014,80 +2017,19 @@ function trendKpis(data, summary){
     '</div>';
 }
 
-/* 主图：面积 + 折线 + 7 日均线 + 悬停提示 */
-function trendChart(data){
-  var W = 960, H = 260, padL = 44, padR = 16, padT = 18, padB = 30;
-  var metric = TREND.metric === "videos" ? "videos" : "minutes";
-  var vals = data.map(function(d){ return metric === "videos" ? (d.videos || 0) : (d.minutes || 0); });
-  var maxV = Math.max.apply(null, vals) || 1;
-  var n = data.length;
-  var step = n > 1 ? (W - padL - padR) / (n - 1) : 0;
-  var x = function(i){ return padL + i * step; };
-  var y = function(v){ return H - padB - (v / maxV) * (H - padT - padB); };
-
-  function smoothPath(arr){
-    if (arr.length < 2) return arr.length ? ("M" + arr[0][0].toFixed(1) + " " + arr[0][1].toFixed(1)) : "";
-    var d = "M" + arr[0][0].toFixed(1) + " " + arr[0][1].toFixed(1);
-    for (var i = 0; i < arr.length - 1; i++) {
-      var p0 = arr[i], p1 = arr[i + 1];
-      var cx = (p0[0] + p1[0]) / 2;
-      d += " C" + cx.toFixed(1) + " " + p0[1].toFixed(1) + " " + cx.toFixed(1) + " " + p1[1].toFixed(1) + " " + p1[0].toFixed(1) + " " + p1[1].toFixed(1);
-    }
-    return d;
-  }
-  var pts = vals.map(function(v, i){ return [x(i), y(v)]; });
-  var line = smoothPath(pts);
-  var area = line + " L" + x(n - 1).toFixed(1) + " " + (H - padB) + " L" + x(0).toFixed(1) + " " + (H - padB) + " Z";
-
-  // 7 日移动平均
-  var ma = vals.map(function(_, i){
-    var from = Math.max(0, i - 6), slice = vals.slice(from, i + 1);
-    return slice.reduce(function(a, b){ return a + b; }, 0) / slice.length;
-  });
-  var maPath = smoothPath(ma.map(function(v, i){ return [x(i), y(v)]; }));
-
-  var svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" style="width:100%;height:260px;display:block">';
-  svg += '<defs><linearGradient id="gTrend" x1="0" y1="0" x2="0" y2="1">' +
-    '<stop offset="0%" stop-color="var(--accent)" stop-opacity=".30"/>' +
-    '<stop offset="100%" stop-color="var(--accent)" stop-opacity="0"/></linearGradient></defs>';
-  for (var g = 0; g <= 4; g++) {
-    var gy = padT + (H - padT - padB) * g / 4;
-    var gv = maxV * (1 - g / 4);
-    svg += '<line x1="' + padL + '" y1="' + gy.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + gy.toFixed(1) + '" stroke="var(--line-soft)" stroke-width="1"/>';
-    svg += '<text x="' + (padL - 8) + '" y="' + (gy + 4).toFixed(1) + '" text-anchor="end" font-size="10.5" fill="var(--muted)">' +
-      (metric === "videos" ? Math.round(gv) + " 条" : Math.round(gv) + " 分") + '</text>';
-  }
-  svg += '<path class="tc-area" d="' + area + '" fill="url(#gTrend)"/>';
-  if (n > 2) svg += '<path class="tc-area" d="' + maPath + '" fill="none" stroke="var(--accent-2)" stroke-width="1.8" stroke-dasharray="5 4" opacity=".85"/>';
-  svg += '<path class="tc-line" pathLength="1000" d="' + line + '" fill="none" stroke="var(--accent)" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>';
-  data.forEach(function(d, i){
-    svg += '<circle class="tc-pt" cx="' + x(i).toFixed(1) + '" cy="' + y(vals[i]).toFixed(1) + '" r="3.4" fill="var(--surface-solid)" stroke="var(--accent)" stroke-width="2"/>';
-  });
-  // 悬停时的竖线与高亮点
-  svg += '<line id="tcGuide" x1="0" y1="' + padT + '" x2="0" y2="' + (H - padB) + '" stroke="var(--accent)" stroke-width="1" stroke-dasharray="3 3" opacity="0"/>';
-  svg += '<circle id="tcDot" r="5" fill="var(--accent)" opacity="0"/>';
-  svg += '</svg>';
-
-  // 每列一个透明热区，负责鼠标悬停
-  var zones = data.map(function(_, i){
-    return '<span data-i="' + i + '"></span>';
-  }).join("");
-
-  var head = '<div class="trend-head">' +
-    '<div class="trend-tabs">' +
-      '<button type="button" class="ttab' + (metric === "minutes" ? " on" : "") + '" data-metric="minutes">观看时长</button>' +
-      '<button type="button" class="ttab' + (metric === "videos" ? " on" : "") + '" data-metric="videos">观看条数</button>' +
+/* 主图：ECharts 面积线图（当日 + 7 日均线），由 renderTrendBody 挂载到 #ecTrend */
+function trendPanelHtml(metric, first, last){
+  return '<div class="panel trend-panel">' +
+    '<div class="trend-head">' +
+      '<div class="trend-tabs">' +
+        '<button type="button" class="ttab' + (metric === "minutes" ? " on" : "") + '" data-metric="minutes">观看时长</button>' +
+        '<button type="button" class="ttab' + (metric === "videos" ? " on" : "") + '" data-metric="videos">观看条数</button>' +
+      '</div>' +
+      '<div class="trend-legend"><i class="lg-line"></i>当日<i class="lg-ma"></i>7 日均线</div>' +
     '</div>' +
-    '<div class="trend-legend"><i class="lg-line"></i>当日<i class="lg-ma"></i>7 日均线</div>' +
-    '</div>';
-
-  return '<div class="panel trend-panel">' + head +
-    '<div class="trendchart" id="tcWrap">' + svg +
-      '<div class="tczones" id="tcZones">' + zones + '</div>' +
-      '<div class="tctip" id="tcTip" hidden></div>' +
-    '</div>' +
-    '<div class="trend-axis"><span>' + esc(data[0].date) + '</span><span>' + esc(data[n - 1].date) + '</span></div>' +
-    '</div>';
+    '<div class="trendchart"><div id="ecTrend" style="width:100%;height:260px"></div></div>' +
+    '<div class="trend-axis"><span>' + esc(first) + '</span><span>' + esc(last) + '</span></div>' +
+  '</div>';
 }
 
 /* 铺满宽度的热力图：列=周，行=周一到周日，悬停看当天明细 */
@@ -2232,53 +2174,6 @@ function trendTable(list){
   return html + '</table></div>';
 }
 
-function trendTipHtml(d){
-  return '<b>' + esc(d.date) + '</b>' +
-    '<div class="tctip-row"><span>条数</span><span>' + d.videos + ' 条</span></div>' +
-    '<div class="tctip-row"><span>时长</span><span>' + fmtDurText(d.minutes) + '</span></div>' +
-    '<div class="tctip-row"><span>已总结</span><span>' + d.summarized + ' 条</span></div>' +
-    '<div class="tctip-row"><span>日报</span><span>' + (d.has_digest ? "已生成" : "未生成") + '</span></div>';
-}
-
-function bindTrendChart(){
-  var wrap = $("tcWrap");
-  if (!wrap) return;
-  var tip = $("tcTip"), guide = $("tcGuide"), dot = $("tcDot");
-  var svg = wrap.querySelector("svg");
-  var vb = svg ? svg.viewBox.baseVal : null;
-  var n = TREND.data.length;
-
-  function showAt(i, ev){
-    var d = TREND.data[i];
-    if (!d) return;
-    tip.innerHTML = trendTipHtml(d);
-    tip.hidden = false;
-    var ratio = n > 1 ? i / (n - 1) : 0.5;
-    var left = 44 + ratio * (wrap.clientWidth - 60);
-    tip.style.left = Math.max(8, Math.min(left - tip.offsetWidth / 2, wrap.clientWidth - tip.offsetWidth - 8)) + "px";
-    tip.style.top = "8px";
-    if (guide && vb) {
-      var gx = 44 + ratio * (vb.width - 60);
-      guide.setAttribute("x1", gx); guide.setAttribute("x2", gx);
-      guide.setAttribute("opacity", "1");
-      if (dot) {
-        var cy = svg.querySelectorAll("circle")[i];
-        if (cy) { dot.setAttribute("cx", cy.getAttribute("cx")); dot.setAttribute("cy", cy.getAttribute("cy")); dot.setAttribute("opacity", "1"); }
-      }
-    }
-  }
-  function hide(){
-    tip.hidden = true;
-    if (guide) guide.setAttribute("opacity", "0");
-    if (dot) dot.setAttribute("opacity", "0");
-  }
-
-  $("tcZones").querySelectorAll("[data-i]").forEach(function(el){
-    el.addEventListener("mouseenter", function(ev){ showAt(+el.dataset.i, ev); });
-    el.addEventListener("click", function(){ var d = TREND.data[+el.dataset.i]; if (d) jumpToDate(d.date); });
-  });
-  wrap.addEventListener("mouseleave", hide);
-}
 
 function jumpToDate(date){
   if (!date) return;
@@ -2398,8 +2293,6 @@ function srPick(k) {
 
 /* 趋势页补充维度：周几观看规律 + 峰值与习惯洞察（纯前端基于区间数据计算） */
 function trendInsightsRow(data){
-  var wdSum=[0,0,0,0,0,0,0], wdCnt=[0,0,0,0,0,0,0];
-  var wdNames=["周一","周二","周三","周四","周五","周六","周日"];
   var peak=null, wdWork=0, wdWorkN=0, wdEnd=0, wdEndN=0;
   var datesSet={};
   data.forEach(function(it){
@@ -2408,19 +2301,9 @@ function trendInsightsRow(data){
     if(!peak || m>Number(peak.minutes||0)) peak=it;
     var dt=new Date(it.date+"T00:00:00");
     var idx=(dt.getDay()+6)%7;
-    wdSum[idx]+=m; wdCnt[idx]++;
     if(idx<5){wdWork+=m; wdWorkN++;} else {wdEnd+=m; wdEndN++;}
   });
-  var avgs=wdSum.map(function(s,i){return wdCnt[i]?Math.round(s/wdCnt[i]):0;});
-  var maxAvg=Math.max.apply(null,avgs)||1;
-  var bars='<div class="barlist">';
-  wdNames.forEach(function(n,i){
-    var pct=Math.max(avgs[i]?4:0, Math.round(avgs[i]/maxAvg*100));
-    bars+='<div class="bl-row"><div class="bl-name">'+n+'</div>'+
-      '<div class="bl-track"><i style="width:'+pct+'%;background:'+(i>=5?'var(--accent)':'var(--text)')+'"></i></div>'+
-      '<div class="bl-val">'+avgs[i]+' 分</div></div>';
-  });
-  bars+='</div>';
+  // 周几观看规律已改由 ECharts（#ecWeekday）绘制，这里不再拼 HTML 柱条
 
   // 最长连续记录天数
   var sorted=Object.keys(datesSet).sort();
@@ -2467,7 +2350,8 @@ function renderTrendBody(){
 
   var html = trendKpis(data, d);
   if (data.length >= 3) {
-    html += trendChart(data);
+    html += trendPanelHtml(TREND.metric === "videos" ? "videos" : "minutes",
+      data[0].date, data[data.length - 1].date);
   } else {
     html += '<div class="prose" style="margin-top:14px"><p class="muted" style="margin:0">' +
       '这个区间只有 <b>' + data.length + '</b> 天数据，画曲线会失真。' +
@@ -2477,13 +2361,10 @@ function renderTrendBody(){
   html += trendHeatmap(TREND.heat.length ? TREND.heat : data) + trendTable(data.slice().reverse());
   box.innerHTML = html;
 
+  // 旧的图表容器已随 innerHTML 一起移除：先把这些实例 dispose 掉再挂新的
+  ecSweep();
   if (data.length >= 3) {
-    bindTrendChart();
-    var tc = $("tcWrap");
-    if (tc && window.echarts) {
-      tc.innerHTML = '<div id="ecTrend" style="width:100%;height:260px"></div>';
-      ecMountTrend($("ecTrend"), data);
-    }
+    ecMountTrend($("ecTrend"), data);
   }
   var ew = $("ecWeekday");
   if (ew && window.echarts) {
@@ -2511,37 +2392,6 @@ function renderTrendBody(){
 
 /* ---------------- 画像 ---------------- */
 var DONUT_PAL = ["var(--accent)", "#3b82f6", "#10b981", "#f59e0b", "#8b5cf6", "#64748b"];
-function donutChart(items, opts){
-  opts = opts || {};
-  var list = (items || []).filter(function(x){ return (x.val || 0) > 0; });
-  if (!list.length) return '<div class="muted" style="font-size:13px">暂无数据</div>';
-  var total = list.reduce(function(s, x){ return s + x.val; }, 0) || 1;
-  var R = 42, C = 2 * Math.PI * R, offset = 0;
-  var html = '<div class="donut" style="gap:20px"><svg width="112" height="112" viewBox="0 0 112 112" style="flex:none">';
-  html += '<circle cx="56" cy="56" r="' + R + '" fill="none" stroke="var(--line-soft)" stroke-width="13"/>';
-  list.forEach(function(it, i){
-    var frac = it.val / total, len = C * frac;
-    var col = it.color || DONUT_PAL[i % DONUT_PAL.length];
-    html += '<circle cx="56" cy="56" r="' + R + '" fill="none" stroke="' + col +
-      '" stroke-width="13" stroke-dasharray="' + Math.max(1, len - 4).toFixed(2) + ' ' + (C - Math.max(1, len - 4)).toFixed(2) +
-      '" stroke-dashoffset="' + (-offset).toFixed(2) + '" transform="rotate(-90 56 56)" stroke-linecap="round"/>';
-    offset += len;
-  });
-  if (opts.centerTop) {
-    html += '<text x="56" y="53" text-anchor="middle" fill="var(--text)" font-size="14" font-weight="700">' + esc(opts.centerTop) + '</text>';
-    if (opts.centerSub) html += '<text x="56" y="68" text-anchor="middle" fill="var(--muted)" font-size="10">' + esc(opts.centerSub) + '</text>';
-  }
-  html += '</svg><div class="legend" style="flex:1;min-width:0">';
-  list.forEach(function(it, i){
-    var col = it.color || DONUT_PAL[i % DONUT_PAL.length];
-    var pct = Math.round(it.val / total * 100);
-    html += '<div class="row"><span class="sw" style="background:' + col + '"></span>' +
-      '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(it.label) + '">' + esc(it.label) + '</span>' +
-      '<span class="n">' + (it.right || (pct + '%')) + '</span></div>';
-  });
-  html += '</div></div>';
-  return html;
-}
 
 function barList(buckets,opts){
   opts=opts||{};
@@ -2668,6 +2518,7 @@ function renderProfile(){
     html+='</div></div>';
 
     $("profile").innerHTML=html;
+    ecSweep();
     if(p.by_domain&&p.by_domain.length>=3){
       ecMountRadar($("ecRadar"), p.by_domain);
     }
@@ -2858,7 +2709,8 @@ function fillSettings(c){
     }
     var urls=(w.urls||[]);
     var list = urls.length
-      ? urls.map(function(u){return '<a href="'+esc(u)+'" target="_blank" style="color:var(--accent)">'+esc(u)+'</a>';}).join(' · ')
+      ? urls.map(function(u){var h=safeUrl(u);
+          return h?'<a href="'+esc(h)+'" target="_blank" rel="noopener" style="color:var(--accent)">'+esc(h)+'</a>':'';}).join(' · ')
       : '<span class="muted">未检测到局域网地址</span>';
     $("lanUrls").innerHTML = (w.allow_lan ? "" : '<span class="muted">（开启后可用）</span> ') + list;
     var note="";
@@ -2897,7 +2749,7 @@ function saveSettings(){
     if($("authEnabled").disabled) delete body.web.auth_enabled;
     // 开启口令时先校验两次输入
     if(body.web.auth_enabled && body.web.auth_password){
-      if(body.web.auth_password.length<6){ $("saveMsg").textContent="口令至少 6 位"; return; }
+      if(body.web.auth_password.length<10){ $("saveMsg").textContent="口令至少 10 位"; return; }
       if(body.web.auth_password!==$("authPassword2").value){ $("saveMsg").textContent="两次输入的口令不一致"; return; }
     }
     if($("webPort").disabled) delete body.web.port;
@@ -2956,7 +2808,7 @@ function waitForRestart(target){
 function renderAbout(app){
   var ver=app.version||"—";
   $("aboutVersion").textContent=ver;
-  var gh=app.github||"";
+  var gh=safeUrl(app.github);
   $("aboutGithub").innerHTML = gh
     ? '<a href="'+esc(gh)+'" target="_blank" rel="noopener" style="color:var(--accent)">'+esc(gh.replace(/^https?:\/\//,""))+' ↗</a>'
     : '<span class="muted">—</span>';
@@ -3257,6 +3109,8 @@ function openTranscript(bvid){
 
 /* ---------------- 导航 ---------------- */
 function switchView(name){
+  S.view=name;
+  ecSweep();
   document.querySelectorAll(".nav-item").forEach(function(el){
     el.classList.toggle("on",el.getAttribute("data-view")===name);
   });
@@ -3697,6 +3551,21 @@ function applyTheme(mode){
   if (mode === "dark") document.documentElement.setAttribute("data-theme", "dark");
   else document.documentElement.removeAttribute("data-theme");
   try { localStorage.setItem("gaze-theme", mode); } catch (e) {}
+  redrawChartsForTheme();
+}
+
+/* 深/浅色切换后，ECharts 用的是 canvas 里的旧配色，需要按当前页重绘一遍 */
+function redrawChartsForTheme(){
+  ecSweep();
+  var charts=EC_INSTANCES.some(function(rec){
+    return rec.chart && !rec.chart.isDisposed() && rec.el && rec.el.isConnected;
+  });
+  if(!charts) return;   /* 当前页没有图表（设置/日志页）就不重绘 */
+  try {
+    if (S.view === "trend" && typeof renderTrendBody === "function") renderTrendBody();
+    else if (S.view === "profile" && typeof renderProfile === "function") renderProfile();
+    else if (S.view === "report" && S.digest && typeof renderReport === "function") renderReport(S.digest);
+  } catch (e) {}
 }
 
 $("btnTheme").addEventListener("click",function(){

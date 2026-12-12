@@ -6,8 +6,8 @@
   中断后重跑只补未完成部分。对同一日期重复执行本工具是安全的。
 * **单条失败不影响整体**：任一视频在转写/采样/总结环节抛错，都只会把该条标成
   ``failed`` 并记录原因，日报仍会生成，并在附录里列出失败条目。
-* **预算可控**：默认串行处理视频（``item_concurrency=2``），长视频限制分块数；
-  每轮结束打印 token 用量，便于核对成本。
+* **预算可控**：单条处理并发度由 ``bilibili.max_concurrency`` 配置（不再写死 2），
+  长视频限制分块数；每轮结束打印 token 用量，便于核对成本。
 """
 
 from __future__ import annotations
@@ -136,7 +136,8 @@ class DigestService:
         self.audio_fetcher = audio_fetcher if audio_fetcher is not None else AudioFetcher()
         self.transcripts = TranscriptService(config)
         self._progress = progress or (lambda msg: None)
-        self._item_sem = asyncio.Semaphore(2)
+        self._concurrency = max(1, int(config.bilibili.max_concurrency or 1))
+        self._item_sem = asyncio.Semaphore(self._concurrency)
 
     # ------------------------------------------------------------------ 资源
     @contextlib.asynccontextmanager
@@ -239,7 +240,10 @@ class DigestService:
                         })
                         self._log(f"× {ev.title[:24]} 失败：{exc}")
 
-            workers = [asyncio.create_task(worker()) for _ in range(min(2, len(todo) or 1))]
+            workers = [
+                asyncio.create_task(worker())
+                for _ in range(min(self._concurrency, len(todo) or 1))
+            ]
             await asyncio.gather(*workers)
 
             summary.token_usage = llm.usage.as_dict()

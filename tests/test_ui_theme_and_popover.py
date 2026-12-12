@@ -14,9 +14,9 @@ def test_scrollbar_colors_are_per_theme_tokens():
     assert "scrollbar-color:var(--sb-thumb) transparent" in UI
     assert "background:var(--sb-thumb)" in UI
     assert "background:var(--sb-thumb-hover)" in UI
-    # 深色用浅色条
-    assert "rgba(241,245,249,.30)" in UI
-    assert "rgba(15,23,42,.24)" in UI
+    # 浅色模式用深色条，深色模式用浅色条；两种颜色都来自 --sb-thumb token
+    assert "--sb-thumb:rgba(17,17,19,.20)" in UI
+    assert "--sb-thumb:rgba(255,255,255,.22)" in UI
 
 
 def test_html_has_a_background_to_avoid_white_scrollbar_gutter():

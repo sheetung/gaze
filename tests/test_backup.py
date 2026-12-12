@@ -14,7 +14,7 @@ import pytest
 
 from gaze import backup
 from gaze.config import _ENV_OVERRIDES, load_config
-from gaze.store import Store
+from gaze.store import SCHEMA_VERSION, Store
 
 
 @pytest.fixture(autouse=True)
@@ -58,7 +58,7 @@ def test_restore_all_and_partial(tmp_path):
         blob = backup.create(src, raw, 'all', False, '')
     manifest, checked = backup.inspect(blob, '')
     assert manifest['scope'] == 'all' and not manifest['credentials']
-    assert manifest['database']['schema_version'] == 1
+    assert manifest['database']['schema_version'] == SCHEMA_VERSION
     meta = json.loads(checked.files['settings.json'])
     assert meta['settings'] == {'general': {'timezone': 'Asia/Shanghai'}, 'llm': {}}
     current = {'web': {'auth_hash': 'preserve'}, 'llm': {'api_key': 'existing'}}

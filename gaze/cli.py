@@ -143,7 +143,8 @@ async def _cmd_webhook_test(config: Config, args) -> int:
         stats={"video_count": 0, "total_minutes": 0},
         analysis={"insights": [{"type": "测试", "text": "来自 gaze 的测试消息"}]},
     )
-    print(f"发送到：{hook.url.split('?')[0]}（format={hook.format}）")
+    parsed = urllib.parse.urlsplit(hook.url)
+    print(f"发送到：{parsed.scheme}://{parsed.netloc}/…（format={hook.format}）")
     result = await send(hook, title=title, text=text)
     print("结果：", "成功" if result.ok else "失败")
     print("  status:", result.status)

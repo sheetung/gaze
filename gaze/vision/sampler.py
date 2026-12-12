@@ -15,23 +15,43 @@
 广告/口播推广段的识别（画面出现商品页、扫码引导等信号）。
 
 未配置视觉模型或没有取帧能力时，整条通道自动跳过，不会阻塞日报生成。
+
+外部命令与配置约定（审查 P0 / P2）
+--------------------------------
+* ffmpeg / 视频获取命令一律走 ``create_subprocess_exec``（**不用 shell**）：命令字符串
+  先 :func:`shlex.split` 成参数列表，含空格的路径不会被拆断，也没有命令注入面。
+* 外部来源的 ``bvid`` 先用 :data:`BVID_PATTERN` 校验，非法即抛明确错误。
+* 可能挂起的调用（解析视频源、场景检测、抽帧）统一加超时，超时后 kill + 收尸。
+* 解析视频源用的临时目录由 :class:`FFmpegFrameFetcher` 统一管理，``close()`` /
+  析构时清理；外部下载得到的媒体文件在 fetcher 生命周期内复用，结束时一并删除。
+* **``frame_long_edge`` 必须真正生效**：既限制 ffmpeg 抽帧的缩放，也在送模型前
+  对图片做一次兜底缩放（见 :func:`_data_url`），保证模型看到的是“按配置缩放后”的图。
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
+import io
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Protocol
+from typing import Any, Protocol
 
 from ..config import VisionSettings
 from ..llm.client import LLMClient, image_message
-from ..transcript.pipeline import Transcript
+from ..transcript.pipeline import (
+    DEFAULT_MEDIA_TIMEOUT_SEC,
+    MEDIA_TIMEOUT_ENV,
+    Transcript,
+    _env_seconds,
+    _run_command,
+    require_bvid,
+    split_command,
+)
 
 FRAME_PROMPT = """你在帮我总结一个 B站视频。下面给你若干张“视频画面截图”和同一时间点的字幕。
 
@@ -99,44 +119,150 @@ def mmss(seconds: float) -> str:
     return f"{total // 60:02d}:{total % 60:02d}"
 
 
+# -------------------------------------------------------------- 图像缩放
+def scale_cap_filter(long_edge: int) -> str:
+    """生成“最长边不超过 ``long_edge``、保持比例、不放大”的 ffmpeg 滤镜。
+
+    原实现是 ``scale='min(1280,iw)':-2``：只限制宽度，竖屏/高图会被放宽。
+    这里同时限制宽高，且用 ``trunc(...,2)`` 保证偶数尺寸（yuv420p 要求）。
+    """
+    edge = max(1, int(long_edge))
+    return (
+        f"scale='trunc(min({edge},iw)/2)*2':"
+        f"'trunc(min({edge},ih)/2)*2':force_original_aspect_ratio=decrease"
+    )
+
+
+def _downscale_image(raw: bytes, long_edge: int) -> bytes | None:
+    """把图片最长边缩到 ``long_edge`` 以内，返回缩放后的字节。
+
+    返回 ``None`` 表示“无需/无法缩放，用原图”：已满足尺寸、没装 Pillow、
+    受像素上限保护、或解码失败。**绝不因缩放失败把整条视觉通道弄挂。**
+    """
+    edge = max(1, int(long_edge))
+    try:
+        from PIL import Image  # type: ignore
+
+        Image.MAX_IMAGE_PIXELS = 80_000_000
+        with Image.open(io.BytesIO(raw)) as im:
+            width, height = im.size
+            if max(width, height) <= edge:
+                return None
+            scale = edge / float(max(width, height))
+            new_size = (max(1, int(width * scale)), max(1, int(height * scale)))
+            resized = im.resize(new_size, Image.LANCZOS)
+            fmt = "PNG" if (im.mode in ("RGBA", "LA", "P")) else "JPEG"
+            if fmt == "JPEG" and resized.mode not in ("RGB", "L"):
+                resized = resized.convert("RGB")
+            out = io.BytesIO()
+            resized.save(out, format=fmt, quality=85)
+            return out.getvalue()
+    except Exception:
+        return None
+
+
+def _data_url(path: Path, long_edge: int = 0) -> str:
+    """读图并编码成 data URL；``long_edge>0`` 时先按配置缩放（送模型前必做）。"""
+    raw = path.read_bytes()
+    mime = "image/png" if path.suffix.lower() == ".png" else "image/jpeg"
+    if long_edge and long_edge > 0:
+        scaled = _downscale_image(raw, long_edge)
+        if scaled is not None:
+            raw, mime = scaled, "image/png"
+    return f"data:{mime};base64,{base64.b64encode(raw).decode()}"
+
+
 class FFmpegFrameFetcher:
     """用 ffmpeg 从本地视频文件抽帧。
 
     出于合规考虑，本项目不内置视频下载；如果你已经有本地文件或合法的获取
     方式，设置 ``GAZE_VIDEO_DIR``（目录内为 ``{bvid}.mp4``）或
     ``GAZE_VIDEO_CMD``（支持 {bvid} {out} 占位符）即可启用。
+
+    ``frame_long_edge`` 可由 :func:`run_visual_stage` 在取帧前注入；缺省时按 1280
+    兜底，最终仍会由 :func:`_data_url` 按配置对送模型的图片再缩放一次。
     """
 
-    def __init__(self, *, video_dir: str | None = None, video_cmd: str | None = None):
+    def __init__(self, *, video_dir: str | None = None, video_cmd: str | None = None,
+                 timeout: float | None = None):
         self.video_dir = video_dir or os.environ.get("GAZE_VIDEO_DIR", "")
         self.video_cmd = video_cmd or os.environ.get("GAZE_VIDEO_CMD", "")
+        self.timeout = (
+            timeout if timeout is not None
+            else _env_seconds(MEDIA_TIMEOUT_ENV, DEFAULT_MEDIA_TIMEOUT_SEC)
+        )
+        self.frame_long_edge: int | None = None
         self._media_cache: dict[str, Path | None] = {}
+        # 视频源下载目录。由 fetcher 自己持有，close()/析构时一并清理。
+        self._work_dir: tempfile.TemporaryDirectory[str] | None = None
 
     @property
     def available(self) -> bool:
         return bool(shutil.which("ffmpeg")) and bool(self.video_dir or self.video_cmd)
 
+    # -- 生命周期：临时目录在这里统一回收 ---------------------------------
+    def _ensure_work_dir(self) -> Path:
+        if self._work_dir is None:
+            self._work_dir = tempfile.TemporaryDirectory(prefix="gaze-video-")
+        return Path(self._work_dir.name)
+
+    def close(self) -> None:
+        """清掉下载的媒体与临时目录（幂等，可多次调用）。
+
+        只清自己下载到临时目录里的文件；``GAZE_VIDEO_DIR`` 里的用户文件不动，
+        只清缓存引用。
+        """
+        self._media_cache = {}
+        work = self._work_dir
+        self._work_dir = None
+        if work is not None:
+            try:
+                work.cleanup()
+            except Exception:
+                pass
+
+    def __del__(self):  # pragma: no cover - 解释器退出时兜底
+        try:
+            self.close()
+        except Exception:
+            pass
+
     async def _resolve_media(self, bvid: str, work: Path) -> Path | None:
+        bvid = require_bvid(bvid, error_cls=ValueError)
         if self.video_dir:
             candidate = Path(self.video_dir) / f"{bvid}.mp4"
             if candidate.exists():
                 return candidate
         if self.video_cmd:
             out = work / f"{bvid}.mp4"
-            proc = await asyncio.create_subprocess_shell(
-                self.video_cmd.format(bvid=bvid, out=str(out)),
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            )
-            await proc.communicate()
-            if out.exists():
+            try:
+                template = self.video_cmd.format(bvid=bvid, out=str(out),
+                                                 aid="", cid="")
+            except (KeyError, IndexError, ValueError) as exc:
+                raise ValueError(f"视频获取命令格式化失败：{exc}") from exc
+            try:
+                argv = split_command(template)
+            except ValueError as exc:
+                raise ValueError(f"视频获取命令无法解析：{exc}") from exc
+            if not argv:
+                return None
+            try:
+                code, _err = await _run_command(
+                    argv, timeout=self.timeout, error_cls=RuntimeError,
+                    what="视频获取命令",
+                )
+            except (RuntimeError, OSError):
+                return None
+            if code == 0 and out.exists() and out.stat().st_size > 0:
                 return out
         return None
 
     async def _media(self, bvid: str) -> Path | None:
         """解析（并缓存）视频文件，避免场景检测和抽帧各下载一次。"""
+        bvid = require_bvid(bvid, error_cls=ValueError)
         if bvid in self._media_cache:
             return self._media_cache[bvid]
-        work = Path(tempfile.mkdtemp(prefix=f"gaze-video-{bvid}-"))
+        work = self._ensure_work_dir()
         media = await self._resolve_media(bvid, work)
         self._media_cache[bvid] = media
         return media
@@ -144,6 +270,8 @@ class FFmpegFrameFetcher:
     async def scenes(self, bvid: str, threshold: float = 0.35,
                      limit: int = 400) -> list[float]:
         """用 ffmpeg 场景检测拿到画面切换的时间点（秒）。"""
+        # bvid 校验放在 available 之前：非法输入必须报错，而不是被“不可用”吞掉
+        require_bvid(bvid, error_cls=ValueError)
         if not self.available:
             return []
         media = await self._media(bvid)
@@ -155,33 +283,39 @@ class FFmpegFrameFetcher:
             "-f", "null", "-",
         ]
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+            _code, err = await _run_command(
+                cmd, timeout=self.timeout, error_cls=RuntimeError, what="场景检测",
             )
-            _, err = await proc.communicate()
-        except Exception:
+        except (RuntimeError, OSError):
             return []
         times = [float(m) for m in re.findall(rb"pts_time:([0-9.]+)", err or b"")]
         return times[:limit]
 
     async def fetch(self, bvid: str, timestamps: list[float], out_dir: Path) -> dict[float, Path]:
+        require_bvid(bvid, error_cls=ValueError)
         if not self.available:
             return {}
         media = await self._media(bvid)
         if media is None:
             return {}
+        edge = self.frame_long_edge or 1280
+        vf = scale_cap_filter(edge)
         frames: dict[float, Path] = {}
+        out_dir.mkdir(parents=True, exist_ok=True)
         for idx, ts in enumerate(timestamps):
             out = out_dir / f"{bvid}_{idx:02d}.jpg"
             cmd = [
                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                 "-ss", str(max(0.0, ts)), "-i", str(media),
-                "-frames:v", "1", "-vf", "scale='min(1280,iw)':-2", str(out),
+                "-frames:v", "1", "-vf", vf, str(out),
             ]
-            proc = await asyncio.create_subprocess_exec(
-                *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-            )
-            await proc.communicate()
+            try:
+                await _run_command(
+                    cmd, timeout=self.timeout, error_cls=RuntimeError,
+                    what=f"抽帧 @{ts}",
+                )
+            except (RuntimeError, OSError):
+                continue
             if out.exists() and out.stat().st_size > 0:
                 frames[ts] = out
         return frames
@@ -290,6 +424,7 @@ async def analyze_frames(
         for ts, path in batch:
             label = mmss(ts)
             lines.append(f"- 时间点 {label}｜字幕：{align_transcript(transcript, ts) or '（无字幕）'}")
+            # 关键：按 frame_long_edge 缩放后再送模型（此前该配置被忽略）
             images.append(_data_url(path, settings.frame_long_edge))
         prompt = FRAME_PROMPT.format(title=title, up=up_name, duration=mmss(duration))
         prompt += "\n\n本次时间点与对应字幕：\n" + "\n".join(lines)
@@ -334,16 +469,6 @@ def _label_to_sec(label: str, fallback: float) -> float:
         return fallback
 
 
-def _data_url(path: Path, long_edge: int) -> str:
-    import base64
-
-    raw = path.read_bytes()
-    mime = "image/jpeg"
-    if path.suffix.lower() == ".png":
-        mime = "image/png"
-    return f"data:{mime};base64,{base64.b64encode(raw).decode()}"
-
-
 async def run_visual_stage(
     *,
     llm: LLMClient | None,
@@ -363,6 +488,13 @@ async def run_visual_stage(
         return VisualResult(skipped_reason="未配置多模态模型")
     if frame_fetcher is None:
         return VisualResult(skipped_reason="未配置取帧方式（GAZE_VIDEO_DIR / GAZE_VIDEO_CMD）")
+    # 把 frame_long_edge 注入取帧器：ffmpeg 直接产出接近目标尺寸的帧，
+    # 避免高分辨率视频抽帧又解码再缩放的浪费（送模型前仍会按配置兜底缩放）。
+    if hasattr(frame_fetcher, "frame_long_edge"):
+        try:
+            frame_fetcher.frame_long_edge = settings.frame_long_edge  # type: ignore[attr-defined]
+        except Exception:
+            pass
     scene_times: list[float] | None = None
     if settings.scene_detect and hasattr(frame_fetcher, "scenes"):
         try:

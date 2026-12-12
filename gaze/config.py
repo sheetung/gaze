@@ -53,6 +53,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "chunk_chars": 8000,
         "chunk_overlap": 400,
         "summary_target_chars": 1200,
+        # 单日 token 预算上限；0 表示不限制。超过后新的请求会被拒绝。
+        "max_daily_tokens": 0,
     },
     "transcript": {
         "prefer": ["cc", "ai", "asr"],
@@ -162,7 +164,7 @@ def _lookup_env(spec: str) -> str:
 @dataclass
 class LLMSettings:
     base_url: str
-    api_key: str
+    api_key: str = field(repr=False)
     item_model: str
     digest_model: str
     vision_model: str
@@ -172,6 +174,7 @@ class LLMSettings:
     chunk_chars: int
     chunk_overlap: int
     summary_target_chars: int
+    max_daily_tokens: int = 0
 
     @property
     def has_key(self) -> bool:
@@ -180,9 +183,9 @@ class LLMSettings:
 
 @dataclass
 class BilibiliSettings:
-    sessdata: str
-    bili_jct: str
-    buvid3: str
+    sessdata: str = field(repr=False)
+    bili_jct: str = field(repr=False)
+    buvid3: str = field(repr=False)
     request_interval: float
     request_jitter: float
     max_concurrency: int
@@ -213,7 +216,7 @@ class ASRSettings:
     compute_type: str
     max_duration_sec: int
     cloud_base_url: str
-    cloud_api_key: str
+    cloud_api_key: str = field(repr=False)
     cloud_key_env: str
     cloud_model: str
     cloud_chunk_sec: int
@@ -248,7 +251,7 @@ class DigestSettings:
 @dataclass
 class WebhookSettings:
     enabled: bool
-    url: str
+    url: str = field(repr=False)
     format: str
     secret: str
     mode: str
@@ -344,7 +347,6 @@ def load_config(path: str | Path | None = None, *, overrides: Mapping[str, Any] 
         调用方直接覆盖的字典（测试/CLI 参数用），优先级最高。
     """
     data = copy.deepcopy(DEFAULT_CONFIG)
-    file_vision: dict = {}      # 配置文件里 [vision] 的原始内容（未合并默认值）
 
     resolved: Path | None = None
     if path is not None:
@@ -367,7 +369,6 @@ def load_config(path: str | Path | None = None, *, overrides: Mapping[str, Any] 
             raise ConfigError("当前 Python 缺少 tomllib/tomli，无法读取 TOML 配置")
         with resolved.open("rb") as fh:
             loaded = _toml.load(fh)
-        file_vision = (loaded.get("vision") or {}) if isinstance(loaded, dict) else {}
         data = _deep_merge(data, loaded)
         # 相对 data_dir 以配置文件所在目录为基准
         base = resolved.parent
@@ -408,6 +409,7 @@ def load_config(path: str | Path | None = None, *, overrides: Mapping[str, Any] 
         chunk_chars=max(800, _as_int(llm_raw.get("chunk_chars"), 8000)),
         chunk_overlap=max(0, _as_int(llm_raw.get("chunk_overlap"), 400)),
         summary_target_chars=max(200, _as_int(llm_raw.get("summary_target_chars"), 1200)),
+        max_daily_tokens=max(0, _as_int(llm_raw.get("max_daily_tokens"), 0)),
     )
 
     b_raw = data["bilibili"]
@@ -441,14 +443,11 @@ def load_config(path: str | Path | None = None, *, overrides: Mapping[str, Any] 
     )
 
     v_raw = data["vision"]
-    # 旧配置里 max_frames 的语义是「整片总张数」（常见 10~12），
-    # 换成按间隔采样后会变成严重瓶颈。没有新字段就视为旧配置，用新的默认上限。
-    legacy_vision = "min_interval_sec" not in file_vision
-    cap_value = 20 if legacy_vision else _as_int(v_raw.get("max_frames"), 20)
-
+    # 直接尊重用户配置的 max_frames。此前在「没有 min_interval_sec」时会把
+    # max_frames 一律覆盖成 20，导致用户显式设置的 max_frames 根本不生效。
     vision = VisionSettings(
         enabled=_as_bool(v_raw.get("enabled"), True),
-        max_frames=max(1, min(2000, cap_value)),
+        max_frames=max(1, min(2000, _as_int(v_raw.get("max_frames"), 20))),
         min_interval_sec=max(1, _as_int(v_raw.get("min_interval_sec"), 15)),
         scene_detect=_as_bool(v_raw.get("scene_detect"), True),
         frame_long_edge=max(256, _as_int(v_raw.get("frame_long_edge"), 720)),

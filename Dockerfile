@@ -6,7 +6,6 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     GAZE_DATA_DIR=/app/data \
-    GAZE_ALLOW_LAN=1 \
     GAZE_PORT=8787 \
     TZ=Asia/Shanghai
 
@@ -22,7 +21,10 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-RUN mkdir -p /app/config /app/data
+# 以非 root 运行：容器被攻破时也拿不到宿主机映射目录以外的权限。
+# GAZE_ALLOW_LAN 交给 compose 显式传入，镜像本身不再默认监听 0.0.0.0。
+RUN groupadd --gid 10001 gaze && useradd --uid 10001 --gid 10001 --no-create-home gaze \
+    && mkdir -p /app/config /app/data
 
 COPY pyproject.toml README.md LICENSE ./
 COPY gaze ./gaze
@@ -33,4 +35,6 @@ EXPOSE 8787
 VOLUME ["/app/data"]
 
 # 配置与数据都通过挂载进来；没挂 config.toml 时使用内置默认值
+USER gaze
+
 CMD ["python", "-m", "gaze.cli", "serve"]

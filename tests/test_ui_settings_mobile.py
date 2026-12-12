@@ -56,7 +56,7 @@ def test_batch_modal_scrolls_only_its_fields():
     actions = block[block.index("#batchModal .modal-actions{"):]
     actions = actions[: actions.index("}")]
     assert "flex:none" in actions, "操作栏不能参与压缩，否则会被裁掉"
-    assert "border-top:1px solid var(--line)" in actions
+    assert "border-top:1px solid var(--line-soft)" in actions
 
 
 def test_batch_modal_has_small_viewport_rules():

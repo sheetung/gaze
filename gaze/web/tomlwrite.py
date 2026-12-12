@@ -18,7 +18,9 @@ _BARE_OK = set(
 def _fmt_key(key: str) -> str:
     if key and all(ch in _BARE_OK for ch in key):
         return key
-    return '"' + str(key).replace('"', '\\"') + '"'
+    escaped = (str(key).replace("\\", "\\\\").replace('"', '\\"')
+               .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t"))
+    return '"' + escaped + '"'
 
 
 def _fmt_value(value: Any) -> str:
@@ -32,7 +34,8 @@ def _fmt_value(value: Any) -> str:
                 raise ValueError("暂不支持「表数组」，请改用普通列表或标量")
         return "[" + ", ".join(_fmt_value(v) for v in value) + "]"
     text = str(value)
-    escaped = text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+    escaped = (text.replace("\\", "\\\\").replace('"', '\\"')
+               .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t"))
     return f'"{escaped}"'
 
 

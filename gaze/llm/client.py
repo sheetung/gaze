@@ -16,7 +16,10 @@ import asyncio
 import json
 import random
 import re
+import time
 from dataclasses import dataclass, field
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
@@ -26,6 +29,37 @@ from ..config import LLMSettings
 
 class LLMError(RuntimeError):
     pass
+
+
+def parse_retry_after(value: str | None) -> float | None:
+    """解析 ``Retry-After``：既支持秒数，也支持 HTTP-Date。
+
+    返回等待秒数；无法解析时返回 ``None``，交由调用方回退到默认退避。
+    HTTP-Date 已过期时按 0 处理（立即重试）。
+    """
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    # 数字秒数
+    try:
+        seconds = float(text)
+    except ValueError:
+        seconds = None
+    if seconds is not None:
+        return seconds if seconds >= 0 else 0.0
+    # HTTP-Date，例如 "Wed, 21 Oct 2015 07:28:00 GMT"
+    try:
+        dt = parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        return None
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    delta = dt.timestamp() - time.time()
+    return delta if delta > 0 else 0.0
 
 
 @dataclass
@@ -161,8 +195,13 @@ class LLMClient:
             payload["response_format"] = {"type": "json_object"}
 
         last_error: Exception | None = None
+        # 400 且带了 response_format 时，允许“去掉该参数重试一次”。
+        # 部分兼容端点对 response_format 直接报 400；降级后多数能正常返回 JSON。
+        downgrade_attempted = False
         async with self._sem:
-            for attempt in range(retries):
+            attempt = 0
+            while attempt < retries:
+                self._check_budget()
                 try:
                     resp = await self.client.post(
                         f"{self.settings.base_url}/chat/completions", json=payload
@@ -170,15 +209,31 @@ class LLMClient:
                 except httpx.HTTPError as exc:
                     last_error = LLMError(f"网络错误：{exc}")
                     await asyncio.sleep(min(30.0, 2 ** attempt) + random.uniform(0, 0.8))
+                    attempt += 1
+                    continue
+
+                if resp.status_code == 400 and json_mode and not downgrade_attempted \
+                        and "response_format" in payload:
+                    # 上游不接受 response_format：去掉后重试一次（不占用重试次数）
+                    payload.pop("response_format", None)
+                    downgrade_attempted = True
+                    last_error = LLMError(
+                        f"上游拒绝 response_format（HTTP 400），已降级重试：{resp.text[:200]}"
+                    )
                     continue
 
                 if resp.status_code == 429 or resp.status_code >= 500:
-                    retry_after = float(resp.headers.get("retry-after") or 0) or None
-                    delay = retry_after or min(45.0, 2 ** attempt) + random.uniform(0, 1.0)
+                    retry_after = parse_retry_after(resp.headers.get("retry-after"))
+                    delay = (
+                        retry_after
+                        if retry_after is not None
+                        else min(45.0, 2 ** attempt) + random.uniform(0, 1.0)
+                    )
                     await asyncio.sleep(delay)
                     last_error = LLMError(
                         f"上游限流/错误 HTTP {resp.status_code}: {resp.text[:200]}"
                     )
+                    attempt += 1
                     continue
 
                 if resp.status_code >= 400:
@@ -190,6 +245,7 @@ class LLMClient:
                 choices = data.get("choices") or []
                 if not choices:
                     last_error = LLMError(f"响应缺少 choices: {str(data)[:300]}")
+                    attempt += 1
                     continue
                 content = (choices[0].get("message") or {}).get("content") or ""
                 usage_raw = data.get("usage") or {}
@@ -201,6 +257,15 @@ class LLMClient:
                 return LLMResponse(text=content, usage=usage, raw=data)
 
         raise last_error or LLMError("LLM 请求失败")
+
+    def _check_budget(self) -> None:
+        """单日 token 预算闸门：0/未设置表示不限制。"""
+        limit = int(getattr(self.settings, "max_daily_tokens", 0) or 0)
+        if limit > 0 and self.usage.total >= limit:
+            raise LLMError(
+                f"已达单日 token 预算上限（已用 {self.usage.total} / 上限 {limit}），"
+                "为避免继续产生费用，本次不再发起新的模型请求。"
+            )
 
     async def chat_json(
         self,

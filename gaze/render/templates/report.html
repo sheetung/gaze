@@ -204,6 +204,12 @@
     });
   }
 
+  // 只放行 http/https 协议，其余（javascript:、data:、vbscript: 等）一律返回空串
+  function safeUrl(u) {
+    var s = String(u == null ? "" : u).trim();
+    return /^https?:\/\//i.test(s) ? s : "";
+  }
+
   // 极简 Markdown：标题、列表、加粗、行内代码、链接、引用、段落
   function md(src) {
     var lines = String(src || "").split(/\r?\n/);
@@ -357,13 +363,15 @@
     html.push('<article class="item">');
     html.push('<div class="head">');
     if (it.thumb) {
-      html.push('<img class="thumb" src="' + it.thumb + '" alt="" data-zoom="' + it.thumb + '">');
+      html.push('<img class="thumb" src="' + esc(it.thumb) + '" alt="" data-zoom="' + esc(it.thumb) + '">');
     } else if (it.cover) {
-      html.push('<img class="thumb" src="' + esc(it.cover) + '" alt="" referrerpolicy="no-referrer" loading="lazy">');
+      html.push('<img class="thumb" src="' + esc(safeUrl(it.cover)) + '" alt="" referrerpolicy="no-referrer" loading="lazy">');
     }
     html.push("<div>");
-    html.push("<h3><a href='" + esc(it.url) + "' target='_blank' rel='noopener'>" +
-              (idx + 1) + ". " + esc(it.title) + "</a></h3>");
+    var link = esc(safeUrl(it.url));
+    html.push("<h3>" + (link
+      ? "<a href='" + link + "' target='_blank' rel='noopener'>" + (idx + 1) + ". " + esc(it.title) + "</a>"
+      : (idx + 1) + ". " + esc(it.title)) + "</h3>");
     var meta = [esc(it.up)];
     meta.push(esc(it.watched_at));
     meta.push("估算观看 " + minutes(it.watch_minutes));
@@ -387,7 +395,8 @@
     if (it.chapters && it.chapters.length) {
       html.push('<details open class="chapters"><summary>章节（点击跳转）</summary><ul>');
       it.chapters.forEach(function (ch) {
-        var base = (it.url || "").split("?")[0];
+        var base = safeUrl((it.url || "").split("?")[0]);
+        if (!base) return;
         var link = base + "?t=" + (ch.start || 0);
         html.push('<li><a href="' + esc(link) + '" target="_blank" rel="noopener">' +
           esc(ch.label || "") + "</a> " + esc(ch.title || "") + "</li>");

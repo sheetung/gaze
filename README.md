@@ -2,15 +2,15 @@
 
 # 观己 · gaze
 
-**看的虽是视频，照的是自己。**
+**记录所看，沉淀所得。**
 
 单条总结 → 每日回顾 → 长期画像 · 词表自己长 · 本地运行 · 只读访问
 
-![Version](https://img.shields.io/badge/version-0.7.0-fb5c8d?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.7.2-fb5c8d?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)
-![Deps](https://img.shields.io/badge/运行时依赖-httpx%20%2B%20tzdata-fb5c8d?style=flat-square)
+![Deps](https://img.shields.io/badge/运行时依赖-httpx%20%2B%20cryptography%20%2B%20tzdata-fb5c8d?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-0f9d76?style=flat-square)
-![Tests](https://img.shields.io/badge/tests-79%20passed-0f9d76?style=flat-square)
+![Tests](https://img.shields.io/badge/tests-470%2B%20offline-0f9d76?style=flat-square)
 
 [简介](#简介) · [部署](#部署) · [核心设计](#核心设计) · [使用](#使用) · [项目与成本](#项目与成本) · [常见问题](#常见问题)
 
@@ -29,7 +29,7 @@
 5. 把标签长期聚合成**个人画像**：兴趣结构、学与玩的比例、注意力深度、最近的变化；
 6. 输出 **Markdown** 与**单文件 HTML** 日报，并提供一个本地网页控制台。
 
-控制台里还有：**趋势页**（按今天 / 24 小时 / 7 天 / 30 天 / 全部 / 自定义区间看指标、曲线与全年热力图）、**画像页**（长期兴趣结构）、**日志页**（生成过程实时可见），以及**可选的面板登录**（默认关闭，设置里一键开启）。
+控制台里还有：**趋势页**（按今天 / 24 小时 / 7 天 / 30 天 / 全部 / 自定义区间看指标、曲线与全年热力图）、**画像页**（长期兴趣结构）、**日志页**（生成过程实时可见），以及**可选的面板登录**（默认关闭，设置里一键开启）。界面支持浅/深色毛玻璃主题切换、桌面端侧栏折叠为纯图标栏、顶栏随滚动自动显隐，并可在设置里查看持久化 Token 用量统计。
 
 还可以让它自己跑：**定时自动生成**——到点按你的时间与星期生成日报，错过会补跑，生成后按 Webhook 配置推送。只使用标准库，在面板里开关，保存即生效。
 
@@ -76,7 +76,7 @@ docker build -t gaze:local \
 
 镜像以非 root 的 `uid 10001` 运行，数据目录需要对应属主（见下）。
 
-镜像默认跟随 `ghcr.io/sheetung/gaze:latest`。要固定版本，在 `.env` 里设 `GAZE_IMAGE_TAG=v0.7.0`。
+镜像默认跟随 `ghcr.io/sheetung/gaze:latest`。要固定版本，在 `.env` 里设 `GAZE_IMAGE_TAG=v0.7.2`。
 
 > 镜像以非 root 的 `uid 10001` 运行。首次部署或从旧版本升级后，如果容器日志提示权限不足，先执行 `sudo chown -R 10001:10001 data config`；也可以在 `.env` 里用 `GAZE_UID` / `GAZE_GID` 改成宿主机当前用户。
 
@@ -114,7 +114,7 @@ docker compose logs -f --tail=100 gaze
 | 想做什么 | 该执行 |
 | --- | --- |
 | 升级到新版本 | `docker compose pull && docker compose up -d` |
-| 固定到某个版本 | `.env` 里设 `GAZE_IMAGE_TAG=v0.7.0`，再同上 |
+| 固定到某个版本 | `.env` 里设 `GAZE_IMAGE_TAG=v0.7.2`，再同上 |
 | 改了 compose（端口、挂载、环境变量） | `docker compose up -d` |
 | 只想重启 | `docker compose restart gaze` |
 
@@ -214,6 +214,14 @@ analyze_frames()    看图：回答「画面在展示什么 / 与字幕是否一
 
 两处刻意做诚实的地方：画像文字**不依赖 LLM**（本地统计确定性生成，没配 Key 也能看）；会**区分「统计窗口」与「实际有记录的天数」**——窗口设 30 天但只有 1 天数据时，直接写「仅 1 天有记录，还谈不上长期画像」。
 
+### 混合信息密度评分
+
+视频信息密度采用 **70% 本地固定算法 + 30% 大模型语义分** 的混合模式（纯标准库实现、零额外 Token），从信息熵（双字组丰富度与 zlib 压缩比）、实体与数据密度、结构与可落地性、纯净度（扣减高频口水词与推广段）四维计算，并结合依据等级修正，跨天对比更稳定。
+
+### 异常处理与断点续跑
+
+视频按条顺序处理并逐条落库；请求大模型遇限流、超时、鉴权失败等异常时会先退避重试，连续故障触发**熔断停止**；运行中也支持随时**手动停止**。已完成条目全部保留，排除问题后再点一次「生成」（默认增量模式）即可从失败处继续，不重复消耗已成功的 Token。
+
 ---
 
 ## 使用
@@ -225,7 +233,7 @@ analyze_frames()    看图：回答「画面在展示什么 / 与字幕是否一
 | 分区 | 要填什么 |
 | --- | --- |
 | **B站登录** | `SESSDATA`（必填，浏览器 F12 → Application → Cookies 复制，含 `%2C` 原样粘贴）、`bili_jct`（可选）、请求间隔与风控策略 |
-| **大模型** | Base URL + API Key（任意 OpenAI 兼容端点）；填好后点**「扫描模型」**，点模型框本身即可展开「上检索、下列表」的列表（框内显示当前模型），可直接挑选或手填任意模型 id；再选单条总结 / 整日汇总 / 多模态模型与 temperature |
+| **大模型** | Base URL + API Key（任意 OpenAI 兼容端点）；填好后点**「扫描模型」**，点模型框本身即可展开「上检索、下列表」的列表（框内显示当前模型），可直接挑选或手填任意模型 id；再选单条总结 / 整日汇总 / 多模态模型与 temperature，并可查看近期持久化 Token 用量统计 |
 | **采样与日报** | 画面采样与场景检测开关（帧数、去重间隔和分辨率由应用预设）、日报范围、单日上限、跨日趋势 |
 | **Webhook** | 启用、地址、格式、加签密钥、内容量（可先发测试消息） |
 | **网页面板** | 允许局域网访问、端口 |
@@ -252,7 +260,7 @@ analyze_frames()    看图：回答「画面在展示什么 / 与字幕是否一
 
 **批量**：在自绘日历上选起止日期。区间按**左闭右开**理解——选 6 号 → 7 号表示「6 号 00:00 到 7 号 00:00」，即只生成 6 号一天；日历下方会实时显示「将生成 N 天：…」的预览。多日批量默认不逐日推送，避免刷屏。
 
-**跑起来之后**：会自动跳到左侧「日志」页，逐日进度和失败原因都在那儿实时追加。单日失败不会中断后续日期。
+**跑起来之后**：会自动跳到左侧「日志」页，逐日进度和失败原因都在那儿实时追加。单日失败不会中断后续日期。运行中支持随时手动停止，遇连续模型异常会自动熔断；已完成的视频会保留，修复后再点「生成」即可断点续跑。
 
 **单条视频总结**
 
@@ -385,27 +393,29 @@ UP主 · 观看时间 · 时长 · 完播率 · 信息密度 · 依据（字幕�
 ```
 gaze/
 ├── config.py        配置加载（TOML + 环境变量覆盖）
-├── store.py         SQLite 持久层（观看记录 / 总结 / 标签 / 词表）
+├── store.py         SQLite 持久层（观看记录 / 总结 / 标签 / 词表 / Token 用量）
 ├── taxonomy.py      四个维度的定义、种子词表与规则分类器
 ├── vocab.py         词表生长与复用（AI 新建的词在这里登记）
 ├── tagging.py       打标：规则初判 → 模型复用优先 → 解析成稳定 key
+├── backup.py        加密备份与恢复（支持仅数据 / 仅设置 / 全量）
+├── scheduler.py     内置零依赖定时调度（threading + zoneinfo）
 ├── fetch/           历史记录 / 视频详情 / 字幕轨 / WBI 签名 / 限速与风控
 ├── transcript/      正文获取与转写（faster-whisper 本地 / 云端 ASR）
 ├── vision/          关键帧选点 + 与字幕对齐 + 多模态理解 + 广告段识别
 ├── llm/             OpenAI 兼容客户端（退避重试 / 并发闸门 / 用量统计）
-├── summarize/       单视频总结（分块 map → reduce，含降级路径）
+├── summarize/       单视频总结（分块 map → reduce，含降级路径）+ 70/30 混合信息密度评分
 ├── digest/          整日统计与归纳 + 个人画像聚合
 ├── render/          Markdown / HTML 渲染（自包含模板，无 CDN）
-├── web/             本地控制台（标准库 http.server + 原生 JS）
+├── web/             本地控制台（标准库 http.server + 按域拆分路由 + 毛玻璃界面与 ECharts 图表）
 ├── notify/          Webhook 推送（企业微信/钉钉/飞书/Slack/自定义，含加签）
 ├── service.py       编排：抓取 → 正文 → 采样 → 总结 → 打标 → 汇总 → 渲染 → 推送
 └── cli.py           命令行入口
 Dockerfile / docker-compose.yml
 scripts/             推送前自检等小工具
-tests/               79 个离线测试
+tests/               470+ 个离线测试
 ```
 
-**成本**：单视频短字幕 1 次调用，长视频按块提炼（最多 12 块）+ 1 次汇总；整日 1 次汇总 + 1 次趋势。一天 20 条视频按 DeepSeek 价格通常**几分到一两毛**。开启画面采样会明显增加 token（每帧都是一次图像输入），所以默认只在「正文不足」时才跑。每轮结束会打印 token 用量。
+**成本**：单视频短字幕 1 次调用，长视频按块提炼（最多 12 块）+ 1 次汇总；整日 1 次汇总 + 1 次趋势。一天 20 条视频按 DeepSeek 价格通常**几分到一两毛**。开启画面采样会明显增加 token（每帧都是一次图像输入），所以默认只在「正文不足」时才跑。已针对增量跳过与降级路径做省 Token 优化，每次调用的 Token 用量会持久化记录，可在面板里按日查看近期统计。
 
 ---
 
@@ -438,7 +448,7 @@ tests/               79 个离线测试
 
 ```bash
 python -m pip install -e ".[dev]"
-python -m pytest tests -q        # 197 个用例，全部离线
+python -m pytest tests -q        # 470+ 个用例，全部离线
 python scripts/check_privacy.py  # 发布前自查：不泄漏凭据/真实 bvid/本地数据
 ```
 
@@ -448,13 +458,13 @@ python scripts/check_privacy.py  # 发布前自查：不泄漏凭据/真实 bvid
 docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 ```
 
-测试不联网、不调用真实模型（用假客户端与假 LLM 覆盖端到端链路），涵盖 WBI 签名、字幕选轨与错轨拦截、历史字段语义、时长统计、词表生长与复用、画像加权、Webhook 载荷与加签、SQLite 幂等、Markdown/HTML 渲染、配置读写，以及面板侧的登录/会话、批量任务契约、日报缓存指纹、界面交互回归（筛选标签、模型下拉、统计区间、热力图自适应）与打包一致性。
+测试不联网、不调用真实模型（用假客户端与假 LLM 覆盖端到端链路），涵盖 WBI 签名、字幕选轨与错轨拦截、历史字段语义、时长统计、词表生长与复用、画像加权、混合信息密度评分、熔断/停止与 Token 用量统计、Webhook 载荷与加签、SQLite 幂等、Markdown/HTML 渲染、配置读写，以及面板侧的登录/会话、批量任务契约、日报缓存指纹、界面交互回归（筛选标签、模型下拉、统计区间、热力图自适应）与打包一致性。
 
 ---
 
 ## 设计规范与文档
 
-界面遵循一份统一的设计规范（**现代极简刊物风**），主面板、登录页与导出的 HTML 日报共用同一套 CSS Token：
+界面遵循一份统一的设计规范（**Raycast 式毛玻璃体系**），主面板、登录页与导出的 HTML 日报共用同一套 CSS Token：
 
 | 文档 | 内容 |
 | --- | --- |

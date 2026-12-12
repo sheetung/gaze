@@ -158,6 +158,9 @@ def test_ui_contains_usage_panel_and_simplified_digest_settings():
     assert "./api/job/cancel" in src
     assert "syncRawLinkUI()" in src
     assert 'id="window"' not in src
+    assert 'id="includeTrend"' not in src
+    assert "function fmtTokens(" in src
+    assert "usage-table-wrap" in src
 
 
 def test_parse_retry_after_caps_large_and_rejects_nan():

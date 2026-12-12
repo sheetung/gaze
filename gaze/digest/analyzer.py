@@ -310,7 +310,7 @@ class DailyAnalyzer:
         stats: DayStats,
         items: list[dict[str, Any]],
         history: list[dict[str, Any]] | None = None,
-        enable_trend: bool = True,
+        enable_trend: bool = False,
         trend_days: int = 14,
         model: str | None = None,
     ) -> DailyAnalysis:

@@ -1326,7 +1326,6 @@ function fillSettings(c){
   $("skipUnderSec").value=c.digest.skip_under_sec!=null?c.digest.skip_under_sec:15;
   $("skipWatchedUnderSec").value=c.digest.skip_watched_under_sec!=null?c.digest.skip_watched_under_sec:0;
   $("maxVideos").value=c.digest.max_videos_per_day;
-  $("includeTrend").checked=!!c.digest.include_trend;
   var sc=c.schedule||{};
   $("schedEnabled").checked=!!sc.enabled;
   $("schedTime").value=sc.time||"08:00";
@@ -1421,8 +1420,7 @@ function saveSettings(){
       scene_detect:$("sceneDetect").checked},
     digest:{max_videos_per_day:parseInt($("maxVideos").value,10)||60,
       skip_under_sec:Math.max(0,parseInt($("skipUnderSec").value,10)||0),
-      skip_watched_under_sec:Math.max(0,parseInt($("skipWatchedUnderSec").value,10)||0),
-      include_trend:$("includeTrend").checked},
+      skip_watched_under_sec:Math.max(0,parseInt($("skipWatchedUnderSec").value,10)||0)},
     schedule:{enabled:$("schedEnabled").checked, time:$("schedTime").value||"08:00",
       days:schedSelectedDays(), target:$("schedTarget").value,
       notify:$("schedNotify").checked, catch_up:$("schedCatchUp").checked},
@@ -1916,6 +1914,14 @@ function fmtNum(n){
   var v=Number(n)||0;
   return v.toLocaleString("zh-CN");
 }
+function fmtTokens(n){
+  var v=Number(n)||0;
+  if(v<0) return "-"+fmtTokens(-v);
+  if(v<1000) return String(Math.round(v));
+  if(v<999950) return (v/1e3).toFixed(1).replace(/\.0$/,"")+"K";
+  if(v<999950000) return (v/1e6).toFixed(2).replace(/\.?0+$/,"")+"M";
+  return (v/1e9).toFixed(2).replace(/\.?0+$/,"")+"B";
+}
 function loadLlmUsage(){
   var kpi=$("llmUsageKpi"), detail=$("llmUsageDetail");
   if(!kpi||!detail) return;
@@ -1929,27 +1935,27 @@ function loadLlmUsage(){
       var d=c.data;
       return '<div class="usage-kpi">'
         +'<div class="uk-label">'+esc(c.label)+'</div>'
-        +'<div class="uk-val">'+fmtNum(d.total_tokens)+'</div>'
-        +'<div class="uk-sub">'+fmtNum(d.calls)+' 次请求 · 输入 '+fmtNum(d.prompt_tokens)+' / 输出 '+fmtNum(d.completion_tokens)+'</div>'
+        +'<div class="uk-val" title="'+fmtNum(d.total_tokens)+' tokens">'+fmtTokens(d.total_tokens)+'</div>'
+        +'<div class="uk-sub">'+fmtNum(d.calls)+' 次请求 · 输入 <span title="'+fmtNum(d.prompt_tokens)+' tokens">'+fmtTokens(d.prompt_tokens)+'</span> / 输出 <span title="'+fmtNum(d.completion_tokens)+' tokens">'+fmtTokens(d.completion_tokens)+'</span></div>'
         +'</div>';
     }).join("");
     var models=u.by_model||[];
     var modelHtml='<div class="usage-card"><h3>按模型统计</h3>'+(models.length
-      ?'<table class="usage-table"><thead><tr><th>模型</th><th class="num">次数</th><th class="num">总 Token</th></tr></thead><tbody>'
+      ?'<div class="usage-table-wrap"><table class="usage-table"><thead><tr><th>模型</th><th class="num">次数</th><th class="num">总 Token</th></tr></thead><tbody>'
         +models.map(function(m){
           return '<tr><td class="mono" title="'+esc(m.model)+'">'+esc(m.model)+'</td>'
             +'<td class="num">'+fmtNum(m.calls)+'</td>'
-            +'<td class="num">'+fmtNum(m.total_tokens)+'</td></tr>';
-        }).join("")+'</tbody></table>'
+            +'<td class="num" title="'+fmtNum(m.total_tokens)+' tokens">'+fmtTokens(m.total_tokens)+'</td></tr>';
+        }).join("")+'</tbody></table></div>'
       :'<div class="muted" style="font-size:12px">暂无调用记录，触发生成任务后会自动累计。</div>')+'</div>';
     var days=u.recent_days||[];
-    var daysHtml='<div class="usage-card"><h3>近期每日用量</h3>'+(days.length
-      ?'<table class="usage-table"><thead><tr><th>日期</th><th class="num">次数</th><th class="num">总 Token</th></tr></thead><tbody>'
-        +days.slice(0,7).map(function(r){
+    var daysHtml='<div class="usage-card"><h3>近期每日用量（近 14 天）</h3>'+(days.length
+      ?'<div class="usage-table-wrap"><table class="usage-table"><thead><tr><th>日期</th><th class="num">次数</th><th class="num">总 Token</th></tr></thead><tbody>'
+        +days.slice(0,14).map(function(r){
           return '<tr><td>'+esc(r.date)+'</td>'
             +'<td class="num">'+fmtNum(r.calls)+'</td>'
-            +'<td class="num">'+fmtNum(r.total_tokens)+'</td></tr>';
-        }).join("")+'</tbody></table>'
+            +'<td class="num" title="'+fmtNum(r.total_tokens)+' tokens">'+fmtTokens(r.total_tokens)+'</td></tr>';
+        }).join("")+'</tbody></table></div>'
       :'<div class="muted" style="font-size:12px">暂无按日记录。</div>')+'</div>';
     detail.innerHTML=modelHtml+daysHtml;
   }).catch(function(e){

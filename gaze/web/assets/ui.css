@@ -969,6 +969,7 @@
     padding:12px 14px;box-shadow:var(--shadow);min-width:0
   }
   .usage-card h3{font-size:12.5px;font-weight:600;color:var(--muted);margin:0 0 8px}
+  .usage-table-wrap{max-height:220px;overflow-y:auto;padding-right:2px}
   .usage-table{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}
   .usage-table th{font-weight:500;color:var(--muted);text-align:left;padding:4px 0;border-bottom:1px solid var(--line-soft)}
   .usage-table td{padding:5px 0;border-bottom:1px solid var(--line-soft)}

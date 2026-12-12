@@ -94,20 +94,20 @@ async def test_daily_digest_cache_refreshes_if_only_item_summary_changes(service
 
 @pytest.mark.asyncio
 async def test_daily_digest_cache_refreshes_after_trend_history_or_settings_change(service):
-    await service.build_report(DATE)
+    service.config.digest.include_trend = True
     prior_date = (datetime.fromisoformat(DATE) - timedelta(days=1)).date().isoformat()
     service.store.upsert_events([
         replace(EVENT, view_at=VIEW_AT - 86400, local_date=prior_date),
     ])
-    after = await service.build_report(DATE)
-    assert after["analysis"]["trends"]["md"] == "趋势 1"
-    assert prior_date in service._llm.trend_calls[0]
+    first = await service.build_report(DATE)
+    assert first["analysis"]["trends"] == {}
+    assert len(service._llm.trend_calls) == 0
+    assert len(service._llm.overview_calls) == 1
 
-    service.config.digest.include_trend = False
-    after = await service.build_report(DATE)
-    assert after["analysis"]["trends"] == {}
-    assert after["analysis"]["overview_md"] == "分析 3"
-    assert len(service._llm.trend_calls) == 1
+    second = await service.build_report(DATE)
+    assert second["analysis"]["overview_md"] == "分析 1"
+    assert len(service._llm.trend_calls) == 0
+    assert len(service._llm.overview_calls) == 1
 
 
 @pytest.mark.asyncio

@@ -29,8 +29,6 @@ from .config import Config
 from .digest.analyzer import (
     OVERVIEW_PROMPT,
     OVERVIEW_SYSTEM,
-    TREND_PROMPT,
-    TREND_SYSTEM,
     DailyAnalyzer,
     build_items_payload,
     compute_stats,
@@ -57,7 +55,7 @@ _DAILY_CACHE_KEY = "_analysis_cache"
 
 # 提示词本身也是分析输入：改了提示词就该重新分析。
 _DIGEST_PROMPT_FINGERPRINT = hashlib.sha256(
-    "\x00".join([OVERVIEW_SYSTEM, OVERVIEW_PROMPT, TREND_SYSTEM, TREND_PROMPT]).encode("utf-8")
+    "\x00".join([OVERVIEW_SYSTEM, OVERVIEW_PROMPT]).encode("utf-8")
 ).hexdigest()
 
 
@@ -66,12 +64,11 @@ def _daily_analysis_fingerprint(
     date: str,
     stats: dict[str, Any],
     items: Sequence[dict[str, Any]],
-    history: Sequence[dict[str, Any]],
     config: Config,
 ) -> str:
     """把“会影响当日分析结论的输入”压成一个稳定指纹。
 
-    只有统计、喂给模型的明细、趋势历史、模型/提示词设置都没变时，
+    只有统计、喂给模型的明细、模型/提示词设置都没变时，
     才允许复用缓存的分析正文；任意一项变了都要重算，
     否则会出现「数据或模型变了，日报结论还是旧的」。
     """
@@ -80,15 +77,12 @@ def _daily_analysis_fingerprint(
         "date": date,
         "stats": stats,
         "items": list(items),
-        "history": list(history),
         "llm": {
             "base_url": config.llm.base_url,
             "digest_model": config.llm.digest_model,
             "temperature": config.llm.temperature,
         },
         "digest": {
-            "include_trend": config.digest.include_trend,
-            "trend_days": config.digest.trend_days,
             "merge_repeats": config.digest.merge_repeats,
         },
         "prompt": _DIGEST_PROMPT_FINGERPRINT,
@@ -501,11 +495,8 @@ class DigestService:
         stats = compute_stats(events, digests, self.tz, date)
         stats_payload = stats.as_dict()
         items = build_items_payload(events, digests, metas)
-        history: list[dict[str, Any]] = []
-        if self.config.digest.include_trend:
-            history = self.store.recent_digest_tags(self.config.digest.trend_days, date)
         fingerprint = _daily_analysis_fingerprint(
-            date=date, stats=stats_payload, items=items, history=history, config=self.config,
+            date=date, stats=stats_payload, items=items, config=self.config,
         )
 
         cached = None if force else self.store.get_daily_digest(date)
@@ -541,8 +532,8 @@ class DigestService:
             async with self._resources(stage="digest") as (_bili, llm):
                 analyzer = DailyAnalyzer(llm)
                 result = await analyzer.analyze(
-                    date=date, stats=stats, items=items, history=history,
-                    enable_trend=self.config.digest.include_trend,
+                    date=date, stats=stats, items=items, history=[],
+                    enable_trend=False,
                     trend_days=self.config.digest.trend_days,
                     model=self.config.llm.digest_model,
                 )

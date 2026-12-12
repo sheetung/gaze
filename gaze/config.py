@@ -93,7 +93,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "skip_under_sec": 15,
         "skip_watched_under_sec": 0,
         "trend_days": 14,
-        "include_trend": True,
+        "include_trend": False,
         "merge_repeats": True,
     },
     "render": {
@@ -485,7 +485,7 @@ def load_config(path: str | Path | None = None, *, overrides: Mapping[str, Any] 
         skip_under_sec=max(0, _as_int(d_raw.get("skip_under_sec"), 15)),
         skip_watched_under_sec=max(0, _as_int(d_raw.get("skip_watched_under_sec"), 0)),
         trend_days=max(0, _as_int(d_raw.get("trend_days"), 14)),
-        include_trend=_as_bool(d_raw.get("include_trend"), True),
+        include_trend=_as_bool(d_raw.get("include_trend"), False),
         merge_repeats=_as_bool(d_raw.get("merge_repeats"), True),
     )
 

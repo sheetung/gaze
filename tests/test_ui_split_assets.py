@@ -41,6 +41,6 @@ def test_assets_are_served_with_cache_and_etag():
 
 def test_public_assets_are_reachable_before_login():
     # 登录页与首屏都需要样式/脚本：未登录时也要能取到 assets
-    unauth = APP.index("if not _panel_authorized(self.headers):")
-    block = APP[:unauth]
-    assert "self._serve_public_asset(path)" in block[-800:]
+    digest = (WEB / "routes_digest.py").read_text(encoding="utf-8")
+    unauth = digest.index("if not _app._panel_authorized(self.headers):")
+    assert "self._serve_public_asset(path)" in digest[:unauth]

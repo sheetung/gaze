@@ -146,8 +146,9 @@ def test_api_rejects_future_dates():
     """未来日期不应被接受（用静态检查 + 核心过滤逻辑）。"""
     from pathlib import Path
 
-    src = (Path(__file__).resolve().parent.parent / "gaze" / "web" / "app.py").read_text(
-        encoding="utf-8")
+    web = Path(__file__).resolve().parent.parent / "gaze" / "web"
+    # 未来日期在共享的日期校验里（app.py），POST 路由在 routes_digest.py
+    src = (web / "app.py").read_text(encoding="utf-8") + (web / "routes_digest.py").read_text(encoding="utf-8")
     assert "不能生成未来的日期" in src
     assert "skipped_future" in src
     # 前端日历也要禁用

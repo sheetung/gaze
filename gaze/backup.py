@@ -36,7 +36,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import __version__
 from .config import DEFAULT_CONFIG, _ENV_OVERRIDES, Config
-from .store import SCHEMA_VERSION, Store
+from .store import SCHEMA_VERSION, Store, _SCHEMA
+
+SUPPORTED_SCHEMA_VERSIONS = frozenset({1, SCHEMA_VERSION})
 
 PARTS = ("database", "cache", "exports", "settings")
 MAX_ARCHIVE_BYTES = MAX_EXPANDED_BYTES = 128 * 1024 * 1024
@@ -289,19 +291,29 @@ def _db_check(path):
         with closing(sqlite3.connect(reference_path.absolute().as_uri()
                                      + "?mode=ro&immutable=1", uri=True)) as reference:
             expected = reference.execute(query).fetchall()
+        legacy_path = Path(temp) / "legacy.sqlite3"
+        with closing(sqlite3.connect(legacy_path)) as legacy:
+            legacy.executescript(_SCHEMA)
+            legacy.commit()
+        with closing(sqlite3.connect(legacy_path.absolute().as_uri()
+                                     + "?mode=ro&immutable=1", uri=True)) as legacy:
+            legacy_expected = legacy.execute(query).fetchall()
     with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("PRAGMA query_only=ON")
-        expected_set = set(expected)
-        expected_tables = {row for row in expected if row[0] == "table" and row[1] != "llm_usage"}
-        actual = db.execute(query).fetchmany(len(expected) + 1)
+        allowed_set = set(expected) | set(legacy_expected)
+        required_tables = {row[1] for row in expected if row[0] == "table" and row[1] != "llm_usage"}
+        actual = db.execute(query).fetchmany(len(allowed_set) + 1)
         actual_set = set(actual)
-        if not actual_set.issubset(expected_set) or not expected_tables.issubset(actual_set):
+        actual_tables = {row[1] for row in actual if row[0] == "table"}
+        if not actual_set.issubset(allowed_set) or not required_tables.issubset(actual_tables):
             raise BackupError("数据库不是受支持的 Gaze schema")
-        if db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone() != (str(SCHEMA_VERSION),):
+        ver_row = db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+        if not ver_row or ver_row[0] not in {str(v) for v in SUPPORTED_SCHEMA_VERSIONS}:
             raise BackupError("数据库 schema 版本不受支持")
         if db.execute("PRAGMA integrity_check(1)").fetchall() != [("ok",)]:
             raise BackupError("数据库完整性检查失败")
+        return int(ver_row[0])
 
 
 def _snapshot(path):
@@ -550,18 +562,19 @@ def inspect(blob: bytes, password=None) -> tuple[dict, ValidatedArchive]:
                 raise BackupError("备份范围和数据不一致")
         if (_DB in files) != ("database" in parts):
             raise BackupError("备份范围和数据库不一致")
+        db_schema_version = None
         if _DB in files:
             with tempfile.TemporaryDirectory() as temp:
                 path = Path(temp) / "check.sqlite3"
                 path.write_bytes(files[_DB])
-                _db_check(path)
+                db_schema_version = _db_check(path)
         manifest = {k: meta[k] for k in ("format", "version", "app_version", "created_at", "credentials")}
         manifest.update(
             scope={PARTS: "all", PARTS[:3]: "data", ("settings",): "settings"}.get(parts, "custom"),
             encrypted=encrypted, credentials_included=meta["credentials"], parts=list(parts),
             entries=[{"name": n, "size": len(d), "sha256": hashlib.sha256(d).hexdigest()}
                      for n, d in files.items()], total_bytes=total,
-            database={"schema_version": SCHEMA_VERSION, "size": len(files[_DB])} if _DB in files else None,
+            database={"schema_version": db_schema_version, "size": len(files[_DB])} if _DB in files else None,
             settings_included="settings" in parts,
         )
         return manifest, ValidatedArchive(_SEAL, encrypted, parts, MappingProxyType(files))
@@ -796,6 +809,8 @@ def restore(checked, cfg: Config, current_raw, config_path, parts=None) -> Resto
         if str(root) not in retained.values():
             shutil.rmtree(root, ignore_errors=True)
     reopen = "database" in selected
+    if reopen:
+        Store.invalidate_init_cache(cfg.db_path)
     reload = "settings" in selected
     return RestoreResult(selected, skipped, reopen, reload, reopen or reload,
                          str(cfg_target) if reload else None, retained)

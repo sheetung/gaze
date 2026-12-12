@@ -14,7 +14,7 @@ import pytest
 
 from gaze import backup
 from gaze.config import _ENV_OVERRIDES, load_config
-from gaze.store import SCHEMA_VERSION, Store
+from gaze.store import SCHEMA_VERSION, Store, _SCHEMA
 
 
 @pytest.fixture(autouse=True)
@@ -278,3 +278,67 @@ def test_restore_requires_checked_archive_and_valid_config_target(tmp_path):
     with pytest.raises(backup.BackupError):
         backup.restore(checked, cfg, {}, tmp_path, 'settings')  # directory target
     assert not (tmp_path / 'gaze-restore-marker').exists()
+
+
+def test_legacy_schema_v1_backup_can_be_inspected_and_restored(tmp_path):
+    src, dest = cfg_at(tmp_path / 'src'), cfg_at(tmp_path / 'dest')
+    # Case 1: v2 table layout with meta.schema_version = '1'
+    rows = zip_items(backup.create(src, {}, 'data'))
+    db1 = tmp_path / 'v1_meta.sqlite3'
+    db1.write_bytes(rows['data/digest.sqlite3'])
+    with closing(sqlite3.connect(db1)) as conn:
+        conn.execute("UPDATE meta SET value='1' WHERE key='schema_version'")
+        conn.commit()
+    manifest1, checked1 = backup.inspect(
+        pack((k, db1.read_bytes() if k == 'data/digest.sqlite3' else v) for k, v in rows.items())
+    )
+    assert manifest1['database']['schema_version'] == 1
+    backup.restore(checked1, dest, {}, tmp_path / 'dest' / 'config.toml', 'data')
+
+    # Case 2: pre-v2 layout (no chapters_json column, no llm_usage table) with watch history
+    db2 = tmp_path / 'v1_legacy.sqlite3'
+    with closing(sqlite3.connect(db2)) as conn:
+        conn.executescript(_SCHEMA)
+        conn.execute('DROP TABLE llm_usage')
+        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', '1')")
+        conn.execute(
+            "INSERT INTO watch_events (bvid, title, up_name, duration, video_time, view_at, local_date) "
+            "VALUES ('BV1legacy0001', 'legacy title', 'up', 120, 90, 1700000000, '2026-12-11')"
+        )
+        conn.commit()
+    manifest2, checked2 = backup.inspect(
+        pack((k, db2.read_bytes() if k == 'data/digest.sqlite3' else v) for k, v in rows.items())
+    )
+    assert manifest2['database']['schema_version'] == 1
+    result = backup.restore(checked2, dest, {}, tmp_path / 'dest' / 'config.toml', 'data')
+    assert result.need_reopen_store
+
+    with Store(dest.db_path) as migrated:
+        assert migrated.get_meta('schema_version') == str(SCHEMA_VERSION)
+        cols = {
+            r[1]
+            for r in migrated._conn.execute('PRAGMA table_info(video_digests)').fetchall()
+        }
+        assert 'chapters_json' in cols
+        usage_tbl = migrated._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='llm_usage'"
+        ).fetchone()
+        assert usage_tbl is not None
+        ev = migrated._conn.execute(
+            "SELECT bvid, title FROM watch_events WHERE bvid='BV1legacy0001'"
+        ).fetchone()
+        assert ev is not None and ev['title'] == 'legacy title'
+
+
+def test_unsupported_schema_version_is_rejected(tmp_path):
+    cfg = cfg_at(tmp_path)
+    rows = zip_items(backup.create(cfg, {}, 'data'))
+    db = tmp_path / 'future.sqlite3'
+    db.write_bytes(rows['data/digest.sqlite3'])
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("UPDATE meta SET value='99' WHERE key='schema_version'")
+        conn.commit()
+    with pytest.raises(backup.BackupError, match='数据库 schema 版本不受支持'):
+        backup.inspect(
+            pack((k, db.read_bytes() if k == 'data/digest.sqlite3' else v) for k, v in rows.items())
+        )

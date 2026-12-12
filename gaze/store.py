@@ -247,6 +247,15 @@ class Store:
     def __exit__(self, *exc: object) -> None:
         self.close()
 
+    @classmethod
+    def invalidate_init_cache(cls, path: Path | str) -> None:
+        """恢复或外部替换数据库文件后失效建表缓存，确保下次打开时执行迁移。"""
+        target = str(Path(path).resolve())
+        with _INIT_LOCK:
+            _INITIALIZED_DBS.difference_update(
+                {entry for entry in _INITIALIZED_DBS if entry[0] == target}
+            )
+
     # ---------------- meta ---
     def get_meta(self, key: str) -> str | None:
         """读 meta 表里的键；不存在返回 None（定时任务的去重标记等）。"""

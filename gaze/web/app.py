@@ -367,6 +367,42 @@ def _gzip_bytes(key: str, body: bytes) -> bytes:
             _GZIP_CACHE.clear()
         _GZIP_CACHE[key] = compressed
     return compressed
+
+
+_ASSET_VERSIONS: dict[str, tuple[int, int, str]] = {}
+_ASSET_VER_LOCK = threading.Lock()
+
+
+def _asset_version(name: str) -> str:
+    """为前端静态资源生成基于内容哈希的短版本号，升级后避免命中旧缓存。"""
+    path = PACKAGE_DIR / "assets" / name
+    try:
+        st = path.stat()
+        key = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return ""
+    with _ASSET_VER_LOCK:
+        cached = _ASSET_VERSIONS.get(name)
+        if cached and cached[:2] == key:
+            return cached[2]
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()[:12]
+    with _ASSET_VER_LOCK:
+        _ASSET_VERSIONS[name] = (key[0], key[1], digest)
+    return digest
+
+
+def _render_ui_html() -> bytes:
+    """为 ui.html 注入静态资源版本参数，保持磁盘骨架不变并防止升级后加载旧脚本/样式。"""
+    html = (PACKAGE_DIR / "ui.html").read_text(encoding="utf-8")
+    css_ver = _asset_version("ui.css")
+    js_ver = _asset_version("ui.js")
+    if css_ver:
+        html = html.replace('href="./assets/ui.css"', f'href="./assets/ui.css?v={css_ver}"', 1)
+    if js_ver:
+        html = html.replace('src="./assets/ui.js"', f'src="./assets/ui.js?v={js_ver}"', 1)
+    return html.encode("utf-8")
+
+
 LOGIN_MAX_FAILURES = 5
 PBKDF2_SEMAPHORE = threading.BoundedSemaphore(2)
 _LOGIN_FAILURES: dict[str, list[float]] = {}
@@ -1509,20 +1545,28 @@ class WebRequestHandler(BaseHTTPRequestHandler):
             return False
         body = candidate.read_bytes()
         mime = mimetypes.guess_type(candidate.name)[0] or "application/octet-stream"
-        self._send_asset(200, body, mime, cache_seconds=PUBLIC_ASSET_CACHE_SEC)
+        query = urllib.parse.urlparse(self.path).query
+        revalidate = name in ("ui.css", "ui.js") and not urllib.parse.parse_qs(query).get("v")
+        if revalidate:
+            self._send_asset(200, body, mime, revalidate=True)
+        else:
+            self._send_asset(200, body, mime, cache_seconds=PUBLIC_ASSET_CACHE_SEC)
         return True
 
     def _send_asset(self, code: int, body: bytes, content_type: str,
-                    cache_seconds: int = 0) -> None:
+                    cache_seconds: int = 0, *, revalidate: bool = False) -> None:
         """静态资源响应：可给浏览器缓存（含网关模式下的静态资源/封面）并按需 gzip。"""
         tag = ""
-        if cache_seconds > 0:
+        cache_header = "no-cache" if revalidate else (
+            f"public, max-age={cache_seconds}" if cache_seconds > 0 else "no-store"
+        )
+        if cache_seconds > 0 or revalidate:
             # ETag 让 ui.css / ui.js 改了之后立刻生效，未改则走 304
             tag = '"' + hashlib.sha256(body).hexdigest()[:32] + '"'
             if (self.headers.get("If-None-Match") or "").strip() == tag:
                 self.send_response(304)
                 self.send_header("ETag", tag)
-                self.send_header("Cache-Control", f"public, max-age={cache_seconds}")
+                self.send_header("Cache-Control", cache_header)
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Connection", "close")
                 self.close_connection = True
@@ -1543,9 +1587,7 @@ class WebRequestHandler(BaseHTTPRequestHandler):
             self.send_header("Vary", "Accept-Encoding")
         if tag:
             self.send_header("ETag", tag)
-            self.send_header("Cache-Control", f"public, max-age={cache_seconds}")
-        else:
-            self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache_header)
         self.send_header("Connection", "close")
         self.close_connection = True
         self.end_headers()

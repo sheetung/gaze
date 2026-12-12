@@ -313,3 +313,24 @@ def test_send_asset_gzip_and_gateway_cache(cfg):
     assert headers.get("ETag")
     assert gzip.decompress(h.wfile.getvalue()) == body
 
+
+def test_ui_html_injects_asset_versions_and_controls_cache(cfg):
+    """首页注入 ui.css/ui.js 内容指纹参数，且无版本参数请求走 no-cache+ETag 协商。"""
+    home = Fake("GET", "/").run()
+    assert home.response[0] == 200
+    html = home.wfile.getvalue().decode("utf-8")
+    assert "./assets/ui.css?v=" in html
+    assert "./assets/ui.js?v=" in html
+
+    bare = Fake("GET", "/assets/ui.css").run()
+    bare_headers = dict(bare.sent)
+    assert bare.response[0] == 200
+    assert bare_headers.get("Cache-Control") == "no-cache"
+    assert bare_headers.get("ETag")
+
+    versioned = Fake("GET", "/assets/ui.css?v=test").run()
+    versioned_headers = dict(versioned.sent)
+    assert versioned.response[0] == 200
+    assert "max-age=86400" in versioned_headers.get("Cache-Control", "")
+    assert versioned_headers.get("ETag")
+

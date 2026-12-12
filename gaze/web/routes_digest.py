@@ -55,7 +55,7 @@ class DigestRoutes:
         query = _app.urllib.parse.parse_qs(parsed.query)
         try:
             if path in ("/", "/index.html"):
-                html = (_app.PACKAGE_DIR / "ui.html").read_bytes()
+                html = _app._render_ui_html()
                 self._send(200, html, "text/html; charset=utf-8")
                 return
             if path == "/api/backup/status":

@@ -16,7 +16,7 @@ function showPreview(btn) {
   const name = btn.dataset.image;
   const file = name === 'report' ? 'report-' + root.dataset.theme : name;
   preview.src = './images/' + file + '.png';
-  preview.classList.toggle('light-only', name !== 'report');
+  preview.dataset.capture = name === 'report-items' ? 'dark' : name === 'report' ? root.dataset.theme : 'light';
   preview.alt = btn.textContent;
   document.querySelector('figcaption').textContent = btn.dataset.caption;
 }
@@ -79,7 +79,7 @@ document.querySelectorAll('.shot, .expand').forEach(btn => {
   btn.onclick = () => {
     const source = btn.closest('section').querySelector('img');
     large.src = source.src;
-    large.classList.toggle('light-only', source.classList.contains('light-only'));
+    large.dataset.capture = source.dataset.capture || root.dataset.theme;
     large.alt = source.alt;
     large.classList.remove('full');
     dialog.showModal();

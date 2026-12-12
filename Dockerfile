@@ -24,7 +24,8 @@ WORKDIR /app
 # 以非 root 运行：容器被攻破时也拿不到宿主机映射目录以外的权限。
 # GAZE_ALLOW_LAN 交给 compose 显式传入，镜像本身不再默认监听 0.0.0.0。
 RUN groupadd --gid 10001 gaze && useradd --uid 10001 --gid 10001 --no-create-home gaze \
-    && mkdir -p /app/config /app/data
+    && mkdir -p /app/config /app/data \
+    && chown -R gaze:gaze /app/config /app/data
 
 COPY pyproject.toml README.md LICENSE ./
 COPY gaze ./gaze

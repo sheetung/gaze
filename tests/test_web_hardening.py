@@ -217,3 +217,71 @@ def test_toml_escapes_control_characters():
     import tomllib
 
     assert tomllib.loads(text)["llm"]["api_key"] == "a\rb\tc\nd\"e\\f"
+
+
+def test_session_cookie_remains_valid_across_seconds(cfg, monkeypatch):
+    """会话 cookie 必须在有效期内保持有效，不能跨秒失效。"""
+    app._write_config({
+        "web": {
+            "auth_enabled": True,
+            "auth_salt": "00" * 16,
+            "auth_hash": "11" * 32,
+            "auth_epoch": 1,
+        }
+    })
+    now = 1_700_000_000
+    monkeypatch.setattr(app.time, "time", lambda: now)
+    cookie = app._session_value()
+
+    now += 120
+    assert app._session_valid({"Cookie": f"{app.SESSION_COOKIE}={cookie}"}) is True
+
+    now += app.SESSION_DAYS * 86400 + 1
+    assert app._session_valid({"Cookie": f"{app.SESSION_COOKIE}={cookie}"}) is False
+
+
+def test_send_asset_304_emits_single_status_code(cfg):
+    """命中 ETag 返回 304 时只能写出一次状态行且不带响应体。"""
+    import hashlib
+
+    body = b"body { color: #111; }"
+    tag = '"' + hashlib.sha256(body).hexdigest()[:32] + '"'
+    codes = []
+
+    req = Fake("GET", "/assets/ui.css", headers={"If-None-Match": tag})
+    cls = type("H", (Fake, app.Handler), {})
+    h = cls("GET", "/assets/ui.css", None)
+    h.headers = req.headers
+    h.rfile = io.BytesIO()
+    h.wfile = io.BytesIO()
+    h.server = SimpleNamespace(gateway_mode=False)
+    h.send_response = lambda code: codes.append(code)
+    h.send_header = lambda k, v: h.sent.append((k, v))
+    h.end_headers = lambda: None
+
+    h._send_asset(200, body, "text/css", cache_seconds=86400)
+    assert codes == [304]
+    assert h.wfile.getvalue() == b""
+
+
+def test_post_config_dispatches_to_routes_settings_without_nameerror(cfg, monkeypatch):
+    """POST /api/config 修改绑定端口时不能触发 NameError 或漏传 body。"""
+    monkeypatch.setattr(app, "_SUPERVISED", True)
+    monkeypatch.setattr(app, "_GATEWAY_MODE", False)
+    restarted = {"called": False}
+    monkeypatch.setattr(app, "request_restart", lambda: restarted.__setitem__("called", True))
+
+    req = Fake("POST", "/api/config", body={
+        "bilibili": {},
+        "llm": {},
+        "vision": {},
+        "digest": {},
+        "web": {"allow_lan": False, "port": 8899},
+        "webhook": {},
+    })
+    code, payload = req.run().response
+    assert code == 200
+    assert payload["ok"] is True
+    assert payload["restarting"] is True
+    assert payload["restart_port"] == 8899
+    assert restarted["called"] is True

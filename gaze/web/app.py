@@ -509,17 +509,20 @@ def _session_secret() -> str:
     return hmac.new(b"gaze-session", material.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
-def _session_value() -> str:
+def _session_mac(expires: int) -> str:
+    auth = _web_auth_settings()
+    material = f"{auth.get('auth_salt', '')}:{auth.get('auth_hash', '')}:{auth.get('auth_epoch', 0)}"
+    return hmac.new(_session_secret().encode("utf-8"),
+                    f"{material}|{expires}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _session_value(expires: int | None = None) -> str:
     """当前应下发的 cookie 值。
 
     与口令哈希、登出纪元一起派生：改口令或点「退出登录」都会让旧 cookie 失效。
     """
-    auth = _web_auth_settings()
-    material = f"{auth.get('auth_salt', '')}:{auth.get('auth_hash', '')}:{auth.get('auth_epoch', 0)}"
-    expires = int(time.time()) + SESSION_DAYS * 86400
-    mac = hmac.new(_session_secret().encode("utf-8"),
-                   f"{material}|{expires}".encode("utf-8"), hashlib.sha256).hexdigest()
-    return f"{expires}.{mac}"
+    exp = int(time.time()) + SESSION_DAYS * 86400 if expires is None else int(expires)
+    return f"{exp}.{_session_mac(exp)}"
 
 
 def _session_cookie_header(value: str) -> str:
@@ -545,8 +548,8 @@ def _session_valid(headers: Any) -> bool:
         # 服务端也要判断过期，不能只依赖浏览器丢弃 cookie
         if expires <= int(time.time()) or not mac:
             return False
-        expected = _session_value()
-        return hmac.compare_digest(f"{expires}.{mac}", expected)
+        expected_mac = _session_mac(expires)
+        return hmac.compare_digest(mac, expected_mac)
     return False
 
 
@@ -1314,9 +1317,7 @@ class WebRequestHandler(BaseHTTPRequestHandler):
     def _send_asset(self, code: int, body: bytes, content_type: str,
                     cache_seconds: int = 0) -> None:
         """静态资源响应：可给浏览器缓存（封面这类不变的内容）。"""
-        self.send_response(code)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
+        tag = ""
         if cache_seconds > 0 and not self.gateway_mode:
             # ETag 让 ui.css / ui.js 改了之后立刻生效，未改则走 304
             tag = '"' + hashlib.sha256(body).hexdigest()[:32] + '"'
@@ -1324,10 +1325,16 @@ class WebRequestHandler(BaseHTTPRequestHandler):
                 self.send_response(304)
                 self.send_header("ETag", tag)
                 self.send_header("Cache-Control", f"public, max-age={cache_seconds}")
+                self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Connection", "close")
                 self.close_connection = True
                 self.end_headers()
                 return
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if tag:
             self.send_header("ETag", tag)
             self.send_header("Cache-Control", f"public, max-age={cache_seconds}")
         else:

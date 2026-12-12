@@ -1763,6 +1763,7 @@ function switchView(name){
   $("view-profile").style.display=name==="profile"?"":"none";
   $("view-logs").style.display=name==="logs"?"":"none";
   $("view-settings").style.display=name==="settings"?"":"none";
+  if(name==="report" && S.themeDirty && S.digest){ S.themeDirty=false; renderReport(S.digest); }
   if(name==="trend") renderTrend();
   if(name==="profile") renderProfile();
   if(name==="logs") refreshLogs();
@@ -2195,6 +2196,7 @@ function applyTheme(mode){
   if (mode === "dark") document.documentElement.setAttribute("data-theme", "dark");
   else document.documentElement.removeAttribute("data-theme");
   try { localStorage.setItem("gaze-theme", mode); } catch (e) {}
+  S.themeDirty = (S.view !== "report");
   redrawChartsForTheme();
 }
 
@@ -2208,14 +2210,16 @@ function redrawChartsForTheme(){
   try {
     if (S.view === "trend" && typeof renderTrendBody === "function") renderTrendBody();
     else if (S.view === "profile" && typeof renderProfile === "function") renderProfile();
-    else if (S.view === "report" && S.digest && typeof renderReport === "function") renderReport(S.digest);
+    else if (S.view === "report" && S.digest && typeof renderReport === "function") {
+      S.themeDirty = false;
+      renderReport(S.digest);
+    }
   } catch (e) {}
 }
 
 $("btnTheme").addEventListener("click",function(){
-  var cur=document.documentElement.getAttribute("data-theme");
-  var sysDark=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches;
-  var next=cur==="dark"?"light":cur==="light"?"dark":(sysDark?"light":"dark");
+  var isDark=document.documentElement.getAttribute("data-theme")==="dark";
+  var next=isDark?"light":"dark";
   applyTheme(next); toast(next==="dark"?"已切换到深色":"已切换到浅色");
 });
 (function initTheme(){

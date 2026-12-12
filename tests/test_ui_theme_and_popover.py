@@ -48,3 +48,12 @@ def test_stat_range_popover_still_ignores_inside_clicks():
     block = block[: block.index("})();")]
     assert 'pop.addEventListener("click", function (e) { e.stopPropagation(); });' in block
     assert 'document.addEventListener("click"' in block
+
+
+def test_theme_toggle_does_not_trap_dark_os_users():
+    """在系统深色模式下，首次点击主题按钮应能正常切到 dark。"""
+    idx = UI.index('$("btnTheme").addEventListener("click"')
+    snippet = UI[idx:idx + 300]
+    assert 'getAttribute("data-theme")==="dark"' in snippet
+    assert "sysDark" not in snippet
+

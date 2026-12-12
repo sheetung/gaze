@@ -27,6 +27,6 @@ developer.crt
 fnos/fnos-app/app/gaze/
 fnos/fnos-app/app/lib/
 fnos/fnos-app/app/lib-arch/
-fnos/fnos-app/app/build-info.json# fnOS 打包产物
+fnos/fnos-app/app/build-info.json
+# fnOS 打包产物
 dist/
-*.fpk

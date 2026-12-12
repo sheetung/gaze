@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import logging
 import os
 import re
 import shutil
@@ -43,6 +44,8 @@ from typing import Any, Protocol
 
 from ..config import VisionSettings
 from ..llm.client import LLMClient, image_message
+
+logger = logging.getLogger(__name__)
 from ..transcript.pipeline import (
     DEFAULT_MEDIA_TIMEOUT_SEC,
     MEDIA_TIMEOUT_ENV,
@@ -161,6 +164,14 @@ def _downscale_image(raw: bytes, long_edge: int) -> bytes | None:
         return None
 
 
+def _detect_image_mime(raw: bytes, fallback: str = "image/jpeg") -> str:
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    return fallback
+
+
 def _data_url(path: Path, long_edge: int = 0) -> str:
     """读图并编码成 data URL；``long_edge>0`` 时先按配置缩放（送模型前必做）。"""
     raw = path.read_bytes()
@@ -168,7 +179,8 @@ def _data_url(path: Path, long_edge: int = 0) -> str:
     if long_edge and long_edge > 0:
         scaled = _downscale_image(raw, long_edge)
         if scaled is not None:
-            raw, mime = scaled, "image/png"
+            raw = scaled
+            mime = _detect_image_mime(raw, mime)
     return f"data:{mime};base64,{base64.b64encode(raw).decode()}"
 
 
@@ -438,7 +450,8 @@ async def analyze_frames(
                 temperature=0.2,
                 max_tokens=1600,
             )
-        except Exception:
+        except Exception as exc:
+            logger.warning("画面批次分析失败 (%s): %s", title, exc)
             continue
         for seg in (data.get("segments") or []) if isinstance(data, dict) else []:
             ts_label = str(seg.get("ts") or "")

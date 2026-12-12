@@ -18,7 +18,7 @@ class SettingsRoutes:
     def _handle_settings_post(self, path, body):
         """返回 True 表示该路径已由设置域处理。"""
         if path == "/api/config":
-            self._handle_config()
+            self._handle_config(body)
             return True
         if path == "/api/llm/models":
             self._handle_llm_models(body)
@@ -28,7 +28,7 @@ class SettingsRoutes:
             return True
         return False
 
-    def _handle_config(self):
+    def _handle_config(self, body):
         before = _app._load_cfg()
         before_bind = (before.allow_lan, before.web_port)
         _app._apply_settings(body, before)
@@ -80,7 +80,7 @@ class SettingsRoutes:
             if host in ("127.0.0.1", "localhost", "::1"):
                 handlers.append(_app.urllib.request.ProxyHandler({}))
             with _app.urllib.request.build_opener(*handlers).open(request, timeout=15) as resp:
-                raw_bytes = resp.read()
+                raw_bytes = resp.read(5 * 1024 * 1024)
         except _app.urllib.error.HTTPError as exc:
             exc.close()
             if exc.code == 401:
@@ -113,6 +113,7 @@ class SettingsRoutes:
         return
 
     def _handle_webhook_test(self, body):
+        from ..notify.feishu import normalize_url
         from ..notify.webhook import build_message, detect_format, send
 
         saved = _app._load_cfg().webhook

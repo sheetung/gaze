@@ -259,6 +259,8 @@ class DigestService:
                 try:
                     meta = await bili.fetch_video_meta(ev.bvid)
                     self.store.save_video_meta(ev.bvid, meta)
+                except RiskControlError:
+                    raise
                 except BilibiliError as exc:
                     meta = {
                         "bvid": ev.bvid, "title": ev.title, "up_name": ev.up_name,

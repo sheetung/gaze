@@ -485,30 +485,51 @@ def _thumb_target_safe(url: str) -> bool:
     return True
 
 
+def _detect_image_mime(data: bytes, url: str = "") -> str:
+    """按图片字节魔数识别真实 MIME，避免 .img 缓存扩展名在 Linux 被判为磁盘镜像。"""
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(data) >= 12 and data[4:8] == b"ftyp" and data[8:12] in (b"avif", b"avis", b"mif1"):
+        return "image/avif"
+    if url:
+        guessed = mimetypes.guess_type(urllib.parse.urlsplit(url).path)[0]
+        if guessed and guessed.startswith("image/"):
+            return guessed
+    return "image/jpeg"
+
+
 def _fetch_thumb(url: str) -> bytes | None:
     """同步拉取封面；失败返回 None（前端会退回占位）。
 
     只允许 B 站图床，且禁止跟随 30x 跳转——否则一个被劫持的图床域名就能把
-    请求引到内网或云元数据地址上。
+    请求引到内网或云元数据地址上；遇到 http:// 封面优先直连 https:// 避免 301。
     """
-    if not _thumb_target_safe(url):
-        return None
-    req = urllib.request.Request(url, headers={
-        "User-Agent": "Mozilla/5.0 (compatible; gaze/1.0)",
-        "Referer": "https://www.bilibili.com/",
-        "Accept": "image/avif,image/webp,image/png,image/jpeg,*/*;q=0.8",
-    })
+    candidates = [f"https://{url[7:]}", url] if url.lower().startswith("http://") else [url]
     opener = urllib.request.build_opener(_NoRedirect)
-    try:
-        with opener.open(req, timeout=12) as resp:
-            if resp.status != 200 or not _thumb_target_safe(resp.geturl()):
-                return None
-            data = resp.read(THUMB_MAX_BYTES + 1)
-    except Exception:
-        return None
-    if not data or len(data) > THUMB_MAX_BYTES:
-        return None
-    return data
+    for candidate in candidates:
+        if not _thumb_target_safe(candidate):
+            continue
+        req = urllib.request.Request(candidate, headers={
+            "User-Agent": "Mozilla/5.0 (compatible; gaze/1.0)",
+            "Referer": "https://www.bilibili.com/",
+            "Accept": "image/avif,image/webp,image/png,image/jpeg,*/*;q=0.8",
+        })
+        try:
+            with opener.open(req, timeout=12) as resp:
+                if resp.status != 200 or not _thumb_target_safe(resp.geturl()):
+                    continue
+                data = resp.read(THUMB_MAX_BYTES + 1)
+        except Exception:
+            continue
+        if data and len(data) <= THUMB_MAX_BYTES:
+            return data
+    return None
 
 
 def _panel_token() -> str:

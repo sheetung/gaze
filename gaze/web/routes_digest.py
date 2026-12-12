@@ -224,7 +224,7 @@ class DigestRoutes:
                         pass
                 else:
                     data = cached.read_bytes()
-                mime = _app.mimetypes.guess_type(cached.name)[0] or "image/jpeg"
+                mime = _app._detect_image_mime(data, url)
                 self._send_asset(200, data, mime, cache_seconds=86400)
                 return
             if path.startswith("/cover/"):

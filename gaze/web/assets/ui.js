@@ -488,7 +488,7 @@ function itemsSectionHtml(d){
     html+='<article class="item fade">';
     html+='<div class="head">';
     var cover=safeUrl(it.cover), videoUrl=safeUrl(it.url);
-    if(cover) html+='<img class="thumb" src="./thumb?u='+esc(encodeURIComponent(cover))+'" loading="lazy" alt="" onerror="this.style.display=\'none\'">';
+    if(cover) html+='<img class="thumb" src="./thumb?u='+esc(encodeURIComponent(cover))+'&v=2" loading="lazy" alt="" onerror="this.style.display=\'none\'">';
     html+='<div style="flex:1;min-width:0">';
     html+='<h3><span class="idx">'+(i+1)+'</span>'+
       (videoUrl?'<a href="'+esc(videoUrl)+'" target="_blank" rel="noopener">'+esc(it.title)+'</a>':esc(it.title))+'</h3>';

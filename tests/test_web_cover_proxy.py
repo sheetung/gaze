@@ -137,3 +137,67 @@ def urllib_quote(value: str) -> str:
     import urllib.parse
 
     return urllib.parse.quote(value, safe="")
+
+
+@pytest.mark.parametrize("payload,expected_mime", [
+    (b"\xff\xd8\xff\xe0jpeg-bytes", "image/jpeg"),
+    (b"\x89PNG\r\n\x1a\npng-bytes", "image/png"),
+    (b"RIFF\x12\x00\x00\x00WEBPVP8 ", "image/webp"),
+])
+def test_thumb_detects_real_image_mime_even_when_os_maps_img_to_disk_image(
+    cfg, monkeypatch, payload, expected_mime
+):
+    from gaze.config import load_config
+
+    monkeypatch.setattr(
+        app.mimetypes,
+        "guess_type",
+        lambda name: ("application/x-raw-disk-image", None) if str(name).endswith(".img") else (None, None),
+    )
+    c = load_config()
+    url = "https://i0.hdslb.com/bfs/archive/cached.jpg"
+    target = app._thumb_cache_path(c.cache_dir, url)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(payload)
+
+    h = Fake("/thumb?u=" + urllib_quote(url) + "&v=2").run()
+    assert h.response[0] == 200
+    headers = dict(h.sent)
+    assert headers.get("Content-Type") == expected_mime
+
+
+def test_fetch_thumb_prefers_https_for_http_cover_urls(monkeypatch):
+    import socket
+
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("1.1.1.1", 80)),
+    ])
+    seen = []
+
+    class FakeResp:
+        status = 200
+
+        def __init__(self, final_url):
+            self._url = final_url
+
+        def geturl(self):
+            return self._url
+
+        def read(self, _limit):
+            return b"\xff\xd8\xff\xe0ok"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class FakeOpener:
+        def open(self, req, timeout=0):
+            seen.append(req.full_url)
+            return FakeResp(req.full_url)
+
+    monkeypatch.setattr(app.urllib.request, "build_opener", lambda *a: FakeOpener())
+    data = app._fetch_thumb("http://i0.hdslb.com/bfs/archive/a.jpg")
+    assert data == b"\xff\xd8\xff\xe0ok"
+    assert seen == ["https://i0.hdslb.com/bfs/archive/a.jpg"]

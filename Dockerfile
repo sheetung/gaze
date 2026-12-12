@@ -9,14 +9,24 @@ ENV PYTHONUNBUFFERED=1 \
     GAZE_PORT=8787 \
     TZ=Asia/Shanghai
 
-# 构建期代理（可选）：在中国大陆拉 apt / pypi 时用 build-arg 传入即可
+# 构建期代理与镜像源（可选）：大陆网络直连 deb.debian.org / pypi.org 常失败，
+# 用 build-arg 换成镜像即可，例如
+#   --build-arg APT_MIRROR=mirrors.aliyun.com
+#   --build-arg PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
 ARG HTTP_PROXY=
 ARG HTTPS_PROXY=
 ARG http_proxy=
 ARG https_proxy=
+ARG APT_MIRROR=
+ARG PIP_INDEX_URL=
+ENV PIP_INDEX_URL=${PIP_INDEX_URL}
 
 # ffmpeg 用于抽帧与音频切片；不需要画面采样/转写可删掉这一行
-RUN apt-get update \
+RUN if [ -n "${APT_MIRROR}" ]; then \
+        sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources 2>/dev/null || true; \
+        sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list 2>/dev/null || true; \
+    fi \
+    && apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg tzdata \
     && rm -rf /var/lib/apt/lists/*
 
@@ -30,7 +40,8 @@ RUN groupadd --gid 10001 gaze && useradd --uid 10001 --gid 10001 --no-create-hom
 COPY pyproject.toml README.md LICENSE ./
 COPY gaze ./gaze
 
-RUN pip install --no-cache-dir httpx tzdata cryptography
+# 版本对齐 pyproject.toml：加密备份需要 cryptography（懒加载，缺失只影响加密）
+RUN pip install --no-cache-dir httpx tzdata "cryptography>=42"
 
 EXPOSE 8787
 VOLUME ["/app/data"]

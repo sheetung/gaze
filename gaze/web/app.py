@@ -522,6 +522,12 @@ def _session_value() -> str:
     return f"{expires}.{mac}"
 
 
+def _session_cookie_header(value: str) -> str:
+    """会话 Cookie；局域网面板常是明文 http，故不加 Secure，但必须 HttpOnly + SameSite。"""
+    base = f"{SESSION_COOKIE}={value}; Path=/; HttpOnly; SameSite=Lax"
+    return f"{base}; Max-Age=0" if not value else f"{base}; Max-Age={SESSION_DAYS * 86400}"
+
+
 def _session_valid(headers: Any) -> bool:
     if not _panel_auth_required():
         return True
@@ -1442,7 +1448,7 @@ class Handler(BaseHTTPRequestHandler):
                 _bump_auth_epoch()
             self.send_response(200)
             self.send_header("Set-Cookie",
-                             f"{SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
+                             _session_cookie_header(""))
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", "2")
             self.send_header("Connection", "close")
@@ -1477,8 +1483,7 @@ class Handler(BaseHTTPRequestHandler):
             self._error("口令不正确", 401)
             return
         _clear_login_failures(client)
-        cookie = (f"{SESSION_COOKIE}={_session_value()}; Path=/; "
-                  f"Max-Age={SESSION_DAYS * 86400}; HttpOnly; SameSite=Lax")
+        cookie = _session_cookie_header(_session_value())
         payload = json.dumps({"ok": True}, ensure_ascii=False).encode("utf-8")
         self.send_response(200)
         self.send_header("Set-Cookie", cookie)

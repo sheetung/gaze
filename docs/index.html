@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>观己 · gaze — B 站观看日报与兴趣画像</title>
+  <meta name="description" content="用观己把 B 站观看记录整理成单条总结、每日回顾与长期兴趣画像。开源、本地优先、只读访问。">
+  <link rel="icon" href="./assets/logo.svg">
+  <link rel="apple-touch-icon" href="./assets/logo.png">
+  <script>try { if (localStorage.getItem('gaze-theme') === 'light') document.documentElement.dataset.theme = 'light' } catch {}</script>
+  <link rel="stylesheet" href="./assets/site.css">
+  <script defer src="./assets/site.js"></script>
+</head>
+<body id="top">
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="github" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 .7a11.6 11.6 0 0 0-3.67 22.6c.58.1.79-.25.79-.56v-2.16c-3.23.7-3.91-1.37-3.91-1.37-.53-1.35-1.29-1.71-1.29-1.71-1.05-.72.08-.71.08-.71 1.17.08 1.78 1.19 1.78 1.19 1.04 1.77 2.72 1.26 3.38.96.1-.75.4-1.26.74-1.55-2.58-.29-5.29-1.29-5.29-5.74 0-1.27.45-2.31 1.19-3.12-.12-.29-.51-1.48.12-3.08 0 0 .98-.31 3.2 1.19a11 11 0 0 1 5.8 0c2.22-1.5 3.19-1.19 3.19-1.19.64 1.6.24 2.79.12 3.08.75.81 1.2 1.85 1.2 3.12 0 4.46-2.72 5.44-5.31 5.73.42.36.79 1.07.79 2.15v3.21c0 .32.21.67.8.56A11.6 11.6 0 0 0 12 .7Z"/></symbol>
+    <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+    <symbol id="moon" viewBox="0 0 24 24"><path d="M21 14A9 9 0 0 1 10 3a9 9 0 1 0 11 11Z"/></symbol>
+    <symbol id="zoom" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5"/></symbol>
+  </svg>
+  <header>
+    <div class="bar">
+      <a class="brand" href="#top"><img src="./assets/logo.svg" alt="" width="38" height="38">观己 · gaze</a>
+      <nav aria-label="页面导航">
+        <a href="#features">核心特性</a><a href="#preview">界面预览</a><a href="#start">快速开始</a><a href="#support">赞赏支持</a>
+      </nav>
+      <div class="tools">
+        <button id="theme" aria-label="切换明暗主题"><svg><use href="#sun"/></svg></button>
+        <a href="https://github.com/sheetung/gaze" aria-label="GitHub 仓库"><svg><use href="#github"/></svg></a>
+      </div>
+    </div>
+  </header>
+  <main>
+    <section class="hero" aria-label="观己 · gaze">
+      <canvas aria-hidden="true"></canvas>
+      <div class="badge"><a href="https://github.com/sheetung/gaze/releases">v0.7.2</a> MIT License</div>
+      <h1>记录所看，<span>沉淀所得。</span></h1>
+      <p>单条总结 → 每日回顾 → 长期画像 <span><span class="separator">· </span>本地优先 · 只读访问</span></p>
+      <div class="actions">
+        <a class="primary" href="#start">快速开始 <svg viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></a>
+        <a href="https://github.com/sheetung/gaze"><svg><use href="#github"/></svg>查看 GitHub 仓库</a>
+      </div>
+      <div class="window">
+        <div class="toolbar">
+          <i aria-hidden="true"></i>
+          <div class="modes" aria-label="日报预览主题" role="group">
+            <button data-mode="light"><svg><use href="#sun"/></svg>浅色</button>
+            <button data-mode="dark" aria-pressed="true"><svg><use href="#moon"/></svg>深色</button>
+          </div>
+          <button class="expand" aria-label="放大日报"><svg><use href="#zoom"/></svg></button>
+        </div>
+        <button class="shot" aria-label="查看日报大图"><img src="./images/report-dark.png" alt="观看日报深色主题" fetchpriority="high"></button>
+      </div>
+    </section>
+    <section id="features">
+      <h2>核心特性</h2>
+      <p>把 B 站观看记录整理成每日回顾，看看时间花在哪，又学到了什么。</p>
+      <div class="grid">
+        <article>
+          <svg viewBox="0 0 24 24"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>
+          <h3>每条总结都有依据</h3>
+          <p>先查 CC / AI 字幕，优先中文并校验相关性。缺字幕时用本地 faster-whisper 或云端 ASR 转写。正文不足时，配对关键帧与同期字幕做多模态分析。仍缺依据就只做浅层概括，标明依据等级，不编造结论。</p>
+        </article>
+        <article>
+          <svg viewBox="0 0 24 24"><path d="M3 13h4l3-9 4 16 3-9 2 2h3"/></svg>
+          <h3>信息密度评分</h3>
+          <p>哪些视频值得重看？本地算法从信息熵、实体与数据、结构和内容纯净度打分，占 70%，模型语义分占 30%。缺少有效模型分时只用本地分。</p>
+        </article>
+        <article>
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m16 8-2.5 5.5L8 16l2.5-5.5z"/></svg>
+          <h3>随兴趣变化的四维画像</h3>
+          <p>模型沿领域 domain、形态 format、用途 intent、深度 depth 四个维度复用和扩充词表。画像按观看时长加权，在本地统计生成，无需调用大模型。</p>
+        </article>
+        <article>
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l4 2"/></svg>
+          <h3>定时回顾与推送</h3>
+          <p>选好星期和时间，保持服务运行。调度只用 Python 标准库，错过可在启动时补跑。通过 Webhook 把日报发到企业微信、钉钉、飞书或 Slack。</p>
+        </article>
+        <article>
+          <svg viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 2 8M3 4v6h6M11 9v6l5-3z"/></svg>
+          <h3>从上次停下的地方继续</h3>
+          <p>请求异常会退避重试，连续失败自动熔断，也可手动停止。再次生成时按缓存补齐缺项，省去重复总结的开销。面板可查 Token 用量。</p>
+        </article>
+        <article>
+          <svg viewBox="0 0 24 24"><path d="m12 2 8 3v6q0 7-8 11-8-4-8-11V5zM8 12l3 3 5-6"/></svg>
+          <h3>本地部署与加密备份</h3>
+          <p>可单独备份和恢复数据、设置或全部内容，含凭据时必须用口令加密。Docker 默认以非 root 用户运行，仅发布到 127.0.0.1。飞牛 fnOS 可走统一网关。</p>
+        </article>
+      </div>
+    </section>
+    <section id="preview">
+      <h2>界面预览</h2>
+      <div class="tabs" role="tablist" aria-label="控制台截图">
+        <button data-image="report" data-caption="从整体分析到今日主题，回顾一天的观看收获。">观看日报</button>
+        <button data-image="report-items" data-caption="按主题筛选视频，查看摘要、要点与总结依据。">单条明细</button>
+        <button data-image="trend" data-caption="对比不同日期的观看时长，用热力图回看过去 53 周。">跨日趋势</button>
+        <button data-image="profile" data-caption="按观看时长了解兴趣分布，比较学习与放松的占比。">兴趣画像</button>
+        <button data-image="settings" data-caption="设置日报范围、触发时间和错过后的补跑方式。">设置与定时</button>
+        <button data-image="backup-preview" data-caption="恢复前核对来源版本、备份时间和将要覆盖的内容。">备份预览</button>
+      </div>
+      <figure role="tabpanel">
+        <button class="shot" aria-label="放大当前截图"><img src="./images/report-dark.png" loading="lazy" alt="观看日报"><svg><use href="#zoom"/></svg></button>
+        <figcaption></figcaption>
+      </figure>
+    </section>
+    <section id="start">
+      <h2>快速开始</h2>
+      <div class="tabs" role="tablist" aria-label="部署方式">
+        <button>Docker Compose <small>推荐</small></button><button>飞牛 fnOS</button><button>Python 本地</button>
+      </div>
+      <div class="guide">
+        <div role="tabpanel">
+          <h3>在终端启动容器</h3>
+          <pre><code>mkdir gaze &amp;&amp; cd gaze
+curl -fsSLO https://raw.githubusercontent.com/sheetung/gaze/main/docker-compose.yml
+curl -fsSLO https://raw.githubusercontent.com/sheetung/gaze/main/.env.example
+cp .env.example .env
+docker compose up -d</code></pre>
+          <p>打开 <code>http://127.0.0.1:8787</code>。数据和配置分别挂载到 <code>./data → /app/data</code>、<code>./config → /app/config</code>。请确保非 root 用户 <code>uid 10001</code> 能写入这两个目录，或在 .env 调整 GAZE_UID 和 GAZE_GID。</p>
+        </div>
+        <div role="tabpanel" hidden>
+          <h3>从飞牛桌面打开观己</h3>
+          <ol>
+            <li>使用 fnOS 1.2.1200 或以上版本，在应用中心安装 python312。</li>
+            <li>从 <a href="https://github.com/sheetung/gaze/releases">Releases 下载 .fpk</a>，在应用中心手动安装。</li>
+            <li>在观己设置中填写允许访问的用户名，并在应用访问权限中为这些账号显示入口。</li>
+          </ol>
+          <p>从桌面打开「观己」，统一网关复用飞牛访问地址与登录状态，无需映射端口。授权账号共享观看记录与设置。</p>
+        </div>
+        <div role="tabpanel" hidden>
+          <h3>从源码运行</h3>
+          <p>准备 Python 3.11+，在项目根目录执行以下命令。仅转写或抽帧需要 ffmpeg。</p>
+          <pre><code>python -m pip install .
+# 可选，仅本地语音转写需要
+python -m pip install faster-whisper
+python -m gaze.cli serve</code></pre>
+          <p>打开 <code>http://127.0.0.1:8787</code>。使用 <code>python -m gaze.cli</code> 时，子命令 <code>serve</code> 启动面板，<code>ingest</code> 只抓取观看历史入库，<code>run</code> 完成抓取、总结、汇总和输出。</p>
+        </div>
+        <p class="tip">首次使用时，在「设置」填写自己的 B 站 Cookie 和模型配置，再选日期，点击「生成」。</p>
+      </div>
+    </section>
+    <section id="support">
+      <h2>赞赏支持</h2>
+      <p>完全自愿，不影响任何功能</p>
+      <div class="codes">
+        <img loading="lazy" src="./assets/wechat.png" alt="微信赞赏二维码" width="249" height="280">
+        <img loading="lazy" src="./assets/alipay.png" alt="支付宝赞赏二维码" width="249" height="280">
+      </div>
+    </section>
+  </main>
+  <footer>
+    <a href="https://github.com/sheetung/gaze">GitHub 仓库</a>
+    <a href="https://github.com/sheetung/gaze/releases">Releases 下载</a>
+    <a href="https://github.com/sheetung/gaze/issues">Issues 反馈</a>
+    <p>观己与哔哩哔哩官方无隶属关系，未获其授权或背书。仅用个人凭据低频、只读访问本人可见的观看记录。<br>内容版权归原作者与平台所有，仅限个人学习回顾，请勿转载、分发或商用。使用后果由使用者自行承担。</p>
+    MIT License · © 2026 gaze contributors
+  </footer>
+  <dialog aria-label="截图大图"><button aria-label="关闭大图">×</button><img alt=""></dialog>
+</body>
+</html>

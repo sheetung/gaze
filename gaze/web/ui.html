@@ -110,12 +110,33 @@
         </div>
         <div class="sec">
           <div class="sec-head"><h2>运行日志</h2>
-            <span class="sub">生成任务时抓取与逐条总结的过程</span>
+            <span class="sub">保留近 7 天日志，最多 10 MiB</span>
             <button type="button" id="btnStopJob" class="ghost sm" style="margin-left:auto;display:none;color:var(--accent);border-color:var(--accent-soft)">停止任务</button></div>
-          <div id="logWrap" style="margin-top:4px">
-            <div class="logbox" id="logBox"></div>
+          <div id="logWrap">
+            <div class="log-tools">
+              <select id="logRun" aria-label="选择当前或历史任务"><option value="latest">最近任务</option></select>
+              <button type="button" id="logCopy" disabled>复制诊断日志</button>
+              <button type="button" id="logDownload" disabled>下载 TXT</button>
+              <button type="button" id="logClear" class="ghost" disabled>清空历史</button>
+            </div>
+            <div class="log-filters" role="group" aria-label="日志级别">
+              <button type="button" data-log-level="" aria-pressed="true">全部 <span>0</span></button>
+              <button type="button" data-log-level="WARN" aria-pressed="false">警告 <span>0</span></button>
+              <button type="button" data-log-level="ERROR" aria-pressed="false">错误 <span>0</span></button>
+              <button type="button" id="logEarlier" hidden>加载更早</button>
+            </div>
+            <div id="logMessage" role="status"></div>
+            <div class="logbox" id="logBox" tabindex="0" role="region" aria-label="任务日志"></div>
+            <div class="hint">复制和下载包含所选任务的全部留存日志，隐藏视频标题和凭据，保留模型名和任务日期。</div>
+            <dialog id="logClearDialog" class="backup-confirm" aria-labelledby="logClearTitle" aria-describedby="logClearDetail">
+              <h2 id="logClearTitle">清空全部运行日志？</h2>
+              <p id="logClearDetail">所有任务的日志将永久删除。日报和大模型使用统计会保留。</p>
+              <form method="dialog" class="backup-confirm-actions">
+                <button id="logClearCancel" autofocus>取消</button>
+                <button type="button" id="logClearConfirm" class="primary">确认清空</button>
+              </form>
+            </dialog>
           </div>
-          <div class="hint">任务在后台运行时，这里会实时追加；切换页面不会中断任务。</div>
         </div>
       </div>
 

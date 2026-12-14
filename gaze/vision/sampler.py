@@ -33,19 +33,19 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
-import logging
 import os
 import re
 import shutil
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
 from ..config import VisionSettings
-from ..llm.client import LLMClient, image_message
-
-logger = logging.getLogger(__name__)
+from ..fetch.bilibili import RiskControlError
+from ..llm.client import LLMClient, LLMError, image_message
+from ..progress import count, safe_error, visual_log as _visual_log
 from ..transcript.pipeline import (
     DEFAULT_MEDIA_TIMEOUT_SEC,
     MEDIA_TIMEOUT_ENV,
@@ -453,6 +453,10 @@ def align_transcript(transcript: Transcript, ts: float, window: float = 45.0) ->
     return "".join(picked)[:400]
 
 
+def _elapsed(started: float) -> str:
+    return f"耗时 {time.monotonic() - started:.2f} 秒"
+
+
 async def analyze_frames(
     *,
     llm: LLMClient,
@@ -474,19 +478,32 @@ async def analyze_frames(
     overall = ""
 
     batch_size = max(1, settings.frames_per_request)
+    batches = (len(ordered) + batch_size - 1) // batch_size
+    calls = failures = empty = unreadable = 0
+    started = time.monotonic()
     for i in range(0, len(ordered), batch_size):
         batch = ordered[i: i + batch_size]
+        label_batch = f"第 {i // batch_size + 1}/{batches} 批"
+        batch_started = time.monotonic()
         lines = []
         images = []
         for ts, path in batch:
+            try:
+                images.append(_data_url(path, settings.frame_long_edge))
+            except OSError:
+                unreadable += 1
+                continue
             label = mmss(ts)
             lines.append(f"- 时间点 {label}｜字幕：{align_transcript(transcript, ts) or '（无字幕）'}")
-            # 关键：按 frame_long_edge 缩放后再送模型（此前该配置被忽略）
-            images.append(_data_url(path, settings.frame_long_edge))
+        if not images:
+            _visual_log(f"{label_batch} 全部 {len(batch)} 帧读取失败，跳过调用，{_elapsed(batch_started)}", "WARN")
+            continue
         prompt = FRAME_PROMPT.format(title=title, up=up_name, duration=mmss(duration))
         prompt += "\n\n本次时间点与对应字幕：\n" + "\n".join(lines)
+        calls += 1
+        _visual_log(f"{label_batch} 开始调用视觉模型，送入 {len(images)}/{len(batch)} 帧")
         try:
-            data, _resp = await llm.chat_json(
+            data, response = await llm.chat_json(
                 [
                     {"role": "system", "content": "你是严谨的视频内容分析助手，只依据给定画面和字幕作答。"},
                     image_message(prompt, images),
@@ -495,10 +512,20 @@ async def analyze_frames(
                 temperature=0.2,
                 max_tokens=1600,
             )
+        except RiskControlError:
+            raise
         except Exception as exc:
-            logger.warning("画面批次分析失败 (%s): %s", title, exc)
+            failures += 1
+            reason = "模型异常" if isinstance(exc, LLMError) else safe_error(exc)
+            _visual_log(f"{label_batch} 调用失败（{reason}），用量未知，{_elapsed(batch_started)}", "WARN")
             continue
-        for seg in (data.get("segments") or []) if isinstance(data, dict) else []:
+        before = len(notes)
+        segments = data.get("segments") if isinstance(data, dict) else None
+        for seg in segments if isinstance(segments, list) else []:
+            if not isinstance(seg, dict) or not any(
+                isinstance(seg.get(k), str) and seg[k].strip() for k in ("visual", "says", "extra")
+            ):
+                continue
             ts_label = str(seg.get("ts") or "")
             notes.append(FrameNote(
                 ts=_label_to_sec(ts_label, batch[0][0]),
@@ -508,10 +535,29 @@ async def analyze_frames(
                 extra=str(seg.get("extra") or "")[:300],
             ))
         if isinstance(data, dict):
-            for ad in data.get("ads") or []:
+            for ad in data["ads"] if isinstance(data.get("ads"), list) else []:
                 if isinstance(ad, dict):
                     ads.append({"ts": str(ad.get("ts") or ""), "why": str(ad.get("why") or "")[:200]})
             overall = overall or str(data.get("overall_visual") or "")
+        added = len(notes) - before
+        if not added:
+            empty += 1
+        usage = getattr(response, "usage", None)
+        cost = (f"输入 {count(usage.prompt_tokens)} / 输出 {count(usage.completion_tokens)} tokens"
+                if usage is not None else "用量未知")
+        _visual_log(f"{label_batch} 返回有效描述 {added} 条，{cost}，{_elapsed(batch_started)}",
+                    "INFO" if added else "WARN")
+
+    all_failed = calls > 0 and calls == failures
+    outcome = ("视觉模型调用全部失败" if all_failed else "未获得有效描述" if not notes else
+               "视觉分析部分失败" if failures or empty or unreadable else "视觉分析完成")
+    _visual_log(
+        f"{outcome}，共 {batches} 批，调用 {calls} 批，失败 {failures} 批，无有效描述 {empty} 批，"
+        f"读取失败 {unreadable} 帧，保留 {len(notes)} 条描述、{len(ads)} 条广告提示，{_elapsed(started)}",
+        "ERROR" if all_failed else "WARN" if not notes or failures or empty or unreadable else "INFO",
+    )
+    if all_failed:
+        raise LLMError("视觉模型调用全部失败")
 
     return VisualResult(
         frames=notes, ads=ads, overall=overall, model=llm.settings.vision_model,
@@ -543,13 +589,16 @@ async def run_visual_stage(
     if not settings.enabled:
         return VisualResult(skipped_reason="视觉通道已关闭")
     if llm is None or not llm.has_vision:
+        _visual_log("未配置多模态模型，跳过画面采样", "WARN")
         return VisualResult(skipped_reason="未配置多模态模型")
     if frame_fetcher is None:
+        _visual_log("未配置视频来源，跳过画面采样", "WARN")
         return VisualResult(skipped_reason="未配置本地视频来源，画面采样已跳过")
     reason_for_unavailable = getattr(frame_fetcher, "unavailable_reason", None)
     if callable(reason_for_unavailable):
         blocked = reason_for_unavailable()
         if blocked:
+            _visual_log("取帧来源不可用，跳过画面采样", "WARN")
             return VisualResult(skipped_reason=blocked)
     # 把 frame_long_edge 注入取帧器：ffmpeg 直接产出接近目标尺寸的帧，
     # 避免高分辨率视频抽帧又解码再缩放的浪费（送模型前仍会按配置兜底缩放）。
@@ -559,21 +608,34 @@ async def run_visual_stage(
         except Exception:
             pass
     scene_times: list[float] | None = None
+    started = time.monotonic()
+    _visual_log(f"开始画面采样，视频时长 {count(duration)} 秒，最多 {count(settings.max_frames)} 帧")
     if settings.scene_detect and hasattr(frame_fetcher, "scenes"):
         try:
             scene_times = await frame_fetcher.scenes(bvid)  # type: ignore[attr-defined]
-        except Exception:
+        except RiskControlError:
+            raise
+        except Exception as exc:
+            _visual_log(f"场景检测失败（{safe_error(exc)}），改用均匀采样", "WARN")
             scene_times = None
     points = plan_timestamps(
         duration, settings, watched_seconds=watched_seconds, scene_times=scene_times
     )
-    out_dir.mkdir(parents=True, exist_ok=True)
-    frames = await frame_fetcher.fetch(bvid, points, out_dir)
+    _visual_log(f"检测到 {len(scene_times or [])} 个场景切换点，计划取帧 {len(points)} 张，{_elapsed(started)}")
+    fetch_started = time.monotonic()
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        frames = await frame_fetcher.fetch(bvid, points, out_dir)
+    except RiskControlError:
+        raise
+    except Exception as exc:
+        _visual_log(f"取帧异常（{safe_error(exc)}），改用文本总结，{_elapsed(fetch_started)}", "WARN")
+        return VisualResult(skipped_reason="取帧异常")
+    _visual_log(f"取帧{'完成' if frames else '失败'}，获得 {len(frames)}/{len(points)} 帧，"
+                f"缺失 {max(0, len(points) - len(frames))} 帧，{_elapsed(fetch_started)}",
+                "INFO" if frames and len(frames) == len(points) else "WARN")
     if not frames:
-        detail = str(getattr(frame_fetcher, "last_error", "") or "").strip()
-        if detail:
-            return VisualResult(skipped_reason=f"取帧失败：{detail}")
-        return VisualResult(skipped_reason="取帧失败：ffmpeg 没有产出画面（视频文件可能损坏或没有视频轨）")
+        return VisualResult(skipped_reason="取帧失败，未获得画面")
     return await analyze_frames(
         llm=llm, settings=settings, title=title, up_name=up_name, duration=duration,
         transcript=transcript, frame_paths=frames,

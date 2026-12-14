@@ -602,13 +602,34 @@
   .theme-chip .dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;vertical-align:1px}
 
   /* ---------------- 日志 ---------------- */
+  .log-tools,.log-filters{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+  #logRun{flex:1 1 340px;max-width:100%;text-overflow:ellipsis}
+  #logRun option{background:var(--surface-solid);color:var(--text)}
+  #logClear{color:var(--accent)}
+  .log-filters{margin:12px 0;gap:4px}
+  .log-filters button{height:30px;padding:0 10px;font-size:12px;background:transparent;border-color:transparent;color:var(--text-2)}
+  .log-filters button:hover{background:var(--surface-hover)}
+  .log-filters [aria-pressed=true]{background:var(--surface);border-color:var(--line-strong);color:var(--text);font-weight:650}
+  .log-filters span{font-variant-numeric:tabular-nums}
+  #logEarlier{margin-left:auto;text-decoration:underline;text-underline-offset:3px}
+  #logEarlier[hidden]{display:none}
+  #logMessage:not(:empty){margin-bottom:10px;color:var(--text-2);font-size:13px;overflow-wrap:anywhere}
   .logbox{
     background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-sm);
-    padding:14px 16px;font-family:var(--mono);font-size:12px;max-height:260px;overflow:auto;
-    white-space:pre-wrap;color:var(--text-2);box-shadow:var(--shadow);line-height:1.65
+    padding:8px;font-family:var(--mono);font-size:12px;overflow:auto;overflow-anchor:none;
+    white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text-2);box-shadow:var(--shadow);line-height:1.7;
+    height:clamp(280px,52vh,680px)
   }
-  /* 独立日志页：占满可用高度，便于回看 */
-  #view-logs .logbox{max-height:calc(100vh - 300px);min-height:300px}
+  .log-entry{padding:3px 8px;border-left:3px solid transparent}
+  .log-entry[data-level=WARN]{background:var(--warn-soft);border-color:var(--warn);color:var(--text)}
+  .log-entry[data-level=ERROR]{background:var(--accent-soft);border-color:var(--accent);color:var(--text)}
+  .log-empty{text-align:center;padding:60px 0;font-family:var(--font);font-size:13px}
+  @media(max-width:720px){
+    #logRun{flex-basis:100%;font-size:13px}
+    .log-tools button{flex:1;padding:0 6px}
+    .log-filters button{padding:0 6px;gap:4px;height:34px}
+    .log-entry{padding:4px 5px}
+  }
 
   /* ---------------- 弹窗 ---------------- */
   .modal{position:fixed;inset:0;background:rgba(15,23,42,.52);backdrop-filter:blur(6px);

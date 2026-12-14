@@ -29,6 +29,8 @@ import stat
 import sys
 import threading
 import time
+import sqlite3
+from collections import Counter
 import traceback
 import urllib.error
 import urllib.parse
@@ -52,6 +54,8 @@ from .. import vocab as vocab_mod
 from ..store import Store
 from ..taxonomy import DEPTH_LABEL, DOMAIN_COLOR, DOMAIN_LABEL, FORMAT_LABEL, INTENT_LABEL
 from .tomlwrite import dump_toml
+from . import diagnostics
+from ..progress import ProgressEvent, safe_error
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = PACKAGE_DIR.parent.parent
@@ -730,24 +734,95 @@ class AppState:
     """进程内状态：任务进度与日志。"""
 
     def __init__(self) -> None:
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.running = False
         self.cancel_event = threading.Event()
         self.progress = {"total": 0, "completed": 0, "current_date": None}
         self.logs: list[str] = []
         self.last_result: dict[str, Any] | None = None
+        self.journal: diagnostics.Journal | None = None
+        self.run_id: int | None = None
+        self.log_revision = 0
+        self.log_warning = ''
+        self.stats = Counter()
+        self._secrets = ()
+        self._tz = None
+
+    def history(self, cfg: Config) -> diagnostics.Journal:
+        # 与面板数据目录绑定，避免在切换数据目录后读到旧记录。
+        if not self.journal or self.journal.path.parent != cfg.data_dir:
+            self.journal = diagnostics.Journal(cfg.data_dir)
+        return self.journal
+
+    def begin(self, cfg, dates, force, source='manual') -> bool:
+        with self.lock:
+            if self.running:
+                return False
+            self._tz = ZoneInfo(cfg.timezone)
+            environment, self._secrets = diagnostics.context(cfg, _GATEWAY_MODE, force)
+            self.running = True
+            self.cancel_event.clear()
+            self.logs = []
+            self.stats.clear()
+            self.last_result = None
+            self.progress = {'total': len(dates), 'completed': 0, 'current_date': None}
+            self.log_warning = ''
+            try:
+                self.run_id = self.history(cfg).start(cfg, dates, source, environment)
+            except (OSError, sqlite3.Error):
+                self.run_id = None
+                self.log_warning = '无法保存本次日志，请检查数据目录权限和磁盘空间。'
+            self.note(('定时' if source == 'scheduled' else '手动') + '任务开始')
+            return True
+
+    def record_status(self, status):
+        with self.lock:
+            if self.run_id is not None:
+                try:
+                    self.journal.update(self.run_id, status, self.stats)
+                except (OSError, sqlite3.Error):
+                    self.log_warning = '日志未完整保存，请检查磁盘空间。'
+            self.log_revision += 1
+
+    def finish(self, status):
+        with self.lock:
+            self.note('任务' + diagnostics.STATUS[status], 'ERROR' if status == 'failed' else
+                      'WARN' if status in ('cancelled', 'partial', 'skipped') else 'INFO')
+            self.record_status(status)
+            self.run_id = None
+            self._secrets = ()
+            self.running = False
+            self.cancel_event.clear()
+
+    def note(self, text, level='INFO', stage='任务'):
+        """仅接受固定文案和已校验的数值、日期，不传递外部原文。"""
+        self.log(ProgressEvent(text, safe=text, stage=stage, level=level))
 
     def request_cancel(self) -> None:
-        self.cancel_event.set()
-        self.log("已请求停止任务，等待当前请求收尾…")
+        with self.lock:
+            if self.running and not self.cancel_event.is_set():
+                self.cancel_event.set()
+                self.note("已请求停止任务，等待当前请求收尾…", 'WARN')
 
     def is_cancelled(self) -> bool:
         return self.cancel_event.is_set()
 
     def log(self, message: str) -> None:
         with self.lock:
-            stamp = datetime.now().strftime("%H:%M:%S")
-            self.logs.append(f"[{stamp}] {message}")
+            stamp = datetime.now(self._tz).strftime("%H:%M:%S")
+            level = getattr(message, 'level', 'INFO')
+            item = getattr(message, 'item', '')
+            stage = getattr(message, 'stage', '任务')
+            prefix = f'[{stamp}] [{level}] ' + (f'[{item}] ' if item else '') + f'[{stage}] '
+            local = prefix + diagnostics.clean(str(message), self._secrets)
+            self.logs.append(local)
+            self.log_revision += 1
+            if self.run_id is not None:
+                safe = message.safe if isinstance(message, ProgressEvent) else '已省略非结构化消息'
+                try:
+                    self.journal.append(self.run_id, level, local, prefix + diagnostics.clean(safe, self._secrets))
+                except (OSError, sqlite3.Error):
+                    self.log_warning = '日志未完整保存，请检查磁盘空间。'
             if len(self.logs) > 400:
                 del self.logs[:-400]
 
@@ -757,6 +832,7 @@ class AppState:
                 "running": self.running,
                 "cancelling": self.running and self.cancel_event.is_set(),
                 "logs": list(self.logs[-120:]),
+                "log_revision": self.log_revision,
                 "progress": dict(self.progress),
                 "last_result": self.last_result,
             }
@@ -1397,40 +1473,43 @@ def _run_job(dates: list[str], do_ingest: bool, do_summarize: bool, force: bool,
                     break
                 with STATE.lock:
                     STATE.progress = {"total": len(targets), "completed": index - 1, "current_date": target}
-                progress(f"—— [{index}/{len(targets)}] {target} ——")
+                STATE.note(f"—— [{index}/{len(targets)}] {target} ——")
                 outcome = {"date": target, "ok": True, "error": "", "processed": 0,
                            "skipped": 0, "failed": [], "files": {}}
+                stage = '抓取'
                 try:
                     if do_ingest and not STATE.is_cancelled():
+                        STATE.note('正在获取观看记录', stage=stage)
                         asyncio.run(service.ingest(target))
 
                     processed = 0
                     cancelled_mid = False
                     broken_mid = ""
                     if do_summarize and not STATE.is_cancelled():
+                        stage = '总结'
                         if not cfg.llm.has_key:
-                            STATE.log("未配置 LLM API Key：跳过 AI 总结，只做统计版日报")
+                            STATE.note('未配置模型密钥，只生成统计版日报', 'WARN', stage)
                         else:
                             summary = asyncio.run(service.process_day(target, force=force))
                             processed = summary.processed
+                            STATE.stats.update({'观看记录': summary.watched, '总结成功': processed - summary.degraded,
+                                                '跳过': summary.skipped, '降级': summary.degraded, '失败': len(summary.failed)})
+                            STATE.record_status('running')
                             cancelled_mid = summary.cancelled
                             broken_mid = summary.circuit_broken
-                            outcome.update(processed=processed, skipped=summary.skipped, failed=summary.failed)
+                            outcome.update(processed=processed, skipped=summary.skipped,
+                                           failed=[{'bvid': f.get('bvid'), 'title': f.get('title'),
+                                                    'reason': '处理失败，详见运行日志'} for f in summary.failed])
                             if summary.failed or summary.stopped_by_risk:
                                 outcome.update(ok=False, error="部分视频总结失败")
                             if broken_mid:
-                                outcome.update(ok=False, error=broken_mid)
+                                outcome.update(ok=False, error='连续失败已触发熔断，请查看运行日志')
                             if cancelled_mid or STATE.is_cancelled():
                                 outcome.update(ok=False, error="已手动停止")
-                            STATE.log(
-                                f"总结完成 {summary.processed} 条，跳过 {summary.skipped} 条，"
-                                f"失败 {len(summary.failed)} 条"
-                            )
-                            for item in summary.failed:
-                                STATE.log(f"× {item['title'][:30]}：{item['reason']}")
 
                     # 有新总结时强制重算当日汇总；若手动停止则保留现状直接退出
                     if not STATE.is_cancelled() and not cancelled_mid:
+                        stage = '日报'
                         result = asyncio.run(service.build_report(
                             target, force=force or processed > 0
                         ))
@@ -1440,7 +1519,9 @@ def _run_job(dates: list[str], do_ingest: bool, do_summarize: bool, force: bool,
                             daily = service.store.get_daily_digest(target) or {}
                             if daily.get("status") == "partial":
                                 outcome.update(ok=False, error="当日汇总未完整生成")
+                                STATE.note('当日汇总未完整生成', 'WARN', '概览')
                         if cfg.webhook.configured and notify:
+                            stage = '推送'
                             from ..notify.webhook import push_daily
 
                             push = asyncio.run(push_daily(
@@ -1451,12 +1532,12 @@ def _run_job(dates: list[str], do_ingest: bool, do_summarize: bool, force: bool,
                             ))
                             if not push.ok or not (200 <= push.status < 300):
                                 outcome.update(ok=False, error="Webhook 推送失败")
-                            STATE.log("Webhook 推送" + ("成功" if push.ok and 200 <= push.status < 300 else "失败"))
-
-                        STATE.log(f"日报已生成：{result.get('files', {}).get('html', '')}")
+                                STATE.note('Webhook 推送失败', 'ERROR', stage)
+                            else:
+                                STATE.note('Webhook 推送成功', stage=stage)
                 except Exception as exc:
-                    outcome.update(ok=False, error=f"{target} 处理失败：{type(exc).__name__}")
-                    progress(outcome["error"])
+                    outcome.update(ok=False, error=f"{target} 处理失败：{safe_error(exc)}")
+                    STATE.note(outcome['error'], 'ERROR', stage)
                 outcomes.append(outcome)
                 with STATE.lock:
                     STATE.progress = {"total": len(targets), "completed": index, "current_date": None}
@@ -1468,14 +1549,21 @@ def _run_job(dates: list[str], do_ingest: bool, do_summarize: bool, force: bool,
         finally:
             service.store.close()
     except Exception as exc:
-        message = f"任务失败：{type(exc).__name__}"
-        progress(message)
+        message = f"任务失败：{safe_error(exc)}"
+        STATE.note(message, 'ERROR')
         with STATE.lock:
             STATE.last_result = {"ok": False, "error": message, "dates": targets, "outcomes": list(outcomes)}
     finally:
         with STATE.lock:
-            STATE.running = False
-            STATE.cancel_event.clear()
+            if STATE.is_cancelled():
+                status = 'cancelled'
+                if STATE.last_result is not None:
+                    STATE.last_result.update(ok=False, error='已手动停止')
+            elif (STATE.last_result or {}).get('ok'):
+                status = 'partial' if STATE.stats['降级'] else 'success'
+            else:
+                status = 'partial' if any(o['ok'] or o['processed'] for o in outcomes) else 'failed'
+            STATE.finish(status)
 
 
 # ---------------- 定时任务
@@ -1514,35 +1602,36 @@ def _scheduled_runner(settings: Any, reason: str) -> dict[str, Any]:
     target = _scheduled_target(cfg, settings)
     marker = f"{target}:{settings.target}"
 
+    def skipped(message):
+        with STATE.lock:
+            if STATE.running:
+                STATE.note('定时任务跳过：已有任务正在运行', 'WARN')
+            else:
+                STATE.begin(cfg, [target], False, 'scheduled')
+                STATE.note('定时任务跳过：' + message, 'WARN')
+                STATE.finish('skipped')
+        return {'status': 'skipped', 'error': message}
+
     with STATE.lock:
         busy = STATE.running
     if busy:
-        STATE.log("定时任务跳过：已有任务正在运行")
-        return {"status": "skipped", "error": "已有任务正在运行"}
+        return skipped('已有任务正在运行')
     if not cfg.bilibili.has_login:
-        STATE.log("定时任务跳过：未配置 B 站 SESSDATA")
-        return {"status": "skipped", "error": "未配置 B 站 SESSDATA"}
+        return skipped('未配置 B 站 SESSDATA')
     if not cfg.llm.has_key:
-        STATE.log("定时任务跳过：未配置 LLM API Key")
-        return {"status": "skipped", "error": "未配置 LLM API Key"}
+        return skipped('未配置 LLM API Key')
 
     store = Store(cfg.db_path)
     try:
         if store.get_meta(_SCHEDULED_MARKER_KEY) == marker:
-            STATE.log(f"定时任务跳过：{target} 已由定时任务生成过")
-            return {"status": "skipped", "error": f"{target} 已生成过"}
+            return skipped(f'{target} 已生成过')
         if reason == "catch_up" and _has_daily_digest(store, target):
-            STATE.log(f"定时任务跳过：{target} 已有日报，无需补跑")
-            return {"status": "skipped", "error": f"{target} 已有日报"}
+            return skipped(f'{target} 已有日报')
     finally:
         store.close()
 
-    with STATE.lock:
-        STATE.running = True
-        STATE.logs = []
-        STATE.last_result = None
-        STATE.progress = {"total": 1, "completed": 0, "current_date": None}
-    STATE.log(f"定时任务开始：生成 {target} 的日报")
+    if not STATE.begin(cfg, [target], False, 'scheduled'):
+        return skipped('已有任务正在运行')
     _run_job([target], True, True, False, bool(settings.notify))
     result = STATE.last_result or {}
     if result.get("ok"):
@@ -1551,7 +1640,6 @@ def _scheduled_runner(settings: Any, reason: str) -> dict[str, Any]:
             store.set_meta(_SCHEDULED_MARKER_KEY, marker)
         finally:
             store.close()
-        STATE.log("定时任务完成")
         return {"status": "ok", "error": ""}
     return {"status": "error", "error": str(result.get("error") or "生成失败")}
 

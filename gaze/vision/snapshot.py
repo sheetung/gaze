@@ -24,6 +24,7 @@ from typing import Any
 import httpx
 
 from ..config import BilibiliSettings
+from ..progress import safe_error, visual_log
 from ..transcript.pipeline import require_bvid
 
 SNAPSHOT_API = "https://api.bilibili.com/x/player/videoshot"
@@ -166,11 +167,13 @@ class BilibiliSnapshotFetcher:
             payload = response.json()
         except Exception as exc:
             self.last_error = f"预览图接口请求失败：{type(exc).__name__}"
+            visual_log(f'预览图接口请求失败（{safe_error(exc)}）', 'WARN')
             self._sheets[cache_key] = None
             return None
         code = payload.get("code")
         if code in RISK_CODES:
             self.last_error = f"B 站风控，暂时拿不到预览图（code {code}）"
+            visual_log('B 站风控，预览图不可用', 'WARN')
             self._sheets[cache_key] = None
             return None
         data = payload.get("data") or {}
@@ -184,6 +187,7 @@ class BilibiliSnapshotFetcher:
         tile = (int(data.get("img_x_size") or 0), int(data.get("img_y_size") or 0))
         grid = (int(data.get("img_x_len") or 0), int(data.get("img_y_len") or 0))
         if code in NO_SNAPSHOT_CODES or not images or not seconds or min(tile) <= 0 or min(grid) <= 0:
+            visual_log('官方预览图不可用，未取得有效画面索引', 'WARN')
             self.last_error = ("这条视频没有官方预览图"
                                + (f"（code {code}）" if code not in (0, None) else ""))
             self._sheets[cache_key] = None
@@ -207,10 +211,11 @@ class BilibiliSnapshotFetcher:
                 if response.status_code == 200 and response.content:
                     target.write_bytes(response.content)
                     return target
+                reason = f'HTTP {response.status_code}' if response.status_code != 200 else '空响应'
             except Exception as exc:
                 self.last_error = f"下载预览图失败：{type(exc).__name__}"
-                if attempt == 0:
-                    continue
+                reason = safe_error(exc)
+        visual_log(f'下载预览图失败（{reason}）', 'WARN')
         return None
 
     async def _crop(self, sprite: Path, tile: tuple[int, int], col: int, row: int,
@@ -242,6 +247,8 @@ class BilibiliSnapshotFetcher:
         sheet = await self._sheet(bvid, page)
         if sheet is None:
             return {}
+        visual_log(f'官方预览图共 {len(sheet.seconds)} 个时间点，选取 {len(timestamps)} 帧')
+        crop_errors = 0
         out_dir.mkdir(parents=True, exist_ok=True)
         frames: dict[float, Path] = {}
         sprites: dict[int, Path | None] = {}
@@ -258,8 +265,12 @@ class BilibiliSnapshotFetcher:
             out = out_dir / f"{bvid}_{idx:02d}.jpg"
             if await self._crop(sprite, sheet.tile, col, row, out):
                 frames[ts] = out
+            else:
+                crop_errors += 1
             if not self.available:  # pragma: no cover - 防御性
                 break
+        if crop_errors:
+            visual_log(f'预览图裁切失败 {crop_errors} 帧', 'WARN')
         return frames
 
     def describe_environment(self) -> dict[str, Any]:

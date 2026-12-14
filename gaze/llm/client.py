@@ -26,6 +26,7 @@ from typing import Any, Callable
 import httpx
 
 from ..config import LLMSettings
+from ..progress import ProgressEvent, current_progress, current_stage, safe_error
 
 
 class LLMError(RuntimeError):
@@ -170,10 +171,11 @@ class LLMClient:
         self._on_event = on_event
         self._on_usage = on_usage
 
-    def _emit_event(self, message: str) -> None:
-        if self._on_event is not None:
+    def _emit_event(self, message: str, level: str = "WARN") -> None:
+        callback = self._on_event or current_progress.get()
+        if callback is not None:
             try:
-                self._on_event(message)
+                callback(ProgressEvent(message, safe=message, stage=current_stage.get(), level=level))
             except Exception:
                 pass
 
@@ -218,7 +220,7 @@ class LLMClient:
 
     def _note_upstream_ok(self) -> None:
         if self._fail_streak or self._breaker_announced:
-            self._emit_event("  · 上游模型服务已恢复")
+            self._emit_event("上游模型服务已恢复", "INFO")
         self._fail_streak = 0
         self._breaker_until = 0.0
         self._breaker_reason = ""
@@ -231,8 +233,8 @@ class LLMClient:
             self._breaker_reason = reason
             self._breaker_announced = True
             self._emit_event(
-                f"  · 上游模型服务连续 {self._fail_streak} 次失败（{reason}），"
-                f"暂停调用 {int(BREAKER_COOLDOWN_SEC)} 秒，剩余视频先生成统计版日报…"
+                f"上游模型服务连续 {self._fail_streak} 次失败，"
+                f"暂停调用 {int(BREAKER_COOLDOWN_SEC)} 秒", "ERROR"
             )
 
     async def chat(
@@ -278,13 +280,14 @@ class LLMClient:
                         f"{self.settings.base_url}/chat/completions", json=payload
                     )
                 except httpx.HTTPError as exc:
-                    self._note_upstream_failure(f"网络 {type(exc).__name__}")
+                    self._note_upstream_failure(f"网络 {safe_error(exc)}")
                     limit = 2 if self._fail_streak >= 2 else retries
                     delay = min(30.0, 2 ** attempt) + random.uniform(0, 0.8)
                     last_error = LLMError(f"网络错误：{exc}")
                     retries_used += 1
                     self._emit_event(
-                        f"  · 模型网络异常（{type(exc).__name__}），等待 {delay:.1f}s 后第 {attempt + 1}/{limit} 次重试…"
+                        f"模型网络异常（{safe_error(exc)}），等待 {delay:.1f} 秒后重试（{attempt + 1}/{limit}）"
+                        if attempt + 1 < limit else f"模型网络异常（{safe_error(exc)}），重试次数已用尽"
                     )
                     await asyncio.sleep(delay)
                     attempt += 1
@@ -300,7 +303,7 @@ class LLMClient:
                     last_error = LLMError(
                         f"上游拒绝 response_format（HTTP 400），已降级重试：{resp.text[:200]}"
                     )
-                    self._emit_event("  · 上游不支持 response_format，自动降级为纯文本 JSON 重试…")
+                    self._emit_event("上游拒绝指定响应格式（HTTP 400），改用纯文本 JSON 重试")
                     continue
 
                 if resp.status_code == 429 or resp.status_code >= 500:
@@ -317,7 +320,8 @@ class LLMClient:
                     retries_used += 1
                     kind = "触发限流" if resp.status_code == 429 else "上游服务异常"
                     self._emit_event(
-                        f"  · {kind}（HTTP {resp.status_code}），等待 {delay:.1f}s 后第 {attempt + 1}/{limit} 次重试…"
+                        f"{kind}（HTTP {resp.status_code}），等待 {delay:.1f} 秒后重试（{attempt + 1}/{limit}）"
+                        if attempt + 1 < limit else f"{kind}（HTTP {resp.status_code}），重试次数已用尽"
                     )
                     await asyncio.sleep(delay)
                     last_error = LLMError(
@@ -329,6 +333,7 @@ class LLMClient:
                     continue
 
                 if resp.status_code >= 400:
+                    self._emit_event(f"模型请求失败（HTTP {resp.status_code}）", "ERROR")
                     raise LLMError(
                         f"LLM 请求失败 HTTP {resp.status_code}: {resp.text[:500]}"
                     )
@@ -336,6 +341,7 @@ class LLMClient:
                 data = resp.json()
                 choices = data.get("choices") or []
                 if not choices:
+                    self._emit_event("模型响应缺少候选项" + ("，准备重试" if attempt + 1 < retries else "，重试次数已用尽"))
                     last_error = LLMError(f"响应缺少 choices: {str(data)[:300]}")
                     retries_used += 1
                     attempt += 1
@@ -390,6 +396,7 @@ class LLMClient:
         except LLMError:
             if repair_attempts <= 0:
                 raise
+            self._emit_event("模型响应无法解析为 JSON，重试修复格式")
             repair_messages = messages + [
                 {"role": "assistant", "content": response.text},
                 {"role": "user", "content": "上一条输出不是合法 JSON。请只输出一个合法 JSON 对象，不要任何解释和代码围栏。"},
@@ -398,6 +405,8 @@ class LLMClient:
                 repair_messages, model=model, temperature=0.0,
                 max_tokens=max_tokens, json_mode=True, retries=retries,
             )
+            # 两次响应都属于同一批。全局用量已在 chat 中分别记账。
+            fixed.usage.add(response.usage)
             return extract_json(fixed.text), fixed
 
     @property

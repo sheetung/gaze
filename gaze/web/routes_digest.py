@@ -172,6 +172,25 @@ class DigestRoutes:
                             "schedule": _app.SCHEDULER.status(),
                             "vision_env": _app._vision_environment()})
                 return
+            if path in ('/api/logs', '/api/logs/export'):
+                run = query.get('run', ['latest'])[0]
+                try:
+                    cfg = _app._load_cfg()
+                    with _app.STATE.lock:
+                        history = _app.STATE.history(cfg)
+                        if path.endswith('/export'):
+                            data = {'text': history.export(run)}
+                        else:
+                            data = history.page(run, query.get('level', [''])[0], query.get('before', [''])[0])
+                            data['warning'] = _app.STATE.log_warning or data['warning']
+                    self._json({'ok': True, **data})
+                except ValueError as exc:
+                    self._error(str(exc), 400)
+                except LookupError:
+                    self._error('日志不存在或已过期', 404)
+                except (OSError, _app.sqlite3.Error):
+                    self._error('无法读取日志，请检查数据目录和磁盘空间', 503)
+                return
             if path == "/api/report":
                 date = (query.get("date") or [""])[0]
                 cfg = _app._load_cfg()
@@ -299,6 +318,24 @@ class DigestRoutes:
             return
         try:
             body = self._read_json()
+            if path == '/api/logs/clear':
+                try:
+                    cfg = _app._load_cfg()
+                    with _app.STATE.lock:
+                        busy = _app.STATE.running
+                        if not busy:
+                            _app.STATE.history(cfg).clear()
+                            _app.STATE.logs.clear()
+                            _app.STATE.last_result = None
+                            _app.STATE.log_warning = ''
+                            _app.STATE.log_revision += 1
+                    if busy:
+                        self._error('任务运行中，暂不能清空日志', 409)
+                    else:
+                        self._json({'ok': True})
+                except (OSError, _app.sqlite3.Error):
+                    self._error('无法清空日志，请检查数据目录和磁盘空间', 503)
+                return
             if path == "/api/backup/create":
                 self._handle_backup_create(body)
                 return
@@ -309,29 +346,23 @@ class DigestRoutes:
                 return
             if path == "/api/run":
                 try:
-                    dates, skipped, defaulted = _app._prepare_run_dates(body, _app._load_cfg())
+                    cfg = _app._load_cfg()
+                    dates, skipped, defaulted = _app._prepare_run_dates(body, cfg)
                 except ValueError as exc:
                     self._error(str(exc))
                     return
                 args = (dates, bool(body.get("ingest", True)), bool(body.get("summarize", True)),
                         bool(body.get("force", False)), bool(body.get("notify", len(dates) <= 1)))
-                with _app.STATE.lock:
-                    busy = _app.STATE.running
-                    if not busy:
-                        _app.STATE.running = True
-                        _app.STATE.cancel_event.clear()
-                        _app.STATE.logs = []
-                        _app.STATE.last_result = None
-                        _app.STATE.progress = {"total": len(dates), "completed": 0, "current_date": None}
-                if busy:
+                if not _app.STATE.begin(cfg, dates, args[3]):
                     self._error("已有任务在运行", 409)
                     return
                 try:
                     _app.threading.Thread(target=_app._run_job, args=args, daemon=True).start()
                 except Exception:
                     with _app.STATE.lock:
-                        _app.STATE.running = False
                         _app.STATE.last_result = {"ok": False, "error": "任务线程未启动", "dates": dates, "outcomes": []}
+                        _app.STATE.note('任务线程未启动', 'ERROR')
+                        _app.STATE.finish('failed')
                     self._error("任务线程未启动，请稍后重试", 500)
                     return
                 self._json({"ok": True, "started": True, "dates": dates,

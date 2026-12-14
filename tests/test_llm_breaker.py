@@ -7,7 +7,6 @@
 """
 
 import asyncio
-import pathlib
 
 import httpx
 import pytest
@@ -144,11 +143,14 @@ def test_breaker_errors_are_treated_as_fatal_in_service():
     assert _is_fatal_llm_error("普通网络抖动") is False
 
 
-def test_service_degrades_vision_failure_to_transcript_only():
-    """视觉模型失败时只记一次并跳过后续视觉，不再把每条视频判失败。"""
-    root = pathlib.Path(__file__).resolve().parents[1]
-    src = (root / "gaze/service.py").read_text(encoding="utf-8")
-    assert "except LLMError as exc:" in src
-    assert "_visual_model_failed = True" in src
-    assert "后续视频跳过画面采样" in src
-    assert "if self._needs_visual(transcript) and not self._visual_model_failed:" in src
+def test_breaker_events_do_not_expose_errors(conf):
+    from gaze.progress import ProgressEvent
+
+    logs = []
+    client = LLMClient(conf.llm, on_event=logs.append)
+    for _ in range(BREAKER_THRESHOLD + 1):
+        client._note_upstream_failure("private-text")
+    client._note_upstream_ok()
+    assert [e.level for e in logs] == ["ERROR", "INFO"]
+    assert all(isinstance(e, ProgressEvent) and e.stage == "模型" and not e.item for e in logs)
+    assert all("private-text" not in e + e.safe for e in logs)

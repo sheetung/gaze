@@ -1810,6 +1810,7 @@ var job={}, stopPending=false, generateTitle=$("btnBatch").title;
 function setBusy(j){
   job=j;
   var running=!!j.running, stopping=running && (stopPending || !!j.cancelling);
+  updateLogActions();
   var top=$("btnBatch"), log=$("btnStopJob"), p=j.progress||{};
   var progress=[p.current_date, p.total?"已完成 "+(p.completed||0)+" / "+p.total+" 天":""].filter(Boolean).join(" · ");
   top.classList.toggle("running",running);
@@ -1845,10 +1846,9 @@ function pollJob(loop){
   jobPolling=true;
   function tick(){
     api("./api/job").then(function(j){
-      var logs=j.logs||[], result=j.last_result, box=$("logBox");
-      box.textContent=logs.length?logs.join("\n"):"还没有日志。点顶部「生成」开始任务。";
-      if(scrollLogs){box.scrollTop=box.scrollHeight;scrollLogs=false;}
+      var result=j.last_result;
       setBusy(j);
+      if(S.view==="logs") syncLogRevision();
       if(j.schedule) renderScheduleStatus({schedule:j.schedule});
       if(j.vision_env) renderVisionEnv(j.vision_env);
       if(j.running){
@@ -1972,12 +1972,197 @@ function loadLlmUsage(){
 }
 if($("btnRefreshUsage")) $("btnRefreshUsage").addEventListener("click",loadLlmUsage);
 
-/* 进入「日志」页时补一次当前日志，并滚到末尾 */
-var scrollLogs=false;
+/* 任务日志。每次切换创建独立状态，迟到的响应只属于原视图。 */
+var logFilters=document.querySelectorAll("[data-log-level]"), logState={}, logIdleTimer, logClearing=false;
+var logStatuses={running:"运行中",success:"已完成",failed:"失败",cancelled:"已停止",interrupted:"中断",partial:"部分完成",skipped:"已跳过"};
+function updateLogActions(){
+  var busy=job.running||logState.running||logClearing;
+  $("logClear").disabled=$("logClearConfirm").disabled=!!busy||!logState.hasRuns;
+  $("logClear").title=job.running||logState.running?"任务运行中，结束后可清空":"";
+  if(busy&&$("logClearDialog").open) $("logClearDialog").close();
+  $("logCopy").disabled=$("logDownload").disabled=!logState.id||!!logState.exporting||logClearing;
+  $("logRun").disabled=logClearing;
+  logFilters.forEach(function(b){b.disabled=logClearing;});
+  $("logEarlier").hidden=!logState.more;
+  $("logEarlier").disabled=!!logState.loading||logClearing;
+}
+function renderLogRuns(data,earlier){
+  var select=$("logRun"), runs=data.runs;
+  var current=logState.run==="latest"&&!earlier?data.run:runs[0];
+  logState.running=runs.some(function(r){return r.status==="running";});
+  logState.hasRuns=!!runs.length;
+  function describe(r){
+    return [r.started,r.source==="scheduled"?"定时":"手动",logStatuses[r.status],r.dates].filter(Boolean).join(" · ");
+  }
+  var options=[["latest",current?(current.status==="running"?"当前任务 · ":"最近任务 · ")+describe(current):"暂无任务"]];
+  runs.forEach(function(r){
+    if(!current||current.id!==r.id) options.push([String(r.id),describe(r)]);
+  });
+  if(logState.run!=="latest"&&!options.some(function(o){return o[0]===logState.run;})){
+    options.push([logState.run,data.run?describe(data.run):"该任务已移除"]);
+  }
+  var key=JSON.stringify(options);
+  if(select.dataset.options!==key){
+    select.replaceChildren();
+    options.forEach(function(o){select.add(new Option(o[1],o[0]));});
+    select.value=logState.run;
+    select.dataset.options=key;
+  }
+}
+function logSelected(){
+  var s=window.getSelection();
+  return s&&!s.isCollapsed&&s.containsNode($("logBox"),true);
+}
+function renderLogEntries(data,entries,earlier){
+  var state=logState, box=$("logBox"), id=data.run&&data.run.id;
+  if(state.id!==id){
+    box.replaceChildren();
+    state.id=id;
+    state.last=state.first=0;
+  }
+  logFilters.forEach(function(b){
+    b.querySelector("span").textContent=fmtNum(data.counts[b.dataset.logLevel||"total"]);
+  });
+  if(!state.first||earlier) state.more=data.has_more;
+  if(!state.first&&!entries.length){
+    var empty=document.createElement("div");
+    empty.className="log-empty";
+    empty.textContent=!id?(state.run==="latest"?"还没有日志。点顶部「生成」开始任务。":"该任务已移除，请选择其他任务。"):
+      state.level?"该任务暂无"+(state.level==="WARN"?"警告":"错误")+"日志。":"暂无日志。";
+    box.replaceChildren(empty);
+    return;
+  }
+  var rows=document.createDocumentFragment();
+  entries.forEach(function(e){
+    if(state.first&&(earlier?e.id>=state.first:e.id<=state.last)) return;
+    var row=document.createElement("div");
+    row.className="log-entry";
+    row.dataset.level=e.level;
+    row.textContent=e.text;
+    rows.appendChild(row);
+  });
+  if(!rows.childNodes.length) return;
+  var height=box.scrollHeight, top=box.scrollTop;
+  var follow=!state.first||(height-top-box.clientHeight<24&&!logSelected());
+  if(!state.first) box.replaceChildren();
+  if(earlier){
+    box.prepend(rows);
+    box.scrollTop=top+box.scrollHeight-height;
+  }else{
+    box.appendChild(rows);
+    if(follow) box.scrollTop=box.scrollHeight;
+  }
+  if(earlier||!state.first) state.first=entries[0].id;
+  if(!earlier) state.last=entries[entries.length-1].id;
+}
+async function loadLogPage(earlier){
+  var state=logState;
+  if(state.loading||logClearing) return;
+  state.loading=true;
+  updateLogActions();
+  var revision=job.log_revision, running=job.running;
+  function page(run,before){
+    return api("./api/logs?run="+run+(state.level?"&level="+state.level:"")+(before?"&before="+before:""));
+  }
+  try{
+    var data=await page(earlier?state.id:state.run,earlier?state.first:0);
+    if(state!==logState) return;
+    var entries=data.entries;
+    // 两次刷新间可能产生超过一页的新日志，按事件游标补齐中间各页。
+    var more=data.has_more;
+    while(!earlier&&state.last&&data.run&&state.id===data.run.id&&more&&entries.length&&entries[0].id>state.last){
+      var previous=await page(state.id,entries[0].id);
+      if(state!==logState) return;
+      if(!previous.entries.length) break;
+      entries=previous.entries.concat(entries);
+      more=previous.has_more;
+    }
+    if(!earlier&&state.id&&state.id!==(data.run&&data.run.id)&&logSelected()) return;
+    renderLogRuns(data,earlier);
+    renderLogEntries(data,entries,earlier);
+    $("logMessage").textContent=data.warning||"";
+    if(!earlier){state.revision=revision;state.jobRunning=running;}
+  }catch(e){
+    if(state===logState){
+      if(!state.first) $("logBox").replaceChildren();
+      $("logMessage").textContent="日志加载失败，点击「日志」重试。"+e.message;
+    }
+  }finally{
+    state.loading=false;
+    if(state===logState){
+      updateLogActions();
+      if(state.pending){state.pending=false;syncLogRevision();}
+    }
+  }
+}
+function syncLogRevision(){
+  if(logState.loading){logState.pending=true;return;}
+  if(job.log_revision==null||job.log_revision!==logState.revision||job.running!==logState.jobRunning) loadLogPage(false);
+}
+function selectLog(run,level){
+  logState={run:run,level:level,first:0,last:0};
+  logFilters.forEach(function(b){b.setAttribute("aria-pressed",String(b.dataset.logLevel===level));});
+  $("logBox").textContent="加载中…";
+  $("logMessage").textContent="";
+  loadLogPage(false);
+}
+$("logRun").addEventListener("change",function(){selectLog(this.value,logState.level);});
+logFilters.forEach(function(b){b.addEventListener("click",function(){selectLog(logState.run,b.dataset.logLevel);});});
+$("logEarlier").addEventListener("click",function(){loadLogPage(true);});
+async function copyLogText(text){
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+    try{await navigator.clipboard.writeText(text);return;}catch(e){/* 尝试 HTTP 兼容方式 */}
+  }
+  var field=document.createElement("textarea"), focus=document.activeElement;
+  field.value=text;
+  field.readOnly=true;
+  field.style.cssText="position:fixed;top:0;left:0;opacity:0";
+  document.body.appendChild(field);
+  try{
+    field.select();
+    if(!document.execCommand("copy")) throw new Error("浏览器禁止复制，请下载 TXT");
+  }finally{field.remove();focus.focus({preventScroll:true});}
+}
+async function exportLog(copy){
+  var state=logState, id=state.id;
+  if(!id||state.exporting) return;
+  state.exporting=true;
+  updateLogActions();
+  try{
+    var result=await api("./api/logs/export?run="+id);
+    if(copy){await copyLogText(result.text);toast("已复制脱敏诊断日志");}
+    else{
+      var a=document.createElement("a"), url=URL.createObjectURL(new Blob([result.text],{type:"text/plain;charset=utf-8"}));
+      a.href=url;a.download="gaze-log-"+id+".txt";
+      document.body.appendChild(a);a.click();a.remove();
+      setTimeout(function(){URL.revokeObjectURL(url);},1000);
+    }
+  }catch(e){toast((copy?"复制":"下载")+"失败："+e.message);}
+  finally{state.exporting=false;updateLogActions();}
+}
+$("logCopy").addEventListener("click",function(){exportLog(true);});
+$("logDownload").addEventListener("click",function(){exportLog(false);});
+$("logClear").addEventListener("click",function(){$("logClearDialog").showModal();});
+$("logClearConfirm").addEventListener("click",async function(){
+  if(!$("logClearDialog").open||this.disabled) return;
+  logClearing=true;
+  updateLogActions();
+  try{
+    await api("./api/logs/clear",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+    logClearing=false;
+    selectLog("latest","");
+    toast("运行日志已清空");
+  }catch(e){logClearing=false;updateLogActions();toast("清空失败："+e.message);}
+});
 function refreshLogs(){
   loadLlmUsage();
-  scrollLogs=true;
+  if(!logState.run) selectLog("latest",""); else loadLogPage(false);
   pollJob();
+  clearInterval(logIdleTimer);
+  logIdleTimer=setInterval(function(){
+    if(S.view!=="logs") clearInterval(logIdleTimer);
+    else if(!document.hidden&&!jobPolling) pollJob();
+  },6000);
 }
 /* ---------------- 自绘日期区间日历 ----------------
    语义：只保留「最近两次点击」——

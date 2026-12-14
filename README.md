@@ -6,7 +6,7 @@
 
 单条总结 → 每日回顾 → 长期画像 · 词表自己长 · 本地运行 · 只读访问
 
-![Version](https://img.shields.io/badge/version-0.8.5-fb5c8d?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.9.0-fb5c8d?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![Deps](https://img.shields.io/badge/运行时依赖-httpx%20%2B%20cryptography%20%2B%20tzdata-fb5c8d?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-0f9d76?style=flat-square)
@@ -76,7 +76,7 @@ docker build -t gaze:local \
 
 镜像以非 root 的 `uid 10001` 运行，数据目录需要对应属主（见下）。
 
-镜像默认跟随 `ghcr.io/sheetung/gaze:latest`。要固定版本，在 `.env` 里设 `GAZE_IMAGE_TAG=v0.8.5`。
+镜像默认跟随 `ghcr.io/sheetung/gaze:latest`。要固定版本，在 `.env` 里设 `GAZE_IMAGE_TAG=v0.9.0`。
 
 > 镜像以非 root 的 `uid 10001` 运行。首次部署或从旧版本升级后，如果容器日志提示权限不足，先执行 `sudo chown -R 10001:10001 data config`；也可以在 `.env` 里用 `GAZE_UID` / `GAZE_GID` 改成宿主机当前用户。
 
@@ -283,7 +283,11 @@ analyze_frames()    看图：回答「画面在展示什么 / 与字幕是否一
 
 ### 日志页
 
-左侧「日志」记录每次生成的抓取与逐条总结过程，任务在后台跑时实时追加。切换页面不会中断任务。
+在「日志 → 运行日志」选择手动或定时任务，按「全部 / 警告 / 错误」筛选。并发任务中的 `[3/19]` 表示待处理队列里的第 3 条视频，可据此追踪字幕、视觉批次、重试与总结耗时。每页显示最近 400 条，点击「加载更早」继续查看。切换页面不会中断任务。
+
+反馈问题时，选中出错的任务，点击 **复制诊断日志** 或 **下载 TXT**。两者都包含该任务所有留存记录、环境与配置摘要、任务统计及异常计数，不受当前筛选影响。本地可看到视频标题，分享文本使用编号，省略标题、视频 ID、字幕、模型回复、凭据、接口地址和本地路径。模型名和任务日期会保留，请检查后再自行发送。观己不会自动上传日志。
+
+面板任务日志独立存放在数据目录的 `diagnostics.sqlite3`，不随应用内备份导出。读写时清理结束超过 7 天的任务，占用上限 10 MiB。空间不足时先删除最早的历史任务，单次任务过大时截掉早期记录并提示。应用重启后可回看，异常退出的任务标记为中断。任务结束后可确认清空全部运行日志，日报和模型用量统计保留。
 
 ### 定时自动生成
 

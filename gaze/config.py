@@ -77,6 +77,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "vision": {
         "enabled": True,
+        # 画面采样需要本地视频文件：目录（{bvid}.mp4）或取视频命令（{bvid}/{out}）
+        "video_dir": "",
+        "video_cmd": "",
+        # ffmpeg 可执行文件；留空按 PATH 查找
+        "ffmpeg": "",
         # 关键帧预算：整片总共抽多少张
         "max_frames": 20,
         # 两个候选点之间至少隔多久（防止同一画面重复抽）
@@ -145,6 +150,9 @@ _ENV_OVERRIDES: dict[str, tuple[str, ...]] = {
     "GAZE_TIMEZONE": ("general", "timezone"),
     "GAZE_ALLOW_LAN": ("web", "allow_lan"),
     "GAZE_PORT": ("web", "port"),
+    "GAZE_VIDEO_DIR": ("vision", "video_dir"),
+    "GAZE_VIDEO_CMD": ("vision", "video_cmd"),
+    "GAZE_FFMPEG": ("vision", "ffmpeg"),
     "GAZE_WEBHOOK_URL": ("webhook", "url"),
     "GAZE_WEBHOOK_FORMAT": ("webhook", "format"),
     "GAZE_WEBHOOK_SECRET": ("webhook", "secret"),
@@ -246,6 +254,10 @@ class VisionSettings:
     frames_per_request: int
     run_when_transcript_chars_below: int
     run_when_subtitle_coverage_below: float
+    # 抽帧依赖本地视频来源与 ffmpeg；三者缺一即整条视觉通道跳过
+    video_dir: str = ""
+    video_cmd: str = ""
+    ffmpeg: str = ""
 
 
 @dataclass
@@ -476,6 +488,9 @@ def load_config(path: str | Path | None = None, *, overrides: Mapping[str, Any] 
         frames_per_request=max(1, _as_int(v_raw.get("frames_per_request"), 4)),
         run_when_transcript_chars_below=_as_int(v_raw.get("run_when_transcript_chars_below"), 1500),
         run_when_subtitle_coverage_below=_as_float(v_raw.get("run_when_subtitle_coverage_below"), 0.45),
+        video_dir=str(v_raw.get("video_dir") or "").strip(),
+        video_cmd=str(v_raw.get("video_cmd") or "").strip(),
+        ffmpeg=str(v_raw.get("ffmpeg") or "").strip(),
     )
 
     d_raw = data["digest"]

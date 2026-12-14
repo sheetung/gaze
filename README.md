@@ -6,7 +6,7 @@
 
 单条总结 → 每日回顾 → 长期画像 · 词表自己长 · 本地运行 · 只读访问
 
-![Version](https://img.shields.io/badge/version-0.7.6-fb5c8d?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.7.7-fb5c8d?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![Deps](https://img.shields.io/badge/运行时依赖-httpx%20%2B%20cryptography%20%2B%20tzdata-fb5c8d?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-0f9d76?style=flat-square)
@@ -76,7 +76,7 @@ docker build -t gaze:local \
 
 镜像以非 root 的 `uid 10001` 运行，数据目录需要对应属主（见下）。
 
-镜像默认跟随 `ghcr.io/sheetung/gaze:latest`。要固定版本，在 `.env` 里设 `GAZE_IMAGE_TAG=v0.7.6`。
+镜像默认跟随 `ghcr.io/sheetung/gaze:latest`。要固定版本，在 `.env` 里设 `GAZE_IMAGE_TAG=v0.7.7`。
 
 > 镜像以非 root 的 `uid 10001` 运行。首次部署或从旧版本升级后，如果容器日志提示权限不足，先执行 `sudo chown -R 10001:10001 data config`；也可以在 `.env` 里用 `GAZE_UID` / `GAZE_GID` 改成宿主机当前用户。
 
@@ -306,6 +306,30 @@ analyze_frames()    看图：回答「画面在展示什么 / 与字幕是否一
 - **缺配置就跳过**：没有 B 站 Cookie 或模型 Key 时只记一条日志，不会留下未捕获异常。
 
 > 定时任务在面板关闭后不会继续运行——它属于 `gaze serve` 进程。要让 NAS 长期无人值守，仍需让服务（Docker 容器或飞牛应用）保持运行。
+
+### 画面采样取不到帧？
+
+画面采样要求三件事同时成立：配置了多模态模型、本机有 ffmpeg、**有本地视频文件**。
+本项目不内置视频下载，所以只装 ffmpeg 是不够的——还需要：
+
+```toml
+[vision]
+# 方式一：本地目录，目录里放 {bvid}.mp4
+video_dir = "/vol1/videos"
+# 方式二：取视频命令，支持 {bvid} 与 {out} 占位符
+# video_cmd = "yt-dlp -f mp4 -o {out} https://www.bilibili.com/video/{bvid}"
+# 装了 ffmpeg 但不在 PATH 里时，指定完整路径
+# ffmpeg = "/usr/bin/ffmpeg"
+```
+
+设置页「画面采样」卡片下方会直接显示自检结果（ffmpeg 路径与版本、视频来源是否配置）。
+不确定时看那里最快：
+
+- **未找到 ffmpeg** → 装 ffmpeg，或在 `[vision] ffmpeg` 填完整路径
+- **未配置本地视频来源** → 设置 `video_dir` 或 `video_cmd`
+- **ffmpeg 未能解出画面 / 没有视频轨** → 视频文件本身有问题
+
+三种情况都不会让日报生成失败：整条视觉通道会跳过，并在日志里只记一次原因。
 
 ### 面板登录（可选）
 

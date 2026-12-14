@@ -631,7 +631,7 @@ def test_public_exports_keep_signatures():
         "self", "bvid", "aid", "cid", "duration"
     ]
     assert list(inspect.signature(sp.FFmpegFrameFetcher.__init__).parameters) == [
-        "self", "video_dir", "video_cmd", "timeout"
+        "self", "video_dir", "video_cmd", "ffmpeg", "timeout"
     ]
     assert list(inspect.signature(sp.run_visual_stage).parameters) == [
         "llm", "settings", "bvid", "title", "up_name", "duration",

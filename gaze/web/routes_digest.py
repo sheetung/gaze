@@ -91,6 +91,7 @@ class DigestRoutes:
                         "yesterday": (datetime.now(_app.ZoneInfo(cfg.timezone)) - _app.timedelta(days=1)).strftime("%Y-%m-%d"),
                         "job": _app.STATE.snapshot(),
                         "schedule": _app.SCHEDULER.status(),
+                        "vision_env": _app._vision_environment(),
                         "app": {
                             "name": "观己 · gaze",
                             "version": _app.__version__,
@@ -168,7 +169,8 @@ class DigestRoutes:
                 return
             if path == "/api/job":
                 self._json({"ok": True, **_app.STATE.snapshot(),
-                            "schedule": _app.SCHEDULER.status()})
+                            "schedule": _app.SCHEDULER.status(),
+                            "vision_env": _app._vision_environment()})
                 return
             if path == "/api/report":
                 date = (query.get("date") or [""])[0]

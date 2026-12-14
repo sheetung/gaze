@@ -196,9 +196,12 @@ class FFmpegFrameFetcher:
     """
 
     def __init__(self, *, video_dir: str | None = None, video_cmd: str | None = None,
-                 timeout: float | None = None):
+                 ffmpeg: str | None = None, timeout: float | None = None):
         self.video_dir = video_dir or os.environ.get("GAZE_VIDEO_DIR", "")
         self.video_cmd = video_cmd or os.environ.get("GAZE_VIDEO_CMD", "")
+        self.ffmpeg = ffmpeg or os.environ.get("GAZE_FFMPEG", "") or "ffmpeg"
+        # 最近一次失败的具体原因（供日志和面板展示，而不是一句笼统的“不可用”）
+        self.last_error = ""
         self.timeout = (
             timeout if timeout is not None
             else _env_seconds(MEDIA_TIMEOUT_ENV, DEFAULT_MEDIA_TIMEOUT_SEC)
@@ -209,8 +212,35 @@ class FFmpegFrameFetcher:
         self._work_dir: tempfile.TemporaryDirectory[str] | None = None
 
     @property
+    def ffmpeg_path(self) -> str | None:
+        """解析后的 ffmpeg 路径；找不到返回 None。"""
+        return shutil.which(self.ffmpeg or "ffmpeg")
+
+    @property
     def available(self) -> bool:
-        return bool(shutil.which("ffmpeg")) and bool(self.video_dir or self.video_cmd)
+        return bool(self.ffmpeg_path) and bool(self.video_dir or self.video_cmd)
+
+    def unavailable_reason(self) -> str | None:
+        """说明为什么抽不了帧；可用时返回 None。文案要能指导用户去修。"""
+        if not self.ffmpeg_path:
+            return (f"未找到 ffmpeg（查找的是 {self.ffmpeg or 'ffmpeg'}）——"
+                    "画面采样需要本机 ffmpeg，可在 config.toml 的 [vision] ffmpeg 指定完整路径")
+        if not (self.video_dir or self.video_cmd):
+            return ("未配置本地视频来源——画面采样需要视频文件，"
+                    "请设置 [vision] video_dir（目录内放 {bvid}.mp4）或 video_cmd")
+        return None
+
+    def describe_environment(self) -> dict[str, Any]:
+        """给面板用的自检信息；探测 ffmpeg 版本放在 vision/env.py（那里允许起子进程）。"""
+        from .env import describe_vision_environment
+
+        settings = VisionSettings(
+            enabled=True, max_frames=1, min_interval_sec=1, scene_detect=False,
+            frame_long_edge=720, frames_per_request=1,
+            run_when_transcript_chars_below=0, run_when_subtitle_coverage_below=0.0,
+            video_dir=self.video_dir, video_cmd=self.video_cmd, ffmpeg=self.ffmpeg,
+        )
+        return describe_vision_environment(settings)
 
     # -- 生命周期：临时目录在这里统一回收 ---------------------------------
     def _ensure_work_dir(self) -> Path:
@@ -259,14 +289,21 @@ class FFmpegFrameFetcher:
             if not argv:
                 return None
             try:
-                code, _err = await _run_command(
+                code, err = await _run_command(
                     argv, timeout=self.timeout, error_cls=RuntimeError,
                     what="视频获取命令",
                 )
-            except (RuntimeError, OSError):
+            except (RuntimeError, OSError) as exc:
+                self.last_error = f"取视频命令失败：{exc}"
                 return None
             if code == 0 and out.exists() and out.stat().st_size > 0:
                 return out
+            tail = (err or b"").decode("utf-8", "replace").strip().splitlines()
+            self.last_error = ("取视频命令没有产出文件"
+                               + (f"：{tail[-1][:160]}" if tail else f"（退出码 {code}）"))
+            return None
+        if self.video_dir:
+            self.last_error = f"视频目录里没有 {bvid}.mp4（{self.video_dir}）"
         return None
 
     async def _media(self, bvid: str) -> Path | None:
@@ -290,7 +327,7 @@ class FFmpegFrameFetcher:
         if media is None:
             return []
         cmd = [
-            "ffmpeg", "-hide_banner", "-nostats", "-i", str(media),
+            self.ffmpeg_path or "ffmpeg", "-hide_banner", "-nostats", "-i", str(media),
             "-filter:v", f"select='gt(scene,{threshold})',showinfo",
             "-f", "null", "-",
         ]
@@ -298,7 +335,8 @@ class FFmpegFrameFetcher:
             _code, err = await _run_command(
                 cmd, timeout=self.timeout, error_cls=RuntimeError, what="场景检测",
             )
-        except (RuntimeError, OSError):
+        except (RuntimeError, OSError) as exc:
+            self.last_error = f"场景检测失败：{exc}"
             return []
         times = [float(m) for m in re.findall(rb"pts_time:([0-9.]+)", err or b"")]
         return times[:limit]
@@ -317,19 +355,26 @@ class FFmpegFrameFetcher:
         for idx, ts in enumerate(timestamps):
             out = out_dir / f"{bvid}_{idx:02d}.jpg"
             cmd = [
-                "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                self.ffmpeg_path or "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                 "-ss", str(max(0.0, ts)), "-i", str(media),
                 "-frames:v", "1", "-vf", vf, str(out),
             ]
             try:
-                await _run_command(
+                code, err = await _run_command(
                     cmd, timeout=self.timeout, error_cls=RuntimeError,
                     what=f"抽帧 @{ts}",
                 )
-            except (RuntimeError, OSError):
+            except (RuntimeError, OSError) as exc:
+                self.last_error = f"抽帧失败：{exc}"
                 continue
             if out.exists() and out.stat().st_size > 0:
                 frames[ts] = out
+                continue
+            tail = (err or b"").decode("utf-8", "replace").strip().splitlines()
+            if tail:
+                self.last_error = f"ffmpeg 未能解出画面：{tail[-1][:160]}"
+            elif code != 0:
+                self.last_error = f"ffmpeg 退出码 {code} 且没有输出画面"
         return frames
 
 
@@ -500,7 +545,12 @@ async def run_visual_stage(
     if llm is None or not llm.has_vision:
         return VisualResult(skipped_reason="未配置多模态模型")
     if frame_fetcher is None:
-        return VisualResult(skipped_reason="未配置取帧方式（GAZE_VIDEO_DIR / GAZE_VIDEO_CMD）")
+        return VisualResult(skipped_reason="未配置本地视频来源，画面采样已跳过")
+    reason_for_unavailable = getattr(frame_fetcher, "unavailable_reason", None)
+    if callable(reason_for_unavailable):
+        blocked = reason_for_unavailable()
+        if blocked:
+            return VisualResult(skipped_reason=blocked)
     # 把 frame_long_edge 注入取帧器：ffmpeg 直接产出接近目标尺寸的帧，
     # 避免高分辨率视频抽帧又解码再缩放的浪费（送模型前仍会按配置兜底缩放）。
     if hasattr(frame_fetcher, "frame_long_edge"):
@@ -520,7 +570,10 @@ async def run_visual_stage(
     out_dir.mkdir(parents=True, exist_ok=True)
     frames = await frame_fetcher.fetch(bvid, points, out_dir)
     if not frames:
-        return VisualResult(skipped_reason="取帧失败（ffmpeg 或视频源不可用）")
+        detail = str(getattr(frame_fetcher, "last_error", "") or "").strip()
+        if detail:
+            return VisualResult(skipped_reason=f"取帧失败：{detail}")
+        return VisualResult(skipped_reason="取帧失败：ffmpeg 没有产出画面（视频文件可能损坏或没有视频轨）")
     return await analyze_frames(
         llm=llm, settings=settings, title=title, up_name=up_name, duration=duration,
         transcript=transcript, frame_paths=frames,

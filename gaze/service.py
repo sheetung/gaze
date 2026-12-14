@@ -138,7 +138,11 @@ class DigestService:
         self.store = store or Store(config.db_path)
         self.bili = bili
         self._llm = llm
-        self.frame_fetcher = frame_fetcher if frame_fetcher is not None else FFmpegFrameFetcher()
+        self.frame_fetcher = frame_fetcher if frame_fetcher is not None else FFmpegFrameFetcher(
+            video_dir=config.vision.video_dir or None,
+            video_cmd=config.vision.video_cmd or None,
+            ffmpeg=config.vision.ffmpeg or None,
+        )
         self.audio_fetcher = audio_fetcher if audio_fetcher is not None else AudioFetcher()
         self.transcripts = TranscriptService(config)
         self._progress = progress or (lambda msg: None)
@@ -146,6 +150,10 @@ class DigestService:
         self._concurrency = max(1, int(config.bilibili.max_concurrency or 1))
         self._item_sem = asyncio.Semaphore(self._concurrency)
         self._item_labels: dict[str, str] = {}
+        # 画面采样不可用时（没 ffmpeg / 没视频来源）只记一次原因，
+        # 不要每条视频都刷一行“取帧失败”，那会让人以为是自己环境坏了。
+        self._visual_blocked_reason: str | None = None
+        self._visual_blocked_logged = False
 
     def _is_cancelled(self) -> bool:
         if self._cancel_check is None:
@@ -465,9 +473,27 @@ class DigestService:
                 )
             return result
 
+    def _visual_unavailable_reason(self) -> str | None:
+        """整条视觉通道是否可用；不可用时返回原因（只记一次日志）。"""
+        if not self.config.vision.enabled:
+            return "视觉通道已关闭"
+        probe = getattr(self.frame_fetcher, "unavailable_reason", None)
+        if callable(probe):
+            return probe()
+        return None
+
     def _needs_visual(self, transcript: Transcript) -> bool:
         v = self.config.vision
         if not v.enabled:
+            return False
+        blocked = self._visual_blocked_reason
+        if blocked is None and not self._visual_blocked_logged:
+            blocked = self._visual_unavailable_reason()
+            if blocked:
+                self._visual_blocked_reason = blocked
+                self._visual_blocked_logged = True
+                self._log(f"  · 视觉：{blocked}；本次跳过画面采样（可在设置里关闭画面采样）")
+        if blocked:
             return False
         if transcript.chars < v.run_when_transcript_chars_below:
             return True

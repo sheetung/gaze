@@ -1283,6 +1283,7 @@ function loadState(){
     renderDates(st.dates||[], {yesterday: st.yesterday, today: st.today});
     fillSettings(st.config);
     renderScheduleStatus(st);
+    renderVisionEnv(st.vision_env);
     renderAbout(st.app||{});
     pollJob();
     if(currentDate()) loadDigest(currentDate());
@@ -1494,6 +1495,27 @@ function fmtScheduleTime(iso){
   function pad(n){return (n<10?"0":"")+n;}
   return d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate())+
     " "+pad(d.getHours())+":"+pad(d.getMinutes());
+}
+function renderVisionEnv(info){
+  var el=$("visionEnvHint");
+  if(!el) return;
+  info=info||{};
+  var lines=[];
+  if(info.ffmpeg){
+    lines.push("ffmpeg："+info.ffmpeg+(info.ffmpeg_version?"（"+(info.ffmpeg_version.split(" Copyright")[0]||info.ffmpeg_version)+"）":""));
+  }else{
+    lines.push("ffmpeg：未找到——画面采样需要本机 ffmpeg，可在 config.toml 的 [vision] ffmpeg 指定完整路径");
+  }
+  if(info.video_source==="dir"){
+    lines.push("视频来源：目录 "+(info.video_dir||"")+"（目录内放 {bvid}.mp4）");
+  }else if(info.video_source==="cmd"){
+    lines.push("视频来源：已配置取视频命令");
+  }else{
+    lines.push("视频来源：未配置——画面采样需要本地视频文件，请在 [vision] 设置 video_dir 或 video_cmd");
+  }
+  if(info.enabled && !info.ready) lines.push("当前状态：不可用，画面采样会自动跳过（不影响日报生成）");
+  else if(info.enabled) lines.push("当前状态：可用");
+  el.innerHTML=lines.map(function(line){return esc(line);}).join("<br>");
 }
 function renderScheduleStatus(state){
   var el=$("schedStatus");
@@ -1839,6 +1861,7 @@ function pollJob(loop){
       setBusy(j.running);
       syncStopBtn(j);
       if(j.schedule) renderScheduleStatus({schedule:j.schedule});
+      if(j.vision_env) renderVisionEnv(j.vision_env);
       if(j.running){
         loop=true;
         $("jobBar").textContent="任务运行中："+(p.completed||0)+" / "+(p.total||0)+" 天"+(p.current_date?" · "+p.current_date:"");

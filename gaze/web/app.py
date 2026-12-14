@@ -1091,6 +1091,33 @@ def _apply_settings(body: dict[str, Any], current: Config) -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------- 数据
+_VISION_ENV_CACHE: dict[str, Any] = {"at": 0.0, "key": None, "value": None}
+_VISION_ENV_LOCK = threading.Lock()
+_VISION_ENV_TTL = 30.0
+
+
+def _vision_environment() -> dict[str, Any]:
+    """画面采样能不能用：ffmpeg 在哪、视频来源配了没。
+
+    面板要能直接回答「我明明装了 ffmpeg 为什么取不到帧」。探测一次 ffmpeg
+    ``-version`` 有点贵，按配置缓存 30 秒。
+    """
+    from ..vision.env import describe_vision_environment
+
+    cfg = _load_cfg()
+    vision = cfg.vision
+    key = (vision.enabled, vision.video_dir, vision.video_cmd, vision.ffmpeg)
+    now = time.monotonic()
+    with _VISION_ENV_LOCK:
+        cached = _VISION_ENV_CACHE
+        if cached["value"] is not None and cached["key"] == key and now - cached["at"] < _VISION_ENV_TTL:
+            return dict(cached["value"])
+    info = describe_vision_environment(vision)
+    with _VISION_ENV_LOCK:
+        _VISION_ENV_CACHE.update({"at": now, "key": key, "value": dict(info)})
+    return info
+
+
 def _store_and_config() -> tuple[Config, Store]:
     cfg = _load_cfg()
     cfg.ensure_dirs()

@@ -48,6 +48,7 @@ from . import vocab as vocab_mod
 from .tagging import resolve_taxonomy_data, tag_payload, tag_video
 from .transcript.pipeline import AudioFetcher, Transcript, TranscriptService
 from .vision.sampler import FFmpegFrameFetcher, FrameFetcher, VisualResult, run_visual_stage
+from .vision.snapshot import BilibiliSnapshotFetcher
 
 
 # 在日报的 stats_json 中附带缓存私有数据，不改库表，也不放入导出统计。
@@ -138,11 +139,22 @@ class DigestService:
         self.store = store or Store(config.db_path)
         self.bili = bili
         self._llm = llm
-        self.frame_fetcher = frame_fetcher if frame_fetcher is not None else FFmpegFrameFetcher(
-            video_dir=config.vision.video_dir or None,
-            video_cmd=config.vision.video_cmd or None,
-            ffmpeg=config.vision.ffmpeg or None,
-        )
+        if frame_fetcher is not None:
+            self.frame_fetcher = frame_fetcher
+        elif config.vision.video_dir or config.vision.video_cmd:
+            # 高级用法：用户自己准备了视频，走 ffmpeg 精确抽帧
+            self.frame_fetcher = FFmpegFrameFetcher(
+                video_dir=config.vision.video_dir or None,
+                video_cmd=config.vision.video_cmd or None,
+                ffmpeg=config.vision.ffmpeg or None,
+            )
+        else:
+            # 默认：官方预览图（不下载视频，装完即用）
+            self.frame_fetcher = BilibiliSnapshotFetcher(
+                config.bilibili,
+                config.cache_dir / "snapshots",
+                ffmpeg=config.vision.ffmpeg or "",
+            )
         self.audio_fetcher = audio_fetcher if audio_fetcher is not None else AudioFetcher()
         self.transcripts = TranscriptService(config)
         self._progress = progress or (lambda msg: None)

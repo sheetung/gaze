@@ -219,7 +219,7 @@
 
           <div class="set-sec">
             <h2>画面采样</h2>
-            <div class="desc">需要同时满足：多模态模型 + 本机 ffmpeg + 可用视频文件。缺任一项会自动跳过。</div>
+            <div class="desc">默认用 B 站官方预览图取帧（约每 5 秒一张、480×270），不需要下载视频；需要 B 站登录信息与本机 ffmpeg 裁图。缺任一项会自动跳过。</div>
             <div class="fields">
               <div class="f-row2">
                 <div class="f"><label>启用画面采样</label><div class="ctl">
@@ -227,7 +227,7 @@
                 <div class="f"><label>场景切换检测</label><div class="ctl">
                   <label class="switch"><input type="checkbox" id="sceneDetect">
                     <span class="track"></span><span>优先抽画面变化的那一刻（推荐）</span></label>
-                  <div class="hint">用 ffmpeg 场景检测找切换点；关掉则均匀抽帧</div></div></div>
+                  <div class="hint">官方预览图按均匀间隔取样；只有本地视频来源才支持场景检测</div></div></div>
               </div>
               <div class="hint">帧数、去重间隔与分辨率由应用预设，无需填写。</div>
               <div class="hint" id="visionEnvHint" role="status"></div>

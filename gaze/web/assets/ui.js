@@ -1506,12 +1506,14 @@ function renderVisionEnv(info){
   }else{
     lines.push("ffmpeg：未找到——画面采样需要本机 ffmpeg，可在 config.toml 的 [vision] ffmpeg 指定完整路径");
   }
-  if(info.video_source==="dir"){
-    lines.push("视频来源：目录 "+(info.video_dir||"")+"（目录内放 {bvid}.mp4）");
+  if(info.video_source==="snapshot"){
+    lines.push("画面来源：B站官方预览图（约每 5 秒一帧、480×270，不下载视频）");
+  }else if(info.video_source==="dir"){
+    lines.push("画面来源：本地视频目录 "+(info.video_dir||""));
   }else if(info.video_source==="cmd"){
-    lines.push("视频来源：已配置取视频命令");
+    lines.push("画面来源：本地取视频命令");
   }else{
-    lines.push("视频来源：未配置——画面采样需要本地视频文件，请在 [vision] 设置 video_dir 或 video_cmd");
+    lines.push("画面来源：未配置");
   }
   if(info.enabled && !info.ready) lines.push("当前状态：不可用，画面采样会自动跳过（不影响日报生成）");
   else if(info.enabled) lines.push("当前状态：可用");

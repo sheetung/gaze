@@ -1112,7 +1112,7 @@ def _vision_environment() -> dict[str, Any]:
         cached = _VISION_ENV_CACHE
         if cached["value"] is not None and cached["key"] == key and now - cached["at"] < _VISION_ENV_TTL:
             return dict(cached["value"])
-    info = describe_vision_environment(vision)
+    info = describe_vision_environment(vision, cfg.bilibili)
     with _VISION_ENV_LOCK:
         _VISION_ENV_CACHE.update({"at": now, "key": key, "value": dict(info)})
     return info

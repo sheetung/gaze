@@ -155,7 +155,9 @@ def test_state_payload_exposes_vision_environment(monkeypatch, tmp_path):
     webapp._VISION_ENV_CACHE.update({"at": 0.0, "key": None, "value": None})
     info = webapp._vision_environment()
     assert info["ffmpeg"] == "/usr/bin/ffmpeg"
-    assert info["ready"] is False and "视频来源" in info["reason"]
+    # 默认来源是官方预览图：没有登录信息时原因应指向 SESSDATA，而不是「视频来源」
+    assert info["video_source"] == "snapshot"
+    assert info["ready"] is False and "登录信息" in info["reason"]
     assert info["enabled"] is True
 
 

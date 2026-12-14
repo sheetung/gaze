@@ -287,6 +287,6 @@ def test_skip_watched_under_sec_skips_short_watch_but_keeps_unknown(tmp_path):
     assert summary.skipped == 1
     assert summary.processed == 1
     assert len(llm.calls) == 1
-    assert llm.calls[0]["max_tokens"] == 800
+    assert llm.calls[0]["max_tokens"] == min(cfg.llm.max_tokens, 2048)
     assert store.get_video_digest("BV1demo0003") is None
     assert store.get_video_digest("BV1demo0004") is not None

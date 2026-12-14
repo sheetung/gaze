@@ -23,7 +23,10 @@ STATUS = {'running': '运行中', 'success': '已完成', 'partial': '部分失�
           'cancelled': '手动停止', 'interrupted': '服务中断', 'skipped': '已跳过'}
 TRUNCATED = '已达到存储上限，仅保留本次任务较新的日志。'
 # 只提取可用于定位故障的类别，不在诊断文本中复述外部错误。
-CAUSE = re.compile(r'HTTP [1-5]\d\d\b|ReadTimeout|ConnectTimeout|ConnectError|WriteTimeout|PoolTimeout|RemoteProtocolError|SSLError|JSONDecodeError|预览图不可用|触发限流|风控停止|超出预算')
+CAUSE = re.compile(r'ReadTimeout|ConnectTimeout|ConnectError|WriteTimeout|PoolTimeout|RemoteProtocolError|SSLError|'
+                   r'JSONDecodeError|JSON 重试失败|模型输出被截断|模型输出疑似截断|模型正文为空|JSON 格式错误|'
+                   r'未返回有效 JSON 对象|模型响应无法解析为 JSON|总结降级保存|无可用字幕|熔断停止|'
+                   r'预览图不可用|触发限流|风控停止|超出预算')
 
 
 def clean(value: str, secrets: tuple[str, ...]) -> str:

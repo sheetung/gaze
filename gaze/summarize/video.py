@@ -57,7 +57,7 @@ FINAL_PROMPT = """请基于文末提供的材料，为该视频写一份总结�
   "chapters": [{{"t": "mm:ss", "title": "这一段的主题（20字内）"}}],
   "tags": ["3-6个主题标签，尽量具体（如 大模型微调、前端工程化）"],
   "category": "归类：技术/知识/财经/生活/娱乐/游戏/其他",
-  "quality_score": 0-10 的浮点数（语义信息密度，见下方锚点）,
+  "quality_score": 5.0,
   "sentiment": "正面/中性/负面（视频内容基调）",
   "action_items": ["看完后我可以去做的事，没有就给空数组"],
   "evidence_quality": "strong（有完整字幕）/ medium（有部分字幕或画面）/ weak（只有标题简介）",
@@ -66,7 +66,7 @@ FINAL_PROMPT = """请基于文末提供的材料，为该视频写一份总结�
 {taxonomy_guide}
 # 字段规则
 - chapters：3-8 条，必须覆盖全片，第一条接近开头、最后一条接近结尾，t 用 mm:ss，例如 {{"t": "12:30", "title": "重排模型怎么选"}}。
-- quality_score 只是语义参考分（系统会与本地算法按 30% 权重融合），请按锚点打分，不要一律打 7-8：
+- quality_score 为 0-10 的语义参考分（系统会与本地算法按 30% 权重融合），请按锚点打分，不要照抄示例：
   ≤3 闲聊/口水/情绪输出，几乎无可复用信息；4-6 有观点或结论但缺少具体数据、方法或步骤；7-10 含大量具体数据、方法或可直接照做的步骤。
 
 # 视频信息
@@ -91,7 +91,7 @@ UP主：{up_name}
 FALLBACK_PROMPT = """请诚实地总结下方视频（未拿到字幕，仅依据有限信息），明确说明信息有限。
 
 # 输出要求
-只输出一个 JSON 对象：
+只输出一个紧凑 JSON 对象，摘要不超过 120 字。quality_score 按证据给 0 至 5 分，不要照抄示例。
 {{
   "one_liner": "这个视频大概在讲什么（30字内）",
   "summary": "Markdown，说明依据是标题/简介或画面采样，能确定的信息有哪些、不确定的是什么",
@@ -99,7 +99,7 @@ FALLBACK_PROMPT = """请诚实地总结下方视频（未拿到字幕，仅依�
   "chapters": [],
   "tags": ["2-4个标签"],
   "category": "技术/知识/财经/生活/娱乐/游戏/其他",
-  "quality_score": 0-5 的浮点数（只有标题简介，信息有限，不要超过 5）,
+  "quality_score": 2.0,
   "sentiment": "中性",
   "action_items": [],
   "evidence_quality": "weak",
@@ -411,6 +411,7 @@ class VideoSummarizer:
                     "strong" if transcript.coverage >= 0.6 else "medium"
                 )
             except Exception as exc:
+                _accumulate(exc)
                 result = self._local_fallback(meta, transcript, visual, str(exc))
         else:
             try:
@@ -432,7 +433,7 @@ class VideoSummarizer:
                         )},
                     ],
                     model=self.settings.item_model,
-                    max_tokens=800,
+                    max_tokens=min(self.settings.max_tokens, 2048),
                 )
                 _accumulate(response)
                 result = self._from_json(
@@ -441,6 +442,7 @@ class VideoSummarizer:
                 if not transcript.usable:
                     result.evidence_quality = "weak"
             except Exception as exc:
+                _accumulate(exc)
                 result = self._local_fallback(meta, transcript, visual, str(exc))
 
         result.transcript_source = transcript.source
@@ -498,8 +500,8 @@ class VideoSummarizer:
                     model=self.settings.item_model,
                     max_tokens=900,
                 )
-            except Exception:
-                return f"[第{index + 1}段]\n{_clip(chunk, 1200)}", Usage()
+            except Exception as exc:
+                return f"[第{index + 1}段]\n{_clip(chunk, 1200)}", getattr(exc, 'usage', None) or Usage()
             chunk_usage = getattr(response, "usage", None)
             usage = chunk_usage if isinstance(chunk_usage, Usage) else Usage()
             points = data.get("points") or [] if isinstance(data, dict) else []

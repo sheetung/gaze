@@ -30,7 +30,7 @@ from ..progress import ProgressEvent, current_progress, current_stage, safe_erro
 
 
 class LLMError(RuntimeError):
-    pass
+    usage: Usage | None = None
 
 
 MAX_RETRY_AFTER_SEC = 60.0
@@ -115,37 +115,32 @@ def extract_json(text: str) -> Any:
         return json.loads(stripped)
     except json.JSONDecodeError:
         pass
-    # 退化为“找第一个平衡的 {...} 或 [...]”
-    for opener, closer in (("{", "}"), ("[", "]")):
-        start = stripped.find(opener)
-        if start == -1:
-            continue
-        depth = 0
-        in_str = False
-        escape = False
-        for idx in range(start, len(stripped)):
-            ch = stripped[idx]
-            if in_str:
-                if escape:
-                    escape = False
-                elif ch == "\\":
-                    escape = True
-                elif ch == '"':
-                    in_str = False
-                continue
-            if ch == '"':
-                in_str = True
-            elif ch == opener:
-                depth += 1
-            elif ch == closer:
-                depth -= 1
-                if depth == 0:
-                    candidate = stripped[start: idx + 1]
-                    try:
-                        return json.loads(candidate)
-                    except json.JSONDecodeError:
-                        break
-    raise LLMError(f"无法解析模型返回的 JSON：{text[:300]}")
+    # 容忍前后说明，但不能把截断对象中的 tags 等数组当成完整响应。
+    start = re.search(r'[\[{]', stripped)
+    if start:
+        try:
+            return json.JSONDecoder().raw_decode(stripped, start.start())[0]
+        except json.JSONDecodeError:
+            pass
+    raise LLMError("无法解析模型返回的 JSON")
+
+
+def _json_object(response: LLMResponse, limit: int) -> dict[str, Any]:
+    try:
+        data = extract_json(response.text)
+        if isinstance(data, dict) and data:
+            return data
+        reason = '未返回有效 JSON 对象'
+    except LLMError:
+        reason = 'JSON 格式错误' if response.text.strip() else '模型正文为空'
+    choice = ((response.raw or {}).get('choices') or [{}])[0]
+    if choice.get('finish_reason') in ('length', 'max_tokens'):
+        reason = f'模型输出被截断（请求上限 {limit} tokens）'
+    elif limit > 0 and response.usage.completion_tokens == limit:
+        reason = f'模型输出疑似截断（达到 {limit} tokens）'
+    error = LLMError(reason)
+    error.usage = response.usage
+    raise error
 
 
 class LLMClient:
@@ -347,6 +342,10 @@ class LLMClient:
                     attempt += 1
                     continue
                 content = (choices[0].get("message") or {}).get("content") or ""
+                if isinstance(content, list):
+                    content = ''.join(p['text'] for p in content if isinstance(p, dict) and isinstance(p.get('text'), str))
+                if not isinstance(content, str):
+                    content = ''
                 usage_raw = data.get("usage") or {}
                 usage = Usage(
                     prompt_tokens=int(usage_raw.get("prompt_tokens") or 0),
@@ -391,23 +390,40 @@ class LLMClient:
             messages, model=model, temperature=temperature,
             max_tokens=max_tokens, json_mode=True, retries=retries,
         )
+        limit = self.settings.max_tokens if max_tokens is None else max_tokens
         try:
-            return extract_json(response.text), response
-        except LLMError:
+            return _json_object(response, limit), response
+        except LLMError as exc:
             if repair_attempts <= 0:
                 raise
-            self._emit_event("模型响应无法解析为 JSON，重试修复格式")
-            repair_messages = messages + [
-                {"role": "assistant", "content": response.text},
-                {"role": "user", "content": "上一条输出不是合法 JSON。请只输出一个合法 JSON 对象，不要任何解释和代码围栏。"},
-            ]
+            self._emit_event(f"{exc}，重新生成精简 JSON")
+        # 重用原始材料，避免把截断的长回复再次送入模型。
+        instruction = ("重新生成完整的 JSON 对象，保留要求的字段。每个要点限一句，摘要限 120 字，"
+                       "缺少依据的列表用 []。只返回 JSON，字符串中的换行和双引号必须转义。")
+        if messages and messages[-1]['role'] == 'user':
+            content = messages[-1]['content']
+            updated = (content + [{'type': 'text', 'text': instruction}] if isinstance(content, list)
+                       else f'{content}\n\n{instruction}')
+            repair_messages = messages[:-1] + [{**messages[-1], 'content': updated}]
+        else:
+            repair_messages = messages + [{'role': 'user', 'content': instruction}]
+        try:
             fixed = await self.chat(
                 repair_messages, model=model, temperature=0.0,
                 max_tokens=max_tokens, json_mode=True, retries=retries,
             )
-            # 两次响应都属于同一批。全局用量已在 chat 中分别记账。
+        except LLMError as exc:
+            exc.usage = response.usage
+            raise
+        try:
+            result = _json_object(fixed, limit)
+        except LLMError as exc:
             fixed.usage.add(response.usage)
-            return extract_json(fixed.text), fixed
+            self._emit_event(f"JSON 重试失败（{exc}）", "ERROR")
+            raise
+        fixed.usage.add(response.usage)
+        self._emit_event("JSON 重试成功", "INFO")
+        return result, fixed
 
     @property
     def has_vision(self) -> bool:

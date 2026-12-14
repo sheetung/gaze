@@ -276,6 +276,17 @@ class DigestService:
             consecutive_errors = 0
             abort_reason = ""
 
+            def trip_if_needed(kind: str, message: str) -> bool:
+                """记一次失败，达到阻断阈值则熔断停止整个任务；返回是否已熔断。"""
+                nonlocal consecutive_errors, abort_reason
+                consecutive_errors += 1
+                fatal = _is_fatal_llm_error(message)
+                if (fatal and consecutive_errors >= 2) or consecutive_errors >= 3:
+                    abort_reason = f"连续 {consecutive_errors} 条{kind}：{message[:120]}"
+                    summary.circuit_broken = abort_reason
+                    self._log(f"已触发熔断停止：{abort_reason}（已完成条目已保存，可修复后继续）")
+                    return True
+                return False
             async def worker() -> None:
                 nonlocal consecutive_errors, abort_reason
                 while True:
@@ -298,12 +309,7 @@ class DigestService:
                         item_status = getattr(result, "status", "done")
                         item_err = getattr(result, "error", "")
                         if item_status == "partial" and item_err:
-                            consecutive_errors += 1
-                            fatal = _is_fatal_llm_error(item_err)
-                            if (fatal and consecutive_errors >= 2) or consecutive_errors >= 3:
-                                abort_reason = f"连续 {consecutive_errors} 条模型调用失败：{item_err[:120]}"
-                                summary.circuit_broken = abort_reason
-                                self._log(f"已触发熔断停止：{abort_reason}（已完成条目已保存，可修复后继续）")
+                            if trip_if_needed("模型调用失败", item_err):
                                 return
                         else:
                             consecutive_errors = 0
@@ -323,12 +329,7 @@ class DigestService:
                             "watch_minutes": round(ev.watched_seconds / 60, 1),
                         })
                         self._log(f"× [{idx}/{total_todo}] {ev.title[:24]} 失败：{exc}")
-                        consecutive_errors += 1
-                        fatal = _is_fatal_llm_error(err_msg)
-                        if (fatal and consecutive_errors >= 2) or consecutive_errors >= 3:
-                            abort_reason = f"连续 {consecutive_errors} 条处理失败：{err_msg[:120]}"
-                            summary.circuit_broken = abort_reason
-                            self._log(f"已触发熔断停止：{abort_reason}（已完成条目已保存，可修复后继续）")
+                        if trip_if_needed("处理失败", err_msg):
                             return
 
             workers = [
@@ -351,6 +352,12 @@ class DigestService:
         self, bili: BilibiliClient, llm: LLMClient, ev: WatchEvent
     ) -> VideoResult:
         async with self._item_sem:
+            # 上游已熔断时先快速失败，不要再白跑字幕/ASR/抽帧
+            if getattr(llm, "upstream_blocked", False):
+                raise LLMError(
+                    "上游模型服务暂时不可用（连续失败已暂停调用），"
+                    "已完成条目已保存；稍后点「生成」可继续补跑"
+                )
             started = time.monotonic()
             prefix = self._item_labels.get(ev.bvid, "")
             self._log(f"→ {prefix}{ev.title[:30]}")
@@ -369,7 +376,8 @@ class DigestService:
                     }
 
             transcript_row = self.store.get_transcript(ev.bvid)
-            if transcript_row is not None:
+            # 不可用的（空/过短）字幕不复用：当时可能只是网络抖动，或 B 站 AI 字幕尚未生成
+            if transcript_row is not None and int(transcript_row.get("chars") or 0) >= 80:
                 transcript = Transcript(
                     bvid=ev.bvid, source=transcript_row["source"],
                     text=transcript_row["text"], segments=transcript_row["segments"],
@@ -585,9 +593,7 @@ class DigestService:
             async with self._resources(stage="digest") as (_bili, llm):
                 analyzer = DailyAnalyzer(llm)
                 result = await analyzer.analyze(
-                    date=date, stats=stats, items=items, history=[],
-                    enable_trend=False,
-                    trend_days=self.config.digest.trend_days,
+                    date=date, stats=stats, items=items,
                     model=self.config.llm.digest_model,
                 )
                 usage = llm.usage.as_dict()

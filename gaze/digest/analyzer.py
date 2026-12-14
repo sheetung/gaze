@@ -35,7 +35,7 @@ OVERVIEW_PROMPT = """下面是用户 {date} 当天的 B站观看数据与每个�
 # 任务
 请输出一个 JSON 对象：
 {{
-  "overview_md": "Markdown 正文，400-700字。结构：# 今日概览 → ## 内容主线（今天在看什么、串起来是什么）→ ## 值得记住的结论 → ## 时间与精力（观看时段、时长分布说明了什么）→ ## 明天可以更聪明地看（1-3条具体建议）",
+  "overview_md": "Markdown 正文，字数随当天视频数量伸缩（≤5 条约 200-350 字，6-15 条约 350-550 字，更多约 500-700 字），内容少时宁短勿注水。结构：# 今日概览 → ## 内容主线（今天在看什么、串起来是什么）→ ## 值得记住的结论 → ## 时间与精力（观看时段、时长分布说明了什么）→ ## 明天可以更聪明地看（1-3条具体建议）",
   "themes": [{{"name": "主题名", "items": ["提到的视频短标题"], "insight": "这个主题下我收获了什么（60字内）"}}],
   "insights": [{{"type": "收获/疑问/提醒", "text": "一句话"}}],
   "highlights": [{{"title": "视频标题", "why": "为什么值得回看（40字内）"}}],
@@ -47,24 +47,6 @@ OVERVIEW_PROMPT = """下面是用户 {date} 当天的 B站观看数据与每个�
 - highlights 最多 3 个，没有值得一提的就给空数组；
 - 不要罗列每条视频的简介，那是明细的活；你要做的是“跨视频的归纳”。
 """
-
-TREND_SYSTEM = "你是数据分析师，只做对比与归纳，不预测，不夸大。"
-
-TREND_PROMPT = """用户在 {date} 的观看数据如下（当前日）：
-{current_json}
-
-最近 {days} 天的历史（从近到远）：
-{history_json}
-
-请输出 JSON：
-{{
-  "trend_md": "Markdown，150-250字，比较主题/时长/专注度的变化趋势，指出新出现或消失的兴趣点",
-  "new_topics": ["本周新出现的主题"],
-  "fading_topics": ["正在减少的主题"],
-  "consistency": "对专注度/持续性的一句话评价"
-}}
-"""
-
 
 @dataclass
 class DayStats:
@@ -309,9 +291,6 @@ class DailyAnalyzer:
         date: str,
         stats: DayStats,
         items: list[dict[str, Any]],
-        history: list[dict[str, Any]] | None = None,
-        enable_trend: bool = False,
-        trend_days: int = 14,
         model: str | None = None,
     ) -> DailyAnalysis:
         before = self.llm.usage.total
@@ -342,34 +321,6 @@ class DailyAnalyzer:
         except Exception as exc:
             result.error = f"整体分析生成失败：{exc}"
             result.overview_md = _stats_fallback_md(stats)
-
-        if enable_trend and history:
-            try:
-                trend_data, _ = await self.llm.chat_json(
-                    [
-                        {"role": "system", "content": TREND_SYSTEM},
-                        {"role": "user", "content": TREND_PROMPT.format(
-                            date=date,
-                            current_json=json.dumps(
-                                {"stats": stats.as_dict(), "tags": stats.tags},
-                                ensure_ascii=False,
-                            ),
-                            days=trend_days,
-                            history_json=json.dumps(history, ensure_ascii=False),
-                        )},
-                    ],
-                    model=model,
-                    max_tokens=1200,
-                )
-                if isinstance(trend_data, dict):
-                    result.trends = {
-                        "md": str(trend_data.get("trend_md") or ""),
-                        "new_topics": _str_list(trend_data.get("new_topics")),
-                        "fading_topics": _str_list(trend_data.get("fading_topics")),
-                        "consistency": str(trend_data.get("consistency") or ""),
-                    }
-            except Exception as exc:
-                result.trends = {"md": "", "error": str(exc)}
 
         result.token_usage = {"total_tokens": self.llm.usage.total - before}
         return result

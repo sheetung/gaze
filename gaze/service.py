@@ -153,7 +153,6 @@ class DigestService:
             self.frame_fetcher = BilibiliSnapshotFetcher(
                 config.bilibili,
                 config.cache_dir / "snapshots",
-                ffmpeg=config.vision.ffmpeg or "",
             )
         self.audio_fetcher = audio_fetcher if audio_fetcher is not None else AudioFetcher()
         self.transcripts = TranscriptService(config)

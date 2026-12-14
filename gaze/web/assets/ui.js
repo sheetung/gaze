@@ -1500,24 +1500,9 @@ function renderVisionEnv(info){
   var el=$("visionEnvHint");
   if(!el) return;
   info=info||{};
-  var lines=[];
-  if(info.ffmpeg){
-    lines.push("ffmpeg："+info.ffmpeg+(info.ffmpeg_version?"（"+(info.ffmpeg_version.split(" Copyright")[0]||info.ffmpeg_version)+"）":""));
-  }else{
-    lines.push("ffmpeg：未找到——画面采样需要本机 ffmpeg，可在 config.toml 的 [vision] ffmpeg 指定完整路径");
-  }
-  if(info.video_source==="snapshot"){
-    lines.push("画面来源：B站官方预览图（约每 5 秒一帧、480×270，不下载视频）");
-  }else if(info.video_source==="dir"){
-    lines.push("画面来源：本地视频目录 "+(info.video_dir||""));
-  }else if(info.video_source==="cmd"){
-    lines.push("画面来源：本地取视频命令");
-  }else{
-    lines.push("画面来源：未配置");
-  }
-  if(info.enabled && !info.ready) lines.push("当前状态：不可用，画面采样会自动跳过（不影响日报生成）");
-  else if(info.enabled) lines.push("当前状态：可用");
-  el.innerHTML=lines.map(function(line){return esc(line);}).join("<br>");
+  if(!info.enabled){ el.textContent="画面采样已关闭"; return; }
+  if(info.ready){ el.textContent="官方预览图 · 可用"; return; }
+  el.textContent="官方预览图 · 不可用"+(info.reason?"："+info.reason:"");
 }
 function renderScheduleStatus(state){
   var el=$("schedStatus");

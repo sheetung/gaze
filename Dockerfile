@@ -41,7 +41,7 @@ COPY pyproject.toml README.md LICENSE ./
 COPY gaze ./gaze
 
 # 版本对齐 pyproject.toml：加密备份需要 cryptography（懒加载，缺失只影响加密）
-RUN pip install --no-cache-dir httpx tzdata "cryptography>=42"
+RUN pip install --no-cache-dir httpx tzdata "cryptography>=42" "pillow>=10"
 
 EXPOSE 8787
 VOLUME ["/app/data"]

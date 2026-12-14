@@ -11,6 +11,15 @@ from ..config import BilibiliSettings, VisionSettings
 VERSION_TIMEOUT_SEC = 5
 
 
+def _has_pillow() -> bool:
+    try:
+        from PIL import Image  # noqa: F401
+
+        return True
+    except Exception:
+        return False
+
+
 def _ffmpeg_version(path: str) -> str:
     try:
         result = subprocess.run([path, "-version"], capture_output=True, timeout=VERSION_TIMEOUT_SEC)
@@ -39,13 +48,11 @@ def describe_vision_environment(settings: VisionSettings,
     reason = ""
     if source == "snapshot":
         if bilibili is not None and not bilibili.sessdata:
-            reason = "画面采样需要 B 站登录信息（在设置里填 SESSDATA 后即可使用官方预览图）"
-        elif not path:
-            reason = (f"裁切预览图需要 ffmpeg（查找的是 {wanted}），"
-                      "可在 config.toml 的 [vision] ffmpeg 指定完整路径")
+            reason = "需要 B 站登录信息"
+        elif not _has_pillow():
+            reason = "缺少图像处理组件 Pillow"
     elif not path:
-        reason = (f"未找到 ffmpeg（查找的是 {wanted}）——本地视频抽帧需要本机 ffmpeg，"
-                  "可在 config.toml 的 [vision] ffmpeg 指定完整路径")
+        reason = f"未找到 ffmpeg（查找的是 {wanted}）"
     elif source == "dir" and not settings.video_dir:
         reason = "未配置本地视频目录"
 

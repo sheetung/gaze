@@ -131,7 +131,9 @@ def test_service_logs_the_reason_only_once(monkeypatch, tmp_path):
     monkeypatch.setattr(shutil, "which", lambda name: None)
     data = tmp_path / "data"
     data.mkdir()
-    cfg = load_config(None, overrides={"general": {"data_dir": str(data)}})
+    conf = tmp_path / "config.toml"
+    conf.write_text('[general]\ntimezone = "UTC"\ndata_dir = "./data"\n', encoding="utf-8")
+    cfg = load_config(conf)
     logs = []
     service = DigestService(cfg, progress=logs.append)
     try:
@@ -142,7 +144,8 @@ def test_service_logs_the_reason_only_once(monkeypatch, tmp_path):
         service.store.close()
     visual_logs = [line for line in logs if "视觉" in line]
     assert len(visual_logs) == 1, visual_logs
-    assert "ffmpeg" in visual_logs[0]
+    # 默认来源是官方预览图：缺登录信息就是这一条原因
+    assert "SESSDATA" in visual_logs[0]
 
 
 def test_state_payload_exposes_vision_environment(monkeypatch, tmp_path):

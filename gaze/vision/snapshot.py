@@ -9,7 +9,8 @@
   PPT/图表/广告口播已经够用。
 
 裁定策略：给定时间点 → 在 ``index`` 里找最近的秒数 → 换算出雪碧图序号与格子坐标
-→ 用 ffmpeg 裁出单帧。雪碧图缓存到 ``cache/snapshots``，同一视频不重复下载。
+→ 用 Pillow 裁出单帧（纯 Python 依赖，不调用 ffmpeg）。雪碧图缓存到
+``cache/snapshots``，同一视频不重复下载。
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ from typing import Any
 import httpx
 
 from ..config import BilibiliSettings
-from ..transcript.pipeline import _run_command, require_bvid
+from ..transcript.pipeline import require_bvid
 
 SNAPSHOT_API = "https://api.bilibili.com/x/player/videoshot"
 SNAPSHOT_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -85,13 +86,11 @@ class BilibiliSnapshotFetcher:
         settings: BilibiliSettings,
         cache_dir: Path,
         *,
-        ffmpeg: str = "",
         timeout: float | None = None,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         self.settings = settings
         self.cache_dir = Path(cache_dir)
-        self.ffmpeg = ffmpeg or "ffmpeg"
         self.timeout = timeout or max(10.0, float(settings.timeout or 20.0))
         self._client = client
         self._own_client = client is None
@@ -101,22 +100,24 @@ class BilibiliSnapshotFetcher:
         self.frame_long_edge: int | None = None  # 与 ffmpeg 取帧器保持同一接口
 
     # ---------- 生命周期 ----------
-    @property
-    def ffmpeg_path(self) -> str | None:
-        import shutil
+    @staticmethod
+    def _pillow() -> Any:
+        try:
+            from PIL import Image  # noqa: F401
 
-        return shutil.which(self.ffmpeg or "ffmpeg")
+            return Image
+        except Exception:
+            return None
 
     @property
     def available(self) -> bool:
-        return bool(self.settings.sessdata) and bool(self.ffmpeg_path)
+        return bool(self.settings.sessdata) and self._pillow() is not None
 
     def unavailable_reason(self) -> str | None:
         if not self.settings.sessdata:
             return "画面采样需要 B 站登录信息（设置里填 SESSDATA 后即可用官方预览图）"
-        if not self.ffmpeg_path:
-            return (f"裁切预览图需要 ffmpeg（查找的是 {self.ffmpeg or 'ffmpeg'}），"
-                    "可在 config.toml 的 [vision] ffmpeg 指定完整路径")
+        if self._pillow() is None:
+            return "缺少图像处理组件 Pillow，无法裁切预览图（安装或更新到完整版即可）"
         return None
 
     def close(self) -> None:
@@ -214,26 +215,23 @@ class BilibiliSnapshotFetcher:
 
     async def _crop(self, sprite: Path, tile: tuple[int, int], col: int, row: int,
                     out: Path) -> bool:
+        """从雪碧图裁出一格并写盘；纯 Pillow 实现，不需要 ffmpeg。"""
+        Image = self._pillow()
+        if Image is None:
+            self.last_error = "缺少 Pillow，无法裁切预览图"
+            return False
         width, height = tile
         x, y = col * width, row * height
-        cmd = [
-            self.ffmpeg_path or "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-            "-i", str(sprite),
-            "-vf", f"crop={width}:{height}:{x}:{y}",
-            "-frames:v", "1", str(out),
-        ]
         try:
-            code, err = await _run_command(cmd, timeout=self.timeout,
-                                           error_cls=RuntimeError, what="裁切预览图")
-        except (RuntimeError, OSError) as exc:
-            self.last_error = f"裁切预览图失败：{exc}"
+            with Image.open(sprite) as sheet:
+                frame = sheet.crop((x, y, x + width, y + height))
+                if frame.mode not in ("RGB", "L"):
+                    frame = frame.convert("RGB")
+                frame.save(out, format="JPEG", quality=85)
+        except Exception as exc:
+            self.last_error = f"裁切预览图失败：{type(exc).__name__}"
             return False
-        if out.is_file() and out.stat().st_size > 0:
-            return True
-        tail = (err or b"").decode("utf-8", "replace").strip().splitlines()
-        self.last_error = ("裁切预览图失败"
-                           + (f"：{tail[-1][:160]}" if tail else f"（退出码 {code}）"))
-        return False
+        return out.is_file() and out.stat().st_size > 0
 
     # ---------- 取帧接口 ----------
     async def fetch(self, bvid: str, timestamps: list[float], out_dir: Path,
@@ -272,6 +270,5 @@ class BilibiliSnapshotFetcher:
             enabled=True, max_frames=1, min_interval_sec=1, scene_detect=False,
             frame_long_edge=720, frames_per_request=1,
             run_when_transcript_chars_below=0, run_when_subtitle_coverage_below=0.0,
-            ffmpeg=self.ffmpeg,
         )
         return describe_vision_environment(settings, bilibili=self.settings)

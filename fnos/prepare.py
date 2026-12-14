@@ -23,7 +23,7 @@ GAZE_DST = APP / "gaze"
 
 VENDOR = ["httpx", "tzdata"]
 # 带 C 扩展的依赖：fnOS 同时支持 x86_64 与 aarch64，必须按架构各装一份
-BINARY_VENDOR = ["cryptography", "cffi", "pycparser"]
+BINARY_VENDOR = ["cryptography", "cffi", "pycparser", "pillow"]
 WHEEL_PLATFORMS = {
     "arm64": "manylinux_2_28_aarch64",
     "x86_64": "manylinux_2_28_x86_64",
@@ -107,6 +107,44 @@ def vendor_binary_deps() -> None:
         print(f"二进制依赖 -> {target.relative_to(REPO)}（{size / 1024 / 1024:.1f} MB）")
 
 
+def prune_pillow() -> None:
+    """只留下裁切 JPEG 雪碧图需要的 Pillow 部分。
+
+    完整 Pillow 每架构约 20 MB，其中大半是 WebP/AVIF/FreeType/LCMS 等用不到的
+    编解码库；观己只做「读 JPEG → 裁一格 → 存 JPEG」，删掉这些能省约 8 MB/架构。
+    ``_imaging`` 实际动态链接的库（jpeg、tiff、openjp2、zstd、lzma、xcb）必须保留。
+    """
+    keep_libs = ("libjpeg", "libtiff", "libopenjp2", "libzstd", "liblzma", "libxcb", "libxau")
+    drop_libs = ("libavif", "libharfbuzz", "libfreetype", "libwebp", "liblcms2",
+                 "libpng", "libsharpyuv")
+    drop_plugins = ("_imagingft", "_imagingtk", "_imagingcms", "_webp", "_avif", "_heif")
+    removed = 0
+    for arch_dir in sorted(ARCH_DIR.glob("*")):
+        if not arch_dir.is_dir():
+            continue
+        libs = arch_dir / "pillow.libs"
+        if libs.is_dir():
+            for item in libs.iterdir():
+                name = item.name.lower()
+                if any(name.startswith(prefix) for prefix in drop_libs) and \
+                        not any(name.startswith(prefix) for prefix in keep_libs):
+                    item.unlink()
+                    removed += 1
+        pil = arch_dir / "PIL"
+        if pil.is_dir():
+            for item in pil.iterdir():
+                stem = item.name.lower()
+                if any(stem.startswith(prefix) for prefix in drop_plugins):
+                    if item.is_dir():
+                        shutil.rmtree(item, ignore_errors=True)
+                    else:
+                        item.unlink()
+                    removed += 1
+        size = sum(f.stat().st_size for f in arch_dir.rglob("*") if f.is_file())
+        print(f"Pillow 精简 -> {arch_dir.relative_to(REPO)}（{size / 1024 / 1024:.1f} MB）")
+    print(f"已移除 {removed} 个用不到的 Pillow 文件")
+
+
 def read_version() -> str:
     init = (REPO / "gaze" / "__init__.py").read_text(encoding="utf-8")
     for line in init.splitlines():
@@ -171,6 +209,7 @@ if __name__ == "__main__":
     strip_docs()
     install_deps()
     vendor_binary_deps()
+    prune_pillow()
     write_meta()
     sync_manifest_version(read_version())
     print("准备完成")

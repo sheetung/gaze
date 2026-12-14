@@ -240,6 +240,8 @@
     box-shadow:var(--shadow)
   }
   .sec{margin:28px 0}
+  #trend > .sec:first-child,
+  #view-logs > .sec:first-child{margin-top:0}
   .sec-head{display:flex;align-items:baseline;gap:10px;margin-bottom:14px}
   .sec-head h2{font-size:15.5px;font-weight:650;margin:0;letter-spacing:-.015em}
   .sec-head .sub{font-family:var(--mono);color:var(--muted);font-size:11.5px}

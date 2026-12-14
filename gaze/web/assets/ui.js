@@ -1807,9 +1807,17 @@ $("btnHookTest").addEventListener("click", function () {
 
 /* ---------------- 任务 ---------------- */
 function setBusy(on){
-  ["btnBatch","dateBtn","btnFetchThis"].forEach(function(id){
+  // 只锁「发起新任务」的入口；日期选择、切页查看都不该被锁住——
+  // 任务在后台跑，用户应该能翻看别的日期。
+  ["btnBatch","btnFetchThis"].forEach(function(id){
     var el=$(id); if(el){ el.disabled=!!on; el.style.opacity=on?0.6:""; }
   });
+  var dateBtn=$("dateBtn");
+  if(dateBtn){
+    dateBtn.disabled=false;
+    dateBtn.style.opacity="";
+    dateBtn.title=on?"任务运行中，可切换查看其他日期":"";
+  }
 }
 
 function syncStopBtn(j){

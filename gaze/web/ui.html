@@ -55,13 +55,14 @@
       </button>
       <button id="btnBatch" class="primary" title="生成日报：可选单日或区间，也可忽略缓存重算">
         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/></svg>
-        生成
+        <svg class="stop-icon" viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="2" y="2" width="12" height="12" rx="2"/></svg>
+        <span id="batchLabel">生成</span>
       </button>
+      <a id="rawLink" href="#" target="_blank" class="muted" aria-label="完整 HTML 日报（新窗口）"><span>完整 HTML 日报 </span>↗</a>
       <button id="btnTheme" class="icon-btn ghost theme-btn" title="切换主题" aria-label="切换主题">
         <svg class="ico ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
         <svg class="ico ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.6v2.2M12 19.2v2.2M2.6 12h2.2M19.2 12h2.2M5.2 5.2l1.6 1.6M17.2 17.2l1.6 1.6M18.8 5.2l-1.6 1.6M6.8 17.2l-1.6 1.6"/></svg>
       </button>
-      <a id="rawLink" href="#" target="_blank" class="muted" style="margin-left:auto;font-size:12.5px;text-decoration:none">完整 HTML 日报 ↗</a>
     </div>
 
     <div id="dayPop" class="rangepop daypop" hidden>
@@ -79,7 +80,6 @@
     </div>
 
     <div class="content">
-      <div id="jobBar" class="muted" style="font-size:12.5px;margin-bottom:10px"></div>
 
       <!-- ---------- 日报 ---------- -->
       <div id="view-report">
@@ -513,6 +513,15 @@
   </div>
 </div></div>
 
+<dialog id="stopDialog" aria-labelledby="stopTitle" aria-describedby="stopDetail">
+  <h3 id="stopTitle">要停止生成日报吗？</h3>
+  <p id="stopProgress"></p>
+  <p id="stopDetail">当前条目处理完后停止，已完成的内容会保留。</p>
+  <form method="dialog" class="row">
+    <button autofocus>继续生成</button>
+    <button type="button" id="confirmStop">确认停止</button>
+  </form>
+</dialog>
 <div class="modal" id="modal"><div class="body">
   <h3 id="modalTitle">字幕原文</h3>
   <div id="modalMeta" class="muted" style="font-size:12.5px;margin-bottom:12px"></div>

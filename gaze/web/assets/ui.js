@@ -478,7 +478,7 @@ function itemsSectionHtml(d){
       html+='<div class="empty">没有符合筛选条件的视频。</div>';
     }else{
       html+='<div class="empty">这一天还没有记录。<br><br>'+
-        '<button id="btnFetchThis" class="primary">生成 '+esc(d.date)+' 这一天</button>'+
+        '<button id="btnFetchThis" class="primary"'+(job.running?' disabled':'')+'>生成 '+esc(d.date)+' 这一天</button>'+
         '<div class="muted" style="margin-top:10px;font-size:12px">'+
         '会去 B 站拉取该日期的观看记录，然后逐条总结</div></div>';
     }
@@ -1806,43 +1806,38 @@ $("btnHookTest").addEventListener("click", function () {
 });
 
 /* ---------------- 任务 ---------------- */
-function setBusy(on){
-  // 只锁「发起新任务」的入口；日期选择、切页查看都不该被锁住——
-  // 任务在后台跑，用户应该能翻看别的日期。
-  ["btnBatch","btnFetchThis"].forEach(function(id){
-    var el=$(id); if(el){ el.disabled=!!on; el.style.opacity=on?0.6:""; }
-  });
-  var dateBtn=$("dateBtn");
-  if(dateBtn){
-    dateBtn.disabled=false;
-    dateBtn.style.opacity="";
-    dateBtn.title=on?"任务运行中，可切换查看其他日期":"";
-  }
+var job={}, stopPending=false, generateTitle=$("btnBatch").title;
+function setBusy(j){
+  job=j;
+  var running=!!j.running, stopping=running && (stopPending || !!j.cancelling);
+  var top=$("btnBatch"), log=$("btnStopJob"), p=j.progress||{};
+  var progress=[p.current_date, p.total?"已完成 "+(p.completed||0)+" / "+p.total+" 天":""].filter(Boolean).join(" · ");
+  top.classList.toggle("running",running);
+  top.disabled=log.disabled=stopping;
+  $("batchLabel").textContent=stopping?"停止中…":running?"停止":"生成";
+  top.title=running?[stopping?"正在停止":"停止生成",progress].filter(Boolean).join(" · "):generateTitle;
+  log.style.display=running?"":"none";
+  log.textContent=stopping?"正在停止…":"停止任务";
+  if($("btnFetchThis")) $("btnFetchThis").disabled=running;
+  $("stopProgress").textContent=progress;
+  if((!running || stopping) && $("stopDialog").open) $("stopDialog").close();
 }
-
-function syncStopBtn(j){
-  var btn=$("btnStopJob");
-  if(!btn) return;
-  if(j && j.running){
-    btn.style.display="";
-    btn.disabled=!!j.cancelling;
-    btn.textContent=j.cancelling?"正在停止…":"停止任务";
-  }else{
-    btn.style.display="none";
-    btn.disabled=false;
-    btn.textContent="停止任务";
-  }
+function askStop(){
+  if(job.running && !job.cancelling && !stopPending) $("stopDialog").showModal();
 }
-if($("btnStopJob")){
-  $("btnStopJob").addEventListener("click",function(){
-    var btn=$("btnStopJob");
-    btn.disabled=true;
-    btn.textContent="正在停止…";
-    api("./api/job/cancel",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"})
-      .then(function(){ toast("已发送停止指令，当前条收尾后停止"); })
-      .catch(function(e){ toast("停止失败："+e.message); btn.disabled=false; btn.textContent="停止任务"; });
-  });
-}
+$("btnStopJob").addEventListener("click",askStop);
+$("confirmStop").addEventListener("click",function(){
+  if(!job.running || job.cancelling || stopPending) return;
+  stopPending=true;
+  setBusy(job);
+  api("./api/job/cancel",{method:"POST",headers:{"Content-Type":"application/json"},body:"{}"})
+    .then(function(r){
+      if(r.cancelling && job.running) job.cancelling=true;
+      toast(r.cancelling?"已发送停止指令，当前条收尾后停止":"任务已结束");
+    })
+    .catch(function(e){toast("停止失败："+e.message);})
+    .finally(function(){stopPending=false;setBusy(job);});
+});
 
 var jobPolling=false;
 function pollJob(loop){
@@ -1850,27 +1845,21 @@ function pollJob(loop){
   jobPolling=true;
   function tick(){
     api("./api/job").then(function(j){
-      var logs=j.logs||[], p=j.progress||{}, result=j.last_result;
-      $("logBox").textContent=logs.join("\n");
-      if(j.running || (result && !result.ok)) $("logWrap").style.display="block";
-      setBusy(j.running);
-      syncStopBtn(j);
+      var logs=j.logs||[], result=j.last_result, box=$("logBox");
+      box.textContent=logs.length?logs.join("\n"):"还没有日志。点顶部「生成」开始任务。";
+      if(scrollLogs){box.scrollTop=box.scrollHeight;scrollLogs=false;}
+      setBusy(j);
       if(j.schedule) renderScheduleStatus({schedule:j.schedule});
       if(j.vision_env) renderVisionEnv(j.vision_env);
       if(j.running){
         loop=true;
-        $("jobBar").textContent="任务运行中："+(p.completed||0)+" / "+(p.total||0)+" 天"+(p.current_date?" · "+p.current_date:"");
         setTimeout(tick,1200);
         return;
       }
       jobPolling=false;
-      if(result){
-        var outcomes=result.outcomes||[], good=outcomes.filter(function(o){return o.ok;}).length;
-        $("jobBar").textContent=(result.ok?"已完成":"未全部成功")+"：成功 "+good+" 天 / 失败 "+(outcomes.length-good)+" 天"+(result.error?" · "+result.error:"");
-      }else $("jobBar").textContent="";
       if(loop){loadState();loadLlmUsage();toast(result && result.ok?"已完成":"任务已结束，请查看结果");}
     }).catch(function(){
-      if(loop){$("jobBar").textContent="暂时无法读取任务状态，正在重试…";setTimeout(tick,2000);}
+      if(loop){$("btnBatch").title="暂时无法读取任务状态，正在重试…";setTimeout(tick,2000);}
       else jobPolling=false;
     });
   }
@@ -1984,23 +1973,11 @@ function loadLlmUsage(){
 if($("btnRefreshUsage")) $("btnRefreshUsage").addEventListener("click",loadLlmUsage);
 
 /* 进入「日志」页时补一次当前日志，并滚到末尾 */
+var scrollLogs=false;
 function refreshLogs(){
   loadLlmUsage();
-  api("./api/job").then(function(j){
-    var box=$("logBox");
-    var lines=j.logs||[];
-    box.textContent=lines.length?lines.join("\n")
-      :"还没有日志。点右上角「生成」跑一次任务，过程会显示在这里。";
-    box.scrollTop=box.scrollHeight;
-    syncStopBtn(j);
-    var p=j.progress||{}, result=j.last_result;
-    if(j.running){
-      $("jobBar").textContent="任务运行中："+(p.completed||0)+" / "+(p.total||0)+" 天"+(p.current_date?" · "+p.current_date:"");
-    }else if(result){
-      var outs=result.outcomes||[], good=outs.filter(function(o){return o.ok;}).length;
-      $("jobBar").textContent=(result.ok?"已完成":"未全部成功")+"：成功 "+good+" 天 / 失败 "+(outs.length-good)+" 天";
-    }
-  }).catch(function(){});
+  scrollLogs=true;
+  pollJob();
 }
 /* ---------------- 自绘日期区间日历 ----------------
    语义：只保留「最近两次点击」——
@@ -2334,6 +2311,7 @@ function shiftDay(day,delta){
   return new Date(Date.parse(day)+delta*86400000).toISOString().slice(0,10);
 }
 function openBatch(date){
+  if(job.running) return;
   var base=date||currentDate()||S.today;
   if(!base || !(S.today) || base>S.today){toast("暂未取得可用日期，请刷新后重试");return;}
   RP.clicks=[base];
@@ -2342,7 +2320,10 @@ function openBatch(date){
   $("batchModal").classList.add("on");
   rpOpen();
 }
-$("btnBatch").addEventListener("click",function(e){e.stopPropagation();openBatch();});
+$("btnBatch").addEventListener("click",function(e){
+  e.stopPropagation();
+  if(job.running) askStop(); else openBatch();
+});
 document.addEventListener("click",function(e){
   if(e.target.closest("#btnFetchThis")){e.stopImmediatePropagation();openBatch();}
 },true);
@@ -2393,9 +2374,10 @@ $("btnBatchStart").addEventListener("click",function(){
     body:JSON.stringify({from:from,to:to,ingest:true,summarize:true,force:force})})
     .then(function(r){
       $("batchModal").classList.remove("on");
+      setBusy({running:true,progress:{total:r.dates.length,current_date:r.dates[0]}});
+      pollJob(true);
       switchView("logs");
       toast("任务已开始（"+r.dates.length+" 天）"+((r.skipped_future||[]).length?"；已跳过未来日期："+r.skipped_future.join("、"):""));
-      pollJob(true);
     })
     .catch(function(e){ $("batchHint").textContent="启动失败："+e.message; })
     .finally(function(){ $("btnBatchStart").disabled=false; });

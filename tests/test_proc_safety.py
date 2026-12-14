@@ -315,7 +315,13 @@ async def test_audio_fetcher_cancellation_cleans_up(temp_out, fake_exec):
     fake_exec(proc)
     fetcher = pl.AudioFetcher("fake-tool {bvid} {out}", timeout=60)
     task = asyncio.ensure_future(fetcher.fetch("BV1test0003"))
-    await asyncio.sleep(0.05)
+    # 等它真正挂到 communicate() 上再取消；0.05s 在整包并发跑时偶发来不及
+    for _ in range(50):
+        if proc.returncode is None:
+            await asyncio.sleep(0.02)
+        else:
+            break
+    await asyncio.sleep(0.1)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task

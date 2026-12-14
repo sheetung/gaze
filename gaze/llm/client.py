@@ -33,6 +33,10 @@ class LLMError(RuntimeError):
 
 
 MAX_RETRY_AFTER_SEC = 60.0
+# 上游连续失败到这个次数就熔断：宁可当天只出统计版，也不要把 19 条视频
+# 各重试 4 次、每条等十几秒地磨下去。
+BREAKER_THRESHOLD = 4
+BREAKER_COOLDOWN_SEC = 180.0
 
 
 def parse_retry_after(value: str | None) -> float | None:
@@ -155,6 +159,11 @@ class LLMClient:
     ):
         self.settings = settings
         self.usage = Usage()
+        # 熔断状态：连续上游失败计数 + 冷却截止时间
+        self._fail_streak = 0
+        self._breaker_until = 0.0
+        self._breaker_reason = ""
+        self._breaker_announced = False
         self._sem = asyncio.Semaphore(max(1, max_concurrency))
         self._client = client
         self._own_client = client is None
@@ -197,6 +206,35 @@ class LLMClient:
             raise RuntimeError("LLMClient 未初始化，请使用 async with")
         return self._client
 
+    # ---------------- 上游熔断 ----------
+    @property
+    def upstream_blocked(self) -> bool:
+        """上游是否处于熔断冷却期（调用会立刻失败，不产生等待）。"""
+        return time.monotonic() < self._breaker_until
+
+    @property
+    def upstream_reason(self) -> str:
+        return self._breaker_reason
+
+    def _note_upstream_ok(self) -> None:
+        if self._fail_streak or self._breaker_announced:
+            self._emit_event("  · 上游模型服务已恢复")
+        self._fail_streak = 0
+        self._breaker_until = 0.0
+        self._breaker_reason = ""
+        self._breaker_announced = False
+
+    def _note_upstream_failure(self, reason: str) -> None:
+        self._fail_streak += 1
+        if self._fail_streak >= BREAKER_THRESHOLD and not self._breaker_announced:
+            self._breaker_until = time.monotonic() + BREAKER_COOLDOWN_SEC
+            self._breaker_reason = reason
+            self._breaker_announced = True
+            self._emit_event(
+                f"  · 上游模型服务连续 {self._fail_streak} 次失败（{reason}），"
+                f"暂停调用 {int(BREAKER_COOLDOWN_SEC)} 秒，剩余视频先生成统计版日报…"
+            )
+
     async def chat(
         self,
         messages: list[dict[str, Any]],
@@ -209,6 +247,11 @@ class LLMClient:
     ) -> LLMResponse:
         if not self.settings.api_key:
             raise LLMError("未配置 API Key")
+        if self.upstream_blocked:
+            raise LLMError(
+                f"上游模型服务暂时不可用（{self.upstream_reason or '连续失败'}），"
+                "已暂停调用，稍后会自动恢复"
+            )
         payload: dict[str, Any] = {
             "model": model or self.settings.item_model,
             "messages": messages,
@@ -235,14 +278,18 @@ class LLMClient:
                         f"{self.settings.base_url}/chat/completions", json=payload
                     )
                 except httpx.HTTPError as exc:
+                    self._note_upstream_failure(f"网络 {type(exc).__name__}")
+                    limit = 2 if self._fail_streak >= 2 else retries
                     delay = min(30.0, 2 ** attempt) + random.uniform(0, 0.8)
                     last_error = LLMError(f"网络错误：{exc}")
                     retries_used += 1
                     self._emit_event(
-                        f"  · 模型网络异常（{type(exc).__name__}），等待 {delay:.1f}s 后第 {attempt + 1}/{retries} 次重试…"
+                        f"  · 模型网络异常（{type(exc).__name__}），等待 {delay:.1f}s 后第 {attempt + 1}/{limit} 次重试…"
                     )
                     await asyncio.sleep(delay)
                     attempt += 1
+                    if attempt >= limit:
+                        break
                     continue
 
                 if resp.status_code == 400 and json_mode and not downgrade_attempted \
@@ -258,21 +305,27 @@ class LLMClient:
 
                 if resp.status_code == 429 or resp.status_code >= 500:
                     retry_after = parse_retry_after(resp.headers.get("retry-after"))
+                    if resp.status_code >= 500:
+                        self._note_upstream_failure(f"HTTP {resp.status_code}")
+                    limit = 2 if (resp.status_code >= 500 and self._fail_streak >= 2) else retries
                     delay = (
                         retry_after
                         if retry_after is not None
-                        else min(45.0, 2 ** attempt) + random.uniform(0, 1.0)
+                        else min(20.0 if resp.status_code >= 500 else 45.0,
+                                 2 ** attempt) + random.uniform(0, 1.0)
                     )
                     retries_used += 1
                     kind = "触发限流" if resp.status_code == 429 else "上游服务异常"
                     self._emit_event(
-                        f"  · {kind}（HTTP {resp.status_code}），等待 {delay:.1f}s 后第 {attempt + 1}/{retries} 次重试…"
+                        f"  · {kind}（HTTP {resp.status_code}），等待 {delay:.1f}s 后第 {attempt + 1}/{limit} 次重试…"
                     )
                     await asyncio.sleep(delay)
                     last_error = LLMError(
                         f"上游限流/错误 HTTP {resp.status_code}: {resp.text[:200]}"
                     )
                     attempt += 1
+                    if attempt >= limit:
+                        break
                     continue
 
                 if resp.status_code >= 400:
@@ -293,6 +346,7 @@ class LLMClient:
                     prompt_tokens=int(usage_raw.get("prompt_tokens") or 0),
                     completion_tokens=int(usage_raw.get("completion_tokens") or 0),
                 )
+                self._note_upstream_ok()
                 self.usage.add(usage)
                 duration_ms = int((time.monotonic() - started) * 1000)
                 self._emit_usage({

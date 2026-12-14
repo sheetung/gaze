@@ -40,7 +40,7 @@ from .fetch.bilibili import (
     date_window,
     history_item_to_event,
 )
-from .llm.client import LLMClient
+from .llm.client import LLMClient, LLMError
 from .render.report import build_bundle, save_report
 from .store import Store, WatchEvent
 from .summarize.video import VideoResult, VideoSummarizer
@@ -117,7 +117,8 @@ def _is_fatal_llm_error(message: str) -> bool:
     text = str(message or "")
     return any(
         tok in text
-        for tok in ("HTTP 401", "HTTP 402", "HTTP 403", "未配置 API Key", "单日 token 预算上限")
+        for tok in ("HTTP 401", "HTTP 402", "HTTP 403", "未配置 API Key", "单日 token 预算上限",
+                    "上游模型服务暂时不可用")
     )
 
 
@@ -165,6 +166,9 @@ class DigestService:
         # 不要每条视频都刷一行“取帧失败”，那会让人以为是自己环境坏了。
         self._visual_blocked_reason: str | None = None
         self._visual_blocked_logged = False
+        # 视觉模型失败后，后续视频不再尝试画面采样（只记一次）
+        self._visual_model_failed = False
+        self._llm_skip_logged = False
 
     def _is_cancelled(self) -> bool:
         if self._cancel_check is None:
@@ -394,20 +398,25 @@ class DigestService:
                 self._log(f"  · 字幕：无可用字幕（{transcript.source}），降级标题+简介")
 
             visual = VisualResult()
-            if self._needs_visual(transcript):
+            if self._needs_visual(transcript) and not self._visual_model_failed:
                 self._log("  · 视觉：开始画面采样…")
-                visual = await run_visual_stage(
-                    llm=llm,
-                    settings=self.config.vision,
-                    bvid=ev.bvid,
-                    title=meta.get("title") or ev.title,
-                    up_name=meta.get("up_name") or ev.up_name,
-                    duration=meta.get("duration") or ev.duration or 0,
-                    transcript=transcript,
-                    watched_seconds=ev.watched_seconds,
-                    frame_fetcher=self.frame_fetcher,
-                    out_dir=self.config.cache_dir / "frames" / ev.bvid,
-                )
+                try:
+                    visual = await run_visual_stage(
+                        llm=llm,
+                        settings=self.config.vision,
+                        bvid=ev.bvid,
+                        title=meta.get("title") or ev.title,
+                        up_name=meta.get("up_name") or ev.up_name,
+                        duration=meta.get("duration") or ev.duration or 0,
+                        transcript=transcript,
+                        watched_seconds=ev.watched_seconds,
+                        frame_fetcher=self.frame_fetcher,
+                        out_dir=self.config.cache_dir / "frames" / ev.bvid,
+                    )
+                except LLMError as exc:
+                    self._visual_model_failed = True
+                    visual = VisualResult(skipped_reason=f"视觉模型调用失败：{exc}")
+                    self._log("  · 视觉：模型调用失败，后续视频跳过画面采样，只用字幕")
                 if visual.frames:
                     self._log(f"  · 视觉：采样完成 {len(visual.frames)} 帧")
                     self.store.save_frame_notes(
@@ -419,6 +428,13 @@ class DigestService:
                     self._log(f"  · 视觉：{visual.skipped_reason}")
             elif not self.config.vision.enabled:
                 visual.skipped_reason = "视觉通道已关闭"
+
+            # 熔断期：不再逐条磨下去，直接抛出让 worker 快速停止整个任务
+            if getattr(llm, "upstream_blocked", False):
+                raise LLMError(
+                    "上游模型服务暂时不可用（连续失败已暂停调用），"
+                    "已完成条目已保存；稍后点「生成」可继续补跑"
+                )
 
             vocab_candidates: dict[str, list[str]] | None = None
             if getattr(llm.settings, "api_key", ""):

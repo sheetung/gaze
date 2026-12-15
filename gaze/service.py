@@ -620,11 +620,13 @@ class DigestService:
                     result = await analyzer.analyze(
                         date=date, stats=stats, items=items,
                         model=self.config.llm.digest_model,
+                        max_tokens=self.config.llm.max_tokens,
                     )
                 usage = llm.usage.as_dict()
             self._log(
-                f"今日概览完成（合计 {count(usage.get('total_tokens'))} tokens）"
-                if not result.error else "今日概览部分失败", "概览", "WARN" if result.error else "INFO",
+                ("今日概览完成" if not result.error else "今日概览未生成，已保留单条总结并使用本地统计")
+                + f"（本次概览合计 {count(result.token_usage.get('total_tokens'))} tokens）",
+                "概览", "WARN" if result.error else "INFO",
             )
             analysis = {
                 "overview_md": result.overview_md,

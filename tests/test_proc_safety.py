@@ -571,6 +571,8 @@ async def test_run_visual_stage_scales_images(tmp_path: Path):
 
     fetcher = LocalFetcher()
     llm = RecordingLLM()
+    # 由测试取帧器决定时间，模拟模型按图片顺序返回描述。
+    llm.payload['segments'][0].pop('ts')
     result = await sp.run_visual_stage(
         llm=llm, settings=_vision_settings(frame_long_edge=360, max_frames=2),
         bvid="BV1test0003", title="t", up_name="u", duration=600,

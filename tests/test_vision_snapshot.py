@@ -7,12 +7,15 @@
 import asyncio
 import io
 import pathlib
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from PIL import Image
 
 from gaze.config import BilibiliSettings, load_config
+from gaze.vision.selection import candidate_groups, content_box
+from gaze.vision.sampler import Transcript, run_visual_stage
 from gaze.vision.snapshot import (
     NO_SNAPSHOT_CODES,
     BilibiliSnapshotFetcher,
@@ -56,6 +59,76 @@ def test_nearest_position_picks_closest_index():
     assert s.nearest_position(7) == 1
     assert s.nearest_position(13) == 3   # |13-10|=3 > |13-15|=2
     assert s.nearest_position(999) == 4
+
+
+def test_content_box_conservative_on_dark_or_asymmetric_frames():
+    im = Image.new('RGB', (100, 70), 'black')
+    assert content_box(im) == (0, 0, 100, 70)
+    im.paste('white', (0, 8, 100, 62))
+    assert content_box(im) == (0, 8, 100, 62)
+    im.paste('white', (0, 0, 10, 10))
+    assert content_box(im) == (0, 0, 100, 70)
+
+
+def test_long_video_keeps_first_and_last_sprite_under_download_cap():
+    data = SnapshotSheet(('url',) * 100, tuple(range(10000)), (10, 10), TILE)
+    groups = candidate_groups(data, 12, 0)
+    assert len(groups) <= 24 and groups[0][0] == 0 and groups[99][-1] == 9999
+
+
+@pytest.mark.asyncio
+async def test_official_interval_uses_real_seconds_and_original_tile(tmp_path):
+    payload = videoshot_payload()
+    payload['data']['index'] = [0, 0, 'bad', 11, 18, 21, 29, 37, 42, 43]
+    config = tmp_path / 'settings.toml'
+    config.write_text('[vision]\n', encoding='utf8')
+    settings = load_config(config).vision
+    settings.scene_detect = settings.deduplicate = False
+    settings.min_interval_sec = 10
+    async with make_client(payload) as client:
+        fetcher = BilibiliSnapshotFetcher(bili(), tmp_path, client=client)
+        paths = await fetcher.sample_previews('BV1demo0001', settings, tmp_path)
+        assert list(paths) == [0, 11, 21, 37]
+        with Image.open(paths[11]) as img:
+            assert abs(img.getpixel((20, 10))[0] - 130) < 12
+
+
+@pytest.mark.asyncio
+async def test_smart_crops_deduplicates_and_aligns_model_segments(tmp_path):
+    image = Image.new('RGB', (200, 40), 'black')
+    for i, level in enumerate([110, 112, 225, 110, 220]):
+        image.paste((level,) * 3, (i * 40 + 10, 0, i * 40 + 30, 20))
+    data = io.BytesIO()
+    image.save(data, format='PNG')
+    config = tmp_path / 'settings.toml'
+    config.write_text('[vision]\n', encoding='utf8')
+    settings = load_config(config).vision
+    settings.min_interval_sec = 500
+    settings.frames_per_request = 2
+    settings.max_frames = 4
+    calls = []
+
+    async def chat(messages, **kwargs):
+        calls.append(messages)
+        return {'segments': [{'ts': t, 'visual': '图'} for t in ('00:10','00:10','00:55','00:00')]}, None
+
+    async with make_client(videoshot_payload(), data.getvalue()) as client:
+        fetcher = BilibiliSnapshotFetcher(bili(), tmp_path, client=client)
+        result = await run_visual_stage(llm=SimpleNamespace(has_vision=True, chat_json=chat,
+                                        settings=SimpleNamespace(vision_model='test')),
+            settings=settings, bvid='BV1demo0001', title='', up_name='', duration=25,
+            transcript=Transcript('BV1demo0001', 'none', ''), watched_seconds=25,
+            frame_fetcher=fetcher, out_dir=tmp_path / 'smart')
+        assert [note.ts for note in result.frames] == [0, 10]
+        assert len(calls) == 1 and len(calls[0][-1]['content']) == 3
+        for path in (tmp_path / 'smart').glob('*.jpg'):
+            with Image.open(path) as im:
+                assert im.size == (20, 20)
+        settings.deduplicate = settings.crop_black_bars = False
+        paths = await fetcher.sample_previews('BV1demo0001', settings, tmp_path / 'raw')
+        assert len(paths) == 4
+        with Image.open(next(iter(paths.values()))) as im:
+            assert im.size == TILE
 
 
 def test_locate_maps_position_to_sheet_and_cell():

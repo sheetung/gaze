@@ -1,14 +1,17 @@
 """Regression tests for daily analysis reuse and exported watch statistics."""
 
+import json
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
+import httpx
 import pytest
 
 from gaze.config import load_config
-from gaze.llm.client import Usage
+from gaze.llm.client import LLMClient, Usage
 from gaze.service import DigestService
 from gaze.store import Store, WatchEvent
 
@@ -50,6 +53,41 @@ def service(tmp_path, monkeypatch):
         store.upsert_events([EVENT])
         store.save_video_digest(EVENT.bvid, {"status": "done", "one_liner": "旧要点"})
         yield DigestService(cfg, store=store, bili=object(), llm=FakeLLM())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('limit', [2048, 4096])
+async def test_overview_truncation_retry_and_cache(service, limit):
+    requests, logs = [], []
+    service.bili = SimpleNamespace(stop_requested=False)
+    service.config.llm.max_tokens = limit
+
+    def handle(request):
+        requests.append(json.loads(request.content))
+        content = ['{"overview_md":"incomplete', '{"overview_md":"incomplete',
+                   '{"overview_md":"  "}', '{"overview_md":"精简概览"}'][len(requests)-1]
+        return httpx.Response(200, json={
+            'choices': [{'finish_reason': 'length' if len(requests) <= 2 else 'stop',
+                         'message': {'content': content}}],
+            'usage': {'prompt_tokens': 125, 'completion_tokens': limit if len(requests) <= 2 else 70},
+        })
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http:
+        service._llm = LLMClient(service.config.llm, client=http, on_event=logs.append)
+        first = await service.build_report(DATE)
+        assert '本地统计' in first['analysis']['overview_md']
+        assert service.store.get_daily_digest(DATE)['status'] == 'partial'
+        assert len(requests) == 2 and any('JSON 重试失败' in msg for msg in logs)
+        assert (await service.process_day(DATE)).skipped == 1
+        second = await service.build_report(DATE)
+        assert second['analysis']['overview_md'] == '精简概览'
+        assert service.store.get_daily_digest(DATE)['status'] == 'done'
+        assert (await service.build_report(DATE))['analysis'] == second['analysis']
+        assert len(requests) == 4 and any('JSON 缺少必要正文' in msg for msg in logs)
+        assert all(p['max_tokens'] == limit and p['model'] == 'test-digest' for p in requests)
+        normal, brief = [p['messages'][-1]['content'] for p in requests[:2]]
+        assert '500-700' in normal and '500-700' not in brief
+        assert '旧要点' in brief and 'incomplete' not in brief and len(brief) < len(normal)
 
 
 @pytest.mark.asyncio

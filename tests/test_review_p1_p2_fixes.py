@@ -570,7 +570,7 @@ def test_vision_default_max_frames_when_absent(tmp_path: Path):
     cfg_file = tmp_path / "config.toml"
     cfg_file.write_text("[vision]\nenabled = true\n", encoding="utf-8")
     cfg = load_config(cfg_file)
-    assert cfg.vision.max_frames == 20
+    assert cfg.vision.max_frames == 80
 
 
 def test_llm_max_daily_tokens_config_default_and_override():

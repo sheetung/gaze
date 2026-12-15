@@ -862,9 +862,13 @@ def _config_payload(cfg: Config) -> dict[str, Any]:
         },
         "vision": {
             "enabled": cfg.vision.enabled,
+            "sampling_profile": cfg.vision.sampling_profile,
             "max_frames": cfg.vision.max_frames,
             "min_interval_sec": cfg.vision.min_interval_sec,
             "scene_detect": cfg.vision.scene_detect,
+            "frames_per_request": cfg.vision.frames_per_request,
+            "deduplicate": cfg.vision.deduplicate,
+            "crop_black_bars": cfg.vision.crop_black_bars,
             "frame_long_edge": cfg.vision.frame_long_edge,
         },
         "digest": {
@@ -1047,14 +1051,20 @@ def _apply_settings(body: dict[str, Any], current: Config) -> dict[str, Any]:
         put("llm", "temperature", float(llm["temperature"]))
 
     vision = body.get("vision") or {}
-    if "enabled" in vision:
-        put("vision", "enabled", bool(vision["enabled"]))
+    if "sampling_profile" in vision:
+        profile = vision["sampling_profile"]
+        if profile not in ("economy", "balanced", "detailed", "custom"):
+            raise ConfigError("请选择有效的采样精度")
+        put("vision", "sampling_profile", profile)
+    for key in ("enabled", "scene_detect", "deduplicate", "crop_black_bars"):
+        if key in vision:
+            put("vision", key, bool(vision[key]))
     if vision.get("max_frames") is not None:
         put("vision", "max_frames", max(1, min(2000, int(vision["max_frames"]))))
     if vision.get("min_interval_sec") is not None:
         put("vision", "min_interval_sec", max(1, int(vision["min_interval_sec"])))
-    if "scene_detect" in vision:
-        put("vision", "scene_detect", bool(vision["scene_detect"]))
+    if vision.get("frames_per_request") is not None:
+        put("vision", "frames_per_request", max(1, min(128, int(vision["frames_per_request"]))))
     if vision.get("frame_long_edge") is not None:
         put("vision", "frame_long_edge", max(256, int(vision["frame_long_edge"])))
 

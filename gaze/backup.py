@@ -88,6 +88,8 @@ _FIELDS = {
         "cloud": {"base_url": _URL, "api_key": _SECRET, "model": str, "chunk_sec": int},
     }},
     "vision": {"enabled": bool, "max_frames": int, "min_interval_sec": int,
+               "sampling_profile": ("economy", "balanced", "detailed", "custom"),
+               "deduplicate": bool, "crop_black_bars": bool,
                "scene_detect": bool, "frame_long_edge": int, "frames_per_request": int,
                "run_when_transcript_chars_below": int,
                "run_when_subtitle_coverage_below": _NUM},

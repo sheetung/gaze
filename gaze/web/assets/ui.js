@@ -1309,6 +1309,55 @@ function loadDigest(date){
 }
 
 /* ---------------- 设置 ---------------- */
+var visionProfiles={
+  economy:{cap:32,hour:24,text:"节省 · 少取画面，降低用量"},
+  balanced:{cap:80,hour:48,text:"均衡 · 长视频分段选图，字幕越充分，取图越少"},
+  detailed:{cap:120,hour:72,text:"详细 · 采样更密集，费用可能更高"},
+  custom:{text:"自定义 · 直接使用你的上限，不按时长和字幕缩减预算。上限越高，费用可能越高"}
+};
+function syncVisionControls(){
+  var interval=$("visionMode").value==="interval";
+  var profile=visionProfiles[$("samplingProfile").value];
+  var cap=$("maxFrames").valueAsNumber;
+  $("visionIntervalRow").hidden=!interval;
+  $("minIntervalSec").disabled=!interval;
+  $("visionSmartHint").hidden=interval;
+  $("samplingProfile").disabled=interval;
+  var description=interval?"按间隔采样 · 精度档位不生效。间隔越短，费用可能越高":profile.text;
+  var valid=$("maxFrames").checkValidity();
+  var hint=description+"。"+(valid?"每个视频最多 "+cap+" 张。":"请在高级设置中填写有效上限。");
+  var batch=$("framesPerRequest").valueAsNumber;
+  if(valid && !interval && profile.hour && batch>0 && $("framesPerRequest").checkValidity()){
+    var frames=Math.min(cap,profile.hour);
+    hint+="以 1 小时无字幕视频为例，最多选 "+frames+" 张，分 "+Math.ceil(frames/batch)+" 批。";
+  }
+  $("visionProfileHint").textContent=hint;
+  $("resetVisionCap").hidden=interval || !profile.cap || cap===profile.cap;
+  $("resetVisionCap").textContent=profile.cap?"使用档位默认上限（"+profile.cap+" 张）":"";
+  $("visionModelHint").hidden=!$("visionEnabled").checked || !!$("visionModel").value.trim();
+  $("visionEnvHint").hidden=!$("visionEnabled").checked;
+}
+function applyVisionProfile(){
+  var profile=visionProfiles[$("samplingProfile").value];
+  if(profile.cap) $("maxFrames").value=profile.cap;
+  else $("visionAdvanced").open=true;
+  syncVisionControls();
+}
+$("samplingProfile").addEventListener("change",applyVisionProfile);
+$("resetVisionCap").addEventListener("click",applyVisionProfile);
+$("maxFrames").addEventListener("input",syncVisionControls);
+$("framesPerRequest").addEventListener("input",syncVisionControls);
+["visionMode","visionEnabled","visionModel"].forEach(function(id){
+  $(id).addEventListener("change",syncVisionControls);
+});
+$("goVisionModel").addEventListener("click",function(event){
+  // 避免入口按钮冒泡到弹层外部点击处理器，刚打开就被关闭。
+  event.stopPropagation();
+  document.querySelector('#setTabs [data-stab="basic"]').click();
+  $("visionModel").scrollIntoView({block:"center"});
+  $("visionModel").focus();
+  $("visionModel").click();
+});
 function fillSettings(c){
   $("sessdataHint").textContent=c.bilibili.sessdata.configured
     ? "已配置（末 4 位 "+c.bilibili.sessdata.tail+"），留空不修改":"未配置";
@@ -1323,7 +1372,14 @@ function fillSettings(c){
   $("visionModel").value=c.llm.vision_model||"";
   $("temperature").value=c.llm.temperature;
   $("visionEnabled").checked=!!c.vision.enabled;
-  $("sceneDetect").checked=c.vision.scene_detect!==false;
+  $("visionMode").value=c.vision.scene_detect===false?"interval":"smart";
+  $("samplingProfile").value=c.vision.sampling_profile||"balanced";
+  $("maxFrames").value=c.vision.max_frames||80;
+  $("framesPerRequest").value=c.vision.frames_per_request||4;
+  $("minIntervalSec").value=c.vision.min_interval_sec||15;
+  $("deduplicate").checked=c.vision.deduplicate!==false;
+  $("cropBlackBars").checked=c.vision.crop_black_bars!==false;
+  syncVisionControls();
   $("skipUnderSec").value=c.digest.skip_under_sec!=null?c.digest.skip_under_sec:15;
   $("skipWatchedUnderSec").value=c.digest.skip_watched_under_sec!=null?c.digest.skip_watched_under_sec:0;
   $("maxVideos").value=c.digest.max_videos_per_day;
@@ -1411,6 +1467,15 @@ function fillSettings(c){
   })();
 }
 function saveSettings(){
+  var invalid=["maxFrames","framesPerRequest","minIntervalSec"].find(function(id){
+    return !$(id).disabled && !$(id).checkValidity();
+  });
+  if(invalid){
+    document.querySelector('#setTabs [data-stab="digest"]').click();
+    $("visionAdvanced").open=true;
+    $(invalid).reportValidity();
+    return;
+  }
   var body={
     bilibili:{sessdata:$("sessdata").value,bili_jct:$("bilijct").value,
       request_interval:parseFloat($("reqInterval").value)||1.2,risk_policy:$("riskPolicy").value},
@@ -1418,7 +1483,13 @@ function saveSettings(){
       item_model:$("itemModel").value.trim(),digest_model:$("digestModel").value.trim(),
       vision_model:$("visionModel").value.trim(),temperature:parseFloat($("temperature").value)},
     vision:{enabled:$("visionEnabled").checked,
-      scene_detect:$("sceneDetect").checked},
+      sampling_profile:$("samplingProfile").value,
+      scene_detect:$("visionMode").value==="smart",
+      max_frames:$("maxFrames").valueAsNumber,
+      frames_per_request:$("framesPerRequest").valueAsNumber,
+      min_interval_sec:$("minIntervalSec").disabled?undefined:$("minIntervalSec").valueAsNumber,
+      deduplicate:$("deduplicate").checked,
+      crop_black_bars:$("cropBlackBars").checked},
     digest:{max_videos_per_day:parseInt($("maxVideos").value,10)||60,
       skip_under_sec:Math.max(0,parseInt($("skipUnderSec").value,10)||0),
       skip_watched_under_sec:Math.max(0,parseInt($("skipWatchedUnderSec").value,10)||0)},
@@ -1500,7 +1571,7 @@ function renderVisionEnv(info){
   var el=$("visionEnvHint");
   if(!el) return;
   info=info||{};
-  if(!info.enabled){ el.textContent="画面采样已关闭"; return; }
+  if(!info.enabled){ el.textContent="保存后检查官方预览图是否可用"; return; }
   if(info.ready){ el.textContent="官方预览图 · 可用"; return; }
   el.textContent="官方预览图 · 不可用"+(info.reason?"："+info.reason:"");
 }

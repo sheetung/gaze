@@ -43,10 +43,22 @@ OVERVIEW_PROMPT = """下面是用户 {date} 当天的 B站观看数据与每个�
 }}
 
 要求：
-- themes 3-6 个，必须基于明细里的真实内容，不要把互不相关的硬凑成一类；
+- themes 最多 4 个，每个最多引用 2 个短标题，必须基于明细，不要强行归类；
+- insights 最多 3 条，每条不超过 40 字，ads_note 不超过 60 字；
 - highlights 最多 3 个，没有值得一提的就给空数组；
 - 不要罗列每条视频的简介，那是明细的活；你要做的是“跨视频的归纳”。
 """
+
+OVERVIEW_RETRY = """请根据 {date} 的客观统计和视频简述写一份精简日报。
+客观统计：{stats_json}
+视频简述（标题、依据、内容）：
+{items}
+
+只返回一个紧凑的 JSON 对象，不要代码围栏或额外解释。
+必填 overview_md，用 120 至 200 字归纳主要内容、时间分配和一条建议。无充分依据时说明局限。
+themes、insights、highlights 各至多 1 项，没有依据可填 []。每个列表内的文字字段最多 25 字。
+示例结构：{{"overview_md":"当日概览正文","themes":[{{"name":"主题","items":["短标题"],"insight":"收获"}}],"insights":[{{"type":"提醒","text":"提醒内容"}}],"highlights":[{{"title":"短标题","why":"理由"}}],"ads_note":""}}"""
+
 
 @dataclass
 class DayStats:
@@ -292,6 +304,7 @@ class DailyAnalyzer:
         stats: DayStats,
         items: list[dict[str, Any]],
         model: str | None = None,
+        max_tokens: int | None = None,
     ) -> DailyAnalysis:
         before = self.llm.usage.total
         result = DailyAnalysis()
@@ -300,17 +313,22 @@ class DailyAnalyzer:
             return result
 
         try:
+            stats_json = json.dumps(stats.as_dict(), ensure_ascii=False, separators=(',', ':'))
+            brief = '\n'.join(f"{idx}. {item['title'][:60]}｜{item['evidence']}｜{item['one_liner'][:80]}"
+                              for idx, item in enumerate(items, 1))
             data, _ = await self.llm.chat_json(
                 [
                     {"role": "system", "content": OVERVIEW_SYSTEM},
                     {"role": "user", "content": OVERVIEW_PROMPT.format(
                         date=date,
-                        stats_json=json.dumps(stats.as_dict(), ensure_ascii=False, indent=2),
+                        stats_json=stats_json,
                         items=_compact_items(items),
                     )},
                 ],
                 model=model,
-                max_tokens=3000,
+                max_tokens=max_tokens,
+                required_text='overview_md',
+                repair_prompt=OVERVIEW_RETRY.format(date=date, stats_json=stats_json, items=brief),
             )
             if isinstance(data, dict):
                 result.overview_md = str(data.get("overview_md") or "")

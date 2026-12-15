@@ -240,17 +240,54 @@
 
           <div class="set-sec">
             <h2>画面采样</h2>
-            <div class="desc">用 B 站官方预览图理解画面（约每 5 秒一帧），不需要下载视频。</div>
-            <div class="fields">
+            <div class="desc">用 B 站官方预览图理解画面，不需要下载视频。</div>
+            <div class="fields" id="visionSettings">
               <div class="f-row2">
                 <div class="f"><label>启用画面采样</label><div class="ctl">
-                  <label class="switch"><input type="checkbox" id="visionEnabled"><span class="track"></span><span>正文不足时抽帧理解</span></label></div></div>
-                <div class="f"><label>场景切换检测</label><div class="ctl">
-                  <label class="switch"><input type="checkbox" id="sceneDetect">
-                    <span class="track"></span><span>优先抽画面变化的那一刻（推荐）</span></label>
-                  <div class="hint">预览图为均匀取样</div></div></div>
+                  <label class="switch"><input type="checkbox" id="visionEnabled"><span class="track"></span><span>字幕不足时分析画面</span></label></div></div>
+                <div class="f"><label for="samplingProfile">采样精度</label><div class="ctl">
+                  <select id="samplingProfile" aria-describedby="visionProfileHint">
+                    <option value="economy">节省</option>
+                    <option value="balanced" selected>均衡（推荐）</option>
+                    <option value="detailed">详细</option>
+                    <option value="custom">自定义</option>
+                  </select></div></div>
               </div>
-              <div class="hint">帧数、去重间隔与分辨率由应用预设，无需填写。</div>
+              <div class="vision-summary">
+                <span id="visionProfileHint" role="status"></span>
+                <button type="button" class="vision-link" id="resetVisionCap" hidden></button>
+                <div id="visionModelHint" hidden>还需配置支持图像的多模态模型。<button type="button" class="vision-link" id="goVisionModel">去基础配置选择</button></div>
+              </div>
+              <details id="visionAdvanced">
+                <summary>高级设置</summary>
+                <div class="f-row2">
+                <div class="f"><label for="visionMode">采样方式</label><div class="ctl">
+                  <select id="visionMode">
+                    <option value="smart">智能采样（推荐）</option>
+                    <option value="interval">按间隔采样</option>
+                  </select>
+                  <div class="hint" id="visionSmartHint">优先选取变化明显的画面，兼顾全片覆盖。</div>
+                  <div id="visionIntervalRow" hidden>
+                    <label for="minIntervalSec">最小采样间隔（秒）</label>
+                    <input type="number" id="minIntervalSec" min="1" max="86400" required disabled>
+                    <div class="hint">官方预览图通常约 5 秒一张。</div>
+                  </div></div></div>
+                <div class="f"><label for="maxFrames">单视频最大帧数</label><div class="ctl">
+                  <input type="number" id="maxFrames" min="1" max="2000" required>
+                  <div class="hint">实际帧数可能更少。切换到预设档位会更新上限。</div></div></div>
+                </div>
+                <div class="f-row2">
+                <div class="f"><label for="framesPerRequest">每批帧数</label><div class="ctl">
+                  <input type="number" id="framesPerRequest" min="1" max="128" required>
+                  <div class="hint">请勿超过模型的单次图片数量限制。</div></div></div>
+                <div class="f">
+                  <label class="switch"><input type="checkbox" id="deduplicate">
+                    <span class="track"></span><span>相似画面去重</span></label>
+                  <label class="switch"><input type="checkbox" id="cropBlackBars">
+                    <span class="track"></span><span>自动裁剪黑边</span></label>
+                </div>
+                </div>
+              </details>
               <div class="hint" id="visionEnvHint" role="status"></div>
             </div>
           </div>

@@ -83,8 +83,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # ffmpeg 可执行文件；留空按 PATH 查找
         "ffmpeg": "",
         # 关键帧预算：整片总共抽多少张
-        "max_frames": 20,
-        # 两个候选点之间至少隔多久（防止同一画面重复抽）
+        "sampling_profile": "balanced",
+        "deduplicate": True,
+        "crop_black_bars": True,
+        # 仅按间隔采样时使用，智能模式由官方预览图的变化决定。
         "min_interval_sec": 15,
         "scene_detect": True,
         "frame_long_edge": 720,
@@ -258,6 +260,9 @@ class VisionSettings:
     video_dir: str = ""
     video_cmd: str = ""
     ffmpeg: str = ""
+    deduplicate: bool = True
+    crop_black_bars: bool = True
+    sampling_profile: str = 'balanced'
 
 
 @dataclass
@@ -477,15 +482,23 @@ def load_config(path: str | Path | None = None, *, overrides: Mapping[str, Any] 
     )
 
     v_raw = data["vision"]
-    # 直接尊重用户配置的 max_frames。此前在「没有 min_interval_sec」时会把
-    # max_frames 一律覆盖成 20，导致用户显式设置的 max_frames 根本不生效。
+    profile = str(v_raw.get('sampling_profile') or 'balanced')
+    defaults = {'economy': 32, 'balanced': 80, 'detailed': 120, 'custom': 12}
+    if profile not in defaults:
+        profile = 'balanced'
+    limit = defaults[profile]
+    if not _as_bool(v_raw.get('scene_detect'), True) or v_raw.get('video_dir') or v_raw.get('video_cmd'):
+        limit = 12  # 旧间隔与本地视频没有动态限额
     vision = VisionSettings(
         enabled=_as_bool(v_raw.get("enabled"), True),
-        max_frames=max(1, min(2000, _as_int(v_raw.get("max_frames"), 20))),
+        sampling_profile=profile,
+        max_frames=max(1, min(2000, _as_int(v_raw.get("max_frames"), limit))),
+        deduplicate=_as_bool(v_raw.get("deduplicate"), True),
+        crop_black_bars=_as_bool(v_raw.get("crop_black_bars"), True),
         min_interval_sec=max(1, _as_int(v_raw.get("min_interval_sec"), 15)),
         scene_detect=_as_bool(v_raw.get("scene_detect"), True),
         frame_long_edge=max(256, _as_int(v_raw.get("frame_long_edge"), 720)),
-        frames_per_request=max(1, _as_int(v_raw.get("frames_per_request"), 4)),
+        frames_per_request=max(1, min(128, _as_int(v_raw.get("frames_per_request"), 4))),
         run_when_transcript_chars_below=_as_int(v_raw.get("run_when_transcript_chars_below"), 1500),
         run_when_subtitle_coverage_below=_as_float(v_raw.get("run_when_subtitle_coverage_below"), 0.45),
         video_dir=str(v_raw.get("video_dir") or "").strip(),

@@ -23,7 +23,7 @@ from typing import Any
 
 import httpx
 
-from ..config import BilibiliSettings
+from ..config import BilibiliSettings, VisionSettings
 from ..progress import safe_error, visual_log
 from ..transcript.pipeline import require_bvid
 
@@ -58,6 +58,8 @@ class SnapshotSheet:
             return -1
         best, best_gap = 0, None
         for pos, second in enumerate(self.seconds):
+            if second < 0:
+                continue
             gap = abs(second - target)
             if best_gap is None or gap < best_gap:
                 best, best_gap = pos, gap
@@ -126,9 +128,13 @@ class BilibiliSnapshotFetcher:
         self._closed = True
         client = self._client
         self._client = None
-        if self._own_client and client is not None:
+        if self._own_client and client is not None and not client.is_closed:
             try:
-                asyncio.get_event_loop().run_until_complete(client.aclose())
+                loop = asyncio.get_event_loop()
+                if loop.is_running():
+                    loop.create_task(client.aclose())
+                elif not loop.is_closed():
+                    loop.run_until_complete(client.aclose())
             except Exception:
                 pass
 
@@ -182,11 +188,11 @@ class BilibiliSnapshotFetcher:
         for raw in data.get("index") or []:
             try:
                 seconds.append(int(float(raw)))
-            except (TypeError, ValueError):
-                continue
+            except (TypeError, ValueError, OverflowError):
+                seconds.append(-1)  # 保留雪碧图格子位置
         tile = (int(data.get("img_x_size") or 0), int(data.get("img_y_size") or 0))
         grid = (int(data.get("img_x_len") or 0), int(data.get("img_y_len") or 0))
-        if code in NO_SNAPSHOT_CODES or not images or not seconds or min(tile) <= 0 or min(grid) <= 0:
+        if code in NO_SNAPSHOT_CODES or not images or not any(s >= 0 for s in seconds) or min(tile) <= 0 or min(grid) <= 0:
             visual_log('官方预览图不可用，未取得有效画面索引', 'WARN')
             self.last_error = ("这条视频没有官方预览图"
                                + (f"（code {code}）" if code not in (0, None) else ""))
@@ -217,6 +223,56 @@ class BilibiliSnapshotFetcher:
                 reason = safe_error(exc)
         visual_log(f'下载预览图失败（{reason}）', 'WARN')
         return None
+
+    async def sample_previews(self, bvid: str, settings: VisionSettings, out_dir: Path,
+                              *, page: int = 1, duration: int = 0, has_text: bool = False,
+                              coverage: float = 0) -> dict[float, Path]:
+        """先比较缩略图，再按官方秒数输出选中的原始格子。"""
+        require_bvid(bvid, error_cls=ValueError)
+        if not self.available:
+            return {}
+        from .selection import candidate_groups, frame_budget, save_selected, scan, select
+
+        sheet = await self._sheet(bvid, page)
+        if not sheet:
+            return {}
+        duration = duration if duration > 0 else max(sheet.seconds)
+        budget, reason = frame_budget(settings, duration, has_text, coverage)
+        groups = candidate_groups(sheet, budget, 0 if settings.scene_detect else settings.min_interval_sec)
+        visual_log(f'{reason}，本片最多选 {budget} 帧，准备读取 {len(groups)} 张预览拼图')
+        sprites = {}
+        candidates = []
+        for key, positions in groups.items():
+            sprite = await self._sprite(bvid, page, key, sheet.images[key])
+            if sprite is None:
+                continue
+            try:
+                candidates.extend(await asyncio.to_thread(scan, sprite, sheet, positions, settings.crop_black_bars))
+                sprites[key] = sprite
+            except (OSError, ValueError) as exc:
+                visual_log(f'预览图读取失败（{safe_error(exc)}）', 'WARN')
+        chosen, removed = await asyncio.to_thread(select, candidates, budget, settings.scene_detect,
+                                                  settings.deduplicate, duration)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        frames = {}
+        by_sprite = {}
+        cropped = 0
+        for frame in chosen:
+            by_sprite.setdefault(frame.position // sheet.per_sheet, []).append(frame)
+            x, y, right, bottom = frame.box
+            cropped += (right - x, bottom - y) != sheet.tile
+        for key, group in by_sprite.items():
+            try:
+                frames.update(await asyncio.to_thread(save_selected, sprites[key], group, out_dir))
+            except (OSError, ValueError) as exc:
+                visual_log(f'预览图裁切失败（{safe_error(exc)}）', 'WARN')
+        mode = '智能采样' if settings.scene_detect else '间隔采样'
+        missing = sum(map(len, groups.values())) - len(candidates) + len(chosen) - len(frames)
+        batches = (len(frames) + settings.frames_per_request - 1) // settings.frames_per_request
+        visual_log(f'官方预览图共 {len(sheet.seconds)} 个时间点，{mode}检查 {len(candidates)} 帧，'
+                   f'去除相似 {removed} 帧，选取 {len(frames)} 帧，裁黑边 {cropped} 帧，读取失败 {missing} 帧，预计 {batches} 批',
+                   'WARN' if missing else 'INFO')
+        return frames
 
     async def _crop(self, sprite: Path, tile: tuple[int, int], col: int, row: int,
                     out: Path) -> bool:

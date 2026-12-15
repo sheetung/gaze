@@ -74,12 +74,16 @@ chunk_sec = 600
 
 # 当正文过短 / 字幕稀疏 / 无字幕时，抽帧交给多模态模型理解
 enabled = true
-# 每个视频最多抽多少帧
-max_frames = 20
-# 场景候选点去重间隔（秒）
+# 智能精度 economy 节省、balanced 均衡、detailed 详细、custom 自定义
+sampling_profile = "balanced"
+# 可选硬上限，留空时三个预设分别为 32、80、120 张，自定义默认 12 张
+# max_frames = 80
+# 按间隔采样时，相邻官方时间点最少间隔几秒
 min_interval_sec = 15
-# 关键帧缺失时是否执行画面变化检测（需要 ffmpeg）
+# 智能模式按画面变化与时间分布选图，关闭后按间隔选图
 scene_detect = true
+deduplicate = true
+crop_black_bars = true
 # 帧图像长边分辨率（裁剪后再送模型，节省 token）
 frame_long_edge = 720
 # 单次请求最多附带帧数

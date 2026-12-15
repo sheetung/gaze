@@ -25,7 +25,7 @@ TRUNCATED = '已达到存储上限，仅保留本次任务较新的日志。'
 # 只提取可用于定位故障的类别，不在诊断文本中复述外部错误。
 CAUSE = re.compile(r'ReadTimeout|ConnectTimeout|ConnectError|WriteTimeout|PoolTimeout|RemoteProtocolError|SSLError|'
                    r'JSONDecodeError|JSON 重试失败|模型输出被截断|模型输出疑似截断|模型正文为空|JSON 格式错误|'
-                   r'未返回有效 JSON 对象|模型响应无法解析为 JSON|总结降级保存|无可用字幕|熔断停止|'
+                   r'未返回有效 JSON 对象|JSON 缺少必要正文|模型响应无法解析为 JSON|总结降级保存|无可用字幕|熔断停止|'
                    r'预览图不可用|触发限流|风控停止|超出预算')
 
 
@@ -55,6 +55,10 @@ def context(cfg: Config, gateway: bool, force: bool) -> tuple[str, tuple[str, ..
               'API Key': '已配置' if cfg.llm.has_key else '未配置', '单条模型': model(cfg.llm.item_model),
               '概览模型': model(cfg.llm.digest_model), '视觉模型': model(cfg.llm.vision_model),
               '视觉采样': '开' if cfg.vision.enabled else '关', '最大帧数': cfg.vision.max_frames,
+              '采样策略': '智能' if cfg.vision.scene_detect else f'间隔至少 {cfg.vision.min_interval_sec} 秒',
+              '采样精度': {'economy':'节省', 'balanced':'均衡', 'detailed':'详细', 'custom':'自定义'}.get(cfg.vision.sampling_profile, '均衡') if cfg.vision.scene_detect else '按间隔',
+              '相似去重': '开' if cfg.vision.deduplicate else '关',
+              '裁剪黑边': '开' if cfg.vision.crop_black_bars else '关',
               '每批帧数': cfg.vision.frames_per_request, '并发数': cfg.bilibili.max_concurrency,
               '忽略缓存': '是' if force else '否'}
     return '\n'.join(f'{key}  {value}' for key, value in fields.items()), secrets

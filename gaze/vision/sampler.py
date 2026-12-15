@@ -68,7 +68,7 @@ UP主：{up}
 2. 这段画面与字幕内容是否一致，是否补充了字幕里没有的信息（例如图表里的数字、代码里的库名、产品名）；
 3. 若出现明显的广告、口播推广、带货链接、二维码、优惠信息，请明确指出来。
 
-只输出一个 JSON 对象：
+按图片顺序每张只写一条 segments，ts 必须原样使用所列时间点，不要增加时间点。只输出一个 JSON 对象：
 {{
   "segments": [
     {{"ts": "03:12", "visual": "画面描述（40字内）", "says": "这段在讲什么（30字内）", "extra": "字幕之外的关键信息，没有就写空字符串"}}
@@ -487,6 +487,7 @@ async def analyze_frames(
         batch_started = time.monotonic()
         lines = []
         images = []
+        sent = {}
         for ts, path in batch:
             try:
                 images.append(_data_url(path, settings.frame_long_edge))
@@ -494,6 +495,7 @@ async def analyze_frames(
                 unreadable += 1
                 continue
             label = mmss(ts)
+            sent[label] = ts
             lines.append(f"- 时间点 {label}｜字幕：{align_transcript(transcript, ts) or '（无字幕）'}")
         if not images:
             _visual_log(f"{label_batch} 全部 {len(batch)} 帧读取失败，跳过调用，{_elapsed(batch_started)}", "WARN")
@@ -521,15 +523,26 @@ async def analyze_frames(
             continue
         before = len(notes)
         segments = data.get("segments") if isinstance(data, dict) else None
-        for seg in segments if isinstance(segments, list) else []:
+        used = set()
+        for index, seg in enumerate(segments if isinstance(segments, list) else []):
             if not isinstance(seg, dict) or not any(
                 isinstance(seg.get(k), str) and seg[k].strip() for k in ("visual", "says", "extra")
             ):
                 continue
-            ts_label = str(seg.get("ts") or "")
+            ts_label = str(seg.get("ts") or "").strip()
+            if ts_label:
+                seconds = _label_to_sec(ts_label, -1)
+                if seconds < 0:
+                    continue
+                ts_label = mmss(seconds)
+            elif index < len(sent):
+                ts_label = list(sent)[index]
+            if ts_label not in sent or ts_label in used:
+                continue
+            used.add(ts_label)
             notes.append(FrameNote(
-                ts=_label_to_sec(ts_label, batch[0][0]),
-                label=ts_label or mmss(batch[0][0]),
+                ts=sent[ts_label],
+                label=ts_label,
                 visual=str(seg.get("visual") or "")[:200],
                 says=str(seg.get("says") or "")[:200],
                 extra=str(seg.get("extra") or "")[:300],
@@ -560,16 +573,18 @@ async def analyze_frames(
         raise LLMError("视觉模型调用全部失败")
 
     return VisualResult(
-        frames=notes, ads=ads, overall=overall, model=llm.settings.vision_model,
+        frames=sorted(notes, key=lambda note: note.ts), ads=ads, overall=overall, model=llm.settings.vision_model,
         skipped_reason="" if notes else "多模态调用未返回有效结果",
     )
 
 
 def _label_to_sec(label: str, fallback: float) -> float:
     try:
-        mm, ss = label.split(":")[:2]
+        mm, ss = label.split(":")
+        if not mm.isdecimal() or not ss.isdecimal() or int(ss) >= 60:
+            return fallback
         return float(int(mm) * 60 + int(ss))
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, OverflowError):
         return fallback
 
 
@@ -609,7 +624,23 @@ async def run_visual_stage(
             pass
     scene_times: list[float] | None = None
     started = time.monotonic()
-    _visual_log(f"开始画面采样，视频时长 {count(duration)} 秒，最多 {count(settings.max_frames)} 帧")
+    _visual_log(f"开始画面采样，视频时长 {count(duration)} 秒，设置上限 {count(settings.max_frames)} 帧")
+    sample = getattr(frame_fetcher, 'sample_previews', None)
+    if callable(sample):
+        try:
+            frames = await sample(bvid, settings, out_dir, duration=duration,
+                                  has_text=bool(transcript.text.strip()) and transcript.source not in ('none', 'text'),
+                                  coverage=transcript.coverage)
+        except RiskControlError:
+            raise
+        except Exception as exc:
+            _visual_log(f"取帧异常（{safe_error(exc)}），改用文本总结，{_elapsed(started)}", "WARN")
+            return VisualResult(skipped_reason="取帧异常")
+        if not frames:
+            return VisualResult(skipped_reason="未获得可用预览图")
+        _visual_log(f"取帧完成，获得 {len(frames)} 帧，{_elapsed(started)}")
+        return await analyze_frames(llm=llm, settings=settings, title=title, up_name=up_name,
+                                    duration=duration, transcript=transcript, frame_paths=frames)
     if settings.scene_detect and hasattr(frame_fetcher, "scenes"):
         try:
             scene_times = await frame_fetcher.scenes(bvid)  # type: ignore[attr-defined]

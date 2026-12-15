@@ -125,12 +125,15 @@ def extract_json(text: str) -> Any:
     raise LLMError("无法解析模型返回的 JSON")
 
 
-def _json_object(response: LLMResponse, limit: int) -> dict[str, Any]:
+def _json_object(response: LLMResponse, limit: int, required_text: str | None = None) -> dict[str, Any]:
     try:
         data = extract_json(response.text)
         if isinstance(data, dict) and data:
-            return data
-        reason = '未返回有效 JSON 对象'
+            if not required_text or (isinstance(data.get(required_text), str) and data[required_text].strip()):
+                return data
+            reason = 'JSON 缺少必要正文'
+        else:
+            reason = '未返回有效 JSON 对象'
     except LLMError:
         reason = 'JSON 格式错误' if response.text.strip() else '模型正文为空'
     choice = ((response.raw or {}).get('choices') or [{}])[0]
@@ -384,6 +387,8 @@ class LLMClient:
         max_tokens: int | None = None,
         retries: int = 4,
         repair_attempts: int = 1,
+        repair_prompt: str | None = None,
+        required_text: str | None = None,
     ) -> tuple[Any, LLMResponse]:
         """要求 JSON 输出；解析失败时追加一次“只输出 JSON”修复请求。"""
         response = await self.chat(
@@ -392,7 +397,7 @@ class LLMClient:
         )
         limit = self.settings.max_tokens if max_tokens is None else max_tokens
         try:
-            return _json_object(response, limit), response
+            return _json_object(response, limit, required_text), response
         except LLMError as exc:
             if repair_attempts <= 0:
                 raise
@@ -400,7 +405,9 @@ class LLMClient:
         # 重用原始材料，避免把截断的长回复再次送入模型。
         instruction = ("重新生成完整的 JSON 对象，保留要求的字段。每个要点限一句，摘要限 120 字，"
                        "缺少依据的列表用 []。只返回 JSON，字符串中的换行和双引号必须转义。")
-        if messages and messages[-1]['role'] == 'user':
+        if repair_prompt and messages and messages[-1]['role'] == 'user':
+            repair_messages = messages[:-1] + [{**messages[-1], 'content': repair_prompt}]
+        elif messages and messages[-1]['role'] == 'user':
             content = messages[-1]['content']
             updated = (content + [{'type': 'text', 'text': instruction}] if isinstance(content, list)
                        else f'{content}\n\n{instruction}')
@@ -416,7 +423,7 @@ class LLMClient:
             exc.usage = response.usage
             raise
         try:
-            result = _json_object(fixed, limit)
+            result = _json_object(fixed, limit, required_text)
         except LLMError as exc:
             fixed.usage.add(response.usage)
             self._emit_event(f"JSON 重试失败（{exc}）", "ERROR")

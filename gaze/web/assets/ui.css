@@ -547,6 +547,18 @@
   }
   .switch input:checked + .track{background:var(--ink-btn)}
   .switch input:checked + .track::after{transform:translateX(18px)}
+  #visionSettings .f{min-width:0}
+  #visionSettings [hidden]{display:none}
+  #visionSettings .switch input:focus-visible + .track{outline:2px solid var(--text);outline-offset:3px}
+  .vision-summary{font-size:12.5px;color:var(--text-2);line-height:1.65;padding:10px 0 4px}
+  .vision-summary .vision-link{padding:3px 2px;background:none;border:0;box-shadow:none;color:var(--text);font:inherit;text-decoration:underline;text-underline-offset:3px;height:auto}
+  #visionAdvanced summary{font-weight:500;font-size:13px;cursor:pointer;padding:12px 0}
+  #visionIntervalRow{margin-top:10px;font-size:13px}
+  #visionIntervalRow label{display:block;margin-bottom:6px}
+  @media (max-width:700px){
+    #visionSettings input[type=number],#visionSettings select{min-height:44px;font-size:16px;min-width:0}
+    #visionSettings .switch,#visionSettings .vision-link{min-height:44px}
+  }
   /* 定时自动生成：星期胶囊，复用筛选 chip 视觉 */
   .sched-days{display:flex;gap:6px;flex-wrap:wrap;margin-top:2px}
   .sched-days .fchip{height:auto;padding:3px 12px}

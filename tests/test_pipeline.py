@@ -1198,7 +1198,7 @@ def test_config_file_overrides_and_relative_data_dir(tmp_path: Path):
     assert cfg.llm.item_model == "m1"
     assert cfg.digest.max_videos_per_day == 5
     # 未写的段落仍取默认值
-    assert cfg.vision.max_frames == 20
+    assert cfg.vision.max_frames == 80
 
 
 # ----------------------------------------------------------------- 端到端

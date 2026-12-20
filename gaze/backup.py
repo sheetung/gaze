@@ -1,6 +1,6 @@
 """Portable Gaze backups. Only inspect() accepts untrusted archive bytes.
 
-The outer archive and total expanded ZIP contents are each limited to 128 MiB.
+The outer archive and total expanded ZIP contents have separate memory limits.
 Encrypted archives wrap the entire ZIP in a versioned AES-256-GCM envelope.
 Restore is an exception-rollback operation, not a cross-filesystem crash-atomic
 transaction. The caller must hold exclusive access to the configuration and
@@ -36,12 +36,18 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import __version__
 from .config import DEFAULT_CONFIG, _ENV_OVERRIDES, Config
-from .store import SCHEMA_VERSION, Store, _SCHEMA
-
-SUPPORTED_SCHEMA_VERSIONS = frozenset({1, SCHEMA_VERSION})
+from .storage import manager
+from .storage.schema import SCHEMA_VERSION
+from .storage.validation import MigrationError, UnsupportedVersion
+from .store import Store
 
 PARTS = ("database", "cache", "exports", "settings")
-MAX_ARCHIVE_BYTES = MAX_EXPANDED_BYTES = 128 * 1024 * 1024
+MAX_ARCHIVE_BYTES = 128 * 1024 * 1024
+MAX_EXPANDED_BYTES = 256 * 1024 * 1024
+SCOPES = {'data': PARTS[:3], 'settings': ('settings',), 'all': PARTS,
+          'database': ('database',), 'compact': ('database', 'settings')}
+
+
 MAX_ENTRIES = 65536
 MAX_SETTINGS_BYTES = 256 * 1024
 _MAGIC = b"GAZEBK01"
@@ -57,6 +63,7 @@ _FILENAME = object()
 _NUM = (int, float)
 _REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
 _RANGES = {
+    'retention_days': (0, 36500),
     'request_interval': (0, 300), 'request_jitter': (0, 300),
     'max_concurrency': (1, 64), 'max_retries': (1, 50), 'timeout': (0.1, 600),
     'temperature': (0, 2), 'max_tokens': (1, 1048576), 'request_timeout': (0.1, 3600),
@@ -98,7 +105,7 @@ _FIELDS = {
                "trend_days": int, "include_trend": bool,
                "merge_repeats": bool},
     "render": {"formats": (list, "html", "markdown", "md"),
-               "inline_thumbnails": bool, "filename": _FILENAME},
+               "inline_thumbnails": bool, "filename": _FILENAME, "retention_days": int},
     "privacy": {"mask_creators": bool},
     "schedule": {"enabled": bool, "time": str, "days": (list, "mon", "tue", "wed", "thu",
                                                        "fri", "sat", "sun"),
@@ -137,7 +144,7 @@ class RestoreResult:
 
 
 def _parts(value, default=PARTS):
-    aliases = {"all": PARTS, "full": PARTS, "data": PARTS[:3], "db": ("database",)}
+    aliases = {**SCOPES, "full": PARTS, "db": ("database",)}
     if value is None:
         return tuple(default)
     if isinstance(value, str):
@@ -285,37 +292,12 @@ def _check_parents(path):
 def _db_check(path):
     if path.stat().st_size > MAX_EXPANDED_BYTES:
         raise BackupError("数据库超过展开大小限制")
-    query = "SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name"
-    with tempfile.TemporaryDirectory() as temp:
-        reference_path = Path(temp) / "reference.sqlite3"
-        with Store(reference_path):
-            pass
-        with closing(sqlite3.connect(reference_path.absolute().as_uri()
-                                     + "?mode=ro&immutable=1", uri=True)) as reference:
-            expected = reference.execute(query).fetchall()
-        legacy_path = Path(temp) / "legacy.sqlite3"
-        with closing(sqlite3.connect(legacy_path)) as legacy:
-            legacy.executescript(_SCHEMA)
-            legacy.commit()
-        with closing(sqlite3.connect(legacy_path.absolute().as_uri()
-                                     + "?mode=ro&immutable=1", uri=True)) as legacy:
-            legacy_expected = legacy.execute(query).fetchall()
-    with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
-        db.execute("PRAGMA trusted_schema=OFF")
-        db.execute("PRAGMA query_only=ON")
-        allowed_set = set(expected) | set(legacy_expected)
-        required_tables = {row[1] for row in expected if row[0] == "table" and row[1] != "llm_usage"}
-        actual = db.execute(query).fetchmany(len(allowed_set) + 1)
-        actual_set = set(actual)
-        actual_tables = {row[1] for row in actual if row[0] == "table"}
-        if not actual_set.issubset(allowed_set) or not required_tables.issubset(actual_tables):
-            raise BackupError("数据库不是受支持的 Gaze schema")
-        ver_row = db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
-        if not ver_row or ver_row[0] not in {str(v) for v in SUPPORTED_SCHEMA_VERSIONS}:
-            raise BackupError("数据库 schema 版本不受支持")
-        if db.execute("PRAGMA integrity_check(1)").fetchall() != [("ok",)]:
-            raise BackupError("数据库完整性检查失败")
-        return int(ver_row[0])
+    try:
+        return manager.validate_file(path)
+    except UnsupportedVersion as exc:
+        raise BackupError("数据库 schema 版本不受支持，请使用匹配或更新的观己版本") from exc
+    except MigrationError as exc:
+        raise BackupError("数据库不是受支持的 Gaze schema 或完整性检查失败") from exc
 
 
 def _snapshot(path):
@@ -384,9 +366,9 @@ def _check_names(names):
                 raise BackupError("ZIP 包含冲突路径")
 
 
-def _collect_tree(root, prefix, remaining, entry_limit):
+def _collect_tree(root, prefix, remaining, entry_limit, *, measure=False):
     _check_parents(root)
-    result = {prefix: b""}
+    result = {prefix: 0 if measure else b""}
     if not _fs_entry(root, directory=True):
         return result
     stack = [(root, prefix)]
@@ -401,20 +383,105 @@ def _collect_tree(root, prefix, remaining, entry_limit):
                 if entry.is_dir(follow_symlinks=False):
                     _fs_entry(path, directory=True)
                     _member(name + "/")
-                    result[name + "/"] = b""
+                    result[name + "/"] = 0 if measure else b""
                     stack.append((path, name + "/"))
                 else:
                     info = _fs_entry(path)
                     _member(name)
+                    if info is None:
+                        raise BackupError('文件已变化，请刷新后重试')
+                    if measure:
+                        result[name] = info.st_size
+                        continue
                     if info.st_size > remaining:
-                        raise BackupError("备份超过展开大小限制")
+                        raise BackupError(_expanded_error())
                     with path.open("rb") as f:
-                        data = f.read(remaining + 1)
-                    if len(data) > remaining:
-                        raise BackupError("备份超过展开大小限制")
+                        data = f.read(info.st_size + 1)
+                    if len(data) != info.st_size:
+                        raise BackupError('文件已变化，请刷新后重试')
                     remaining -= len(data)
                     result[name] = data
     return result
+
+
+def _expanded_error():
+    return f'所选内容展开后超过 {MAX_EXPANDED_BYTES // 1048576} MiB，可选择仅数据库或数据库和设置，跳过缓存和导出文件。'
+
+
+def available_scopes(admin):
+    return [key for key, parts in SCOPES.items() if admin or 'settings' not in parts]
+
+
+# Match only filenames generated by the preview sampler and cover renderers.
+_CACHE_FILES = {
+    'snapshots': re.compile(r'snapshots/(?:snapshots/)?BV[A-Za-z0-9]{10}-p\d+-s\d+-[a-f0-9]{12}\.jpg'),
+    'frames': re.compile(r'frames/(BV[A-Za-z0-9]{10})/(?:preview-\d+|\1_\d+)\.jpg'),
+    'covers': re.compile(r'covers/(?:thumb-[a-f0-9]{32}\.img|aHR0c[A-Za-z0-9_=-]{10,75}\.(?:jpg|jpeg|png|webp|avif))'),
+}
+
+
+def cache_inventory(cfg):
+    entries = _collect_tree(cfg.cache_dir, _TREES['cache'], 0, MAX_ENTRIES, measure=True)
+    groups = {key: {} for key in _CACHE_FILES}
+    for name, size in entries.items():
+        relative = name[len(_TREES['cache']):]
+        for key, pattern in _CACHE_FILES.items():
+            if pattern.fullmatch(relative):
+                groups[key][relative] = size
+                break
+    return sum(entries.values()), groups
+
+
+def clear_cache(cfg, kinds):
+    if not isinstance(kinds, list) or not kinds or len(kinds) > len(_CACHE_FILES) or any(
+            not isinstance(k, str) or k not in _CACHE_FILES for k in kinds):
+        raise BackupError('请选择有效的缓存类型')
+    _, groups = cache_inventory(cfg)
+    removed = freed = failed = 0
+    for key in set(kinds):
+        for relative in groups[key]:
+            path = cfg.cache_dir / relative
+            try:
+                _check_parents(path)
+                info = _fs_entry(path)
+                if info is not None:
+                    path.unlink()
+                    removed += 1
+                    freed += info.st_size
+            except (OSError, BackupError):
+                failed += 1
+    return {'removed': removed, 'bytes': freed, 'failed': failed}
+
+
+def storage_sizes(cfg: Config, *, details=False):
+    """Measure the SQLite snapshot (including committed WAL pages) and optional trees."""
+    sizes = {'database': None, 'cache': None, 'exports': None}
+    path = cfg.db_path
+    try:
+        _check_parents(path)
+        if _fs_entry(path):
+            for suffix in ('-wal', '-shm', '-journal'):
+                _fs_entry(path.with_name(path.name + suffix))
+            with closing(sqlite3.connect(path.absolute().as_uri() + '?mode=ro', uri=True, timeout=1)) as db:
+                db.execute('BEGIN')
+                sizes['database'] = (db.execute('PRAGMA page_count').fetchone()[0]
+                                     * db.execute('PRAGMA page_size').fetchone()[0])
+        else:
+            sizes['database'] = 0
+    except (BackupError, OSError, sqlite3.Error):
+        pass
+    if details:
+        sizes['cleanable'] = None
+    for part, prefix in _TREES.items():
+        try:
+            if details and part == 'cache':
+                sizes[part], groups = cache_inventory(cfg)
+                sizes['cleanable'] = {k: sum(files.values()) for k, files in groups.items()}
+                continue
+            sizes[part] = sum(_collect_tree(cfg.data_dir / part, prefix, 0, MAX_ENTRIES, measure=True).values())
+        except (BackupError, OSError):
+            pass
+    return sizes
 
 
 def create(cfg: Config, raw, scope="data", credentials=False, password=None) -> bytes:
@@ -444,9 +511,12 @@ def create(cfg: Config, raw, scope="data", credentials=False, password=None) -> 
             "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "parts": parts, "credentials": has_secret, "settings": settings,
         }, ensure_ascii=False, allow_nan=False).encode("utf-8")
-        if (sum(map(len, files.values())) > MAX_EXPANDED_BYTES or len(files) > MAX_ENTRIES
-                or len(files[_SETTINGS]) > MAX_SETTINGS_BYTES):
-            raise BackupError("备份超过展开大小限制")
+        if len(files[_SETTINGS]) > MAX_SETTINGS_BYTES:
+            raise BackupError('设置文件超过 256 KiB，请检查设置内容')
+        if len(files) > MAX_ENTRIES:
+            raise BackupError('ZIP 条目过多')
+        if sum(map(len, files.values())) > MAX_EXPANDED_BYTES:
+            raise BackupError(_expanded_error())
         _check_names(files)
         out = io.BytesIO()
         with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, allowZip64=False) as archive:
@@ -454,7 +524,7 @@ def create(cfg: Config, raw, scope="data", credentials=False, password=None) -> 
                 archive.writestr(name, data)
         blob = out.getvalue()
         if len(blob) + (52 if pw else 0) > MAX_ARCHIVE_BYTES:
-            raise BackupError("备份超过归档大小限制")
+            raise BackupError(f'压缩后超过 {MAX_ARCHIVE_BYTES // 1048576} MiB，请缩小备份范围。')
         if pw:
             salt, nonce = os.urandom(16), os.urandom(12)
             header = _MAGIC + salt + nonce
@@ -572,7 +642,7 @@ def inspect(blob: bytes, password=None) -> tuple[dict, ValidatedArchive]:
                 db_schema_version = _db_check(path)
         manifest = {k: meta[k] for k in ("format", "version", "app_version", "created_at", "credentials")}
         manifest.update(
-            scope={PARTS: "all", PARTS[:3]: "data", ("settings",): "settings"}.get(parts, "custom"),
+            scope=next((key for key, value in SCOPES.items() if value == parts), 'custom'),
             encrypted=encrypted, credentials_included=meta["credentials"], parts=list(parts),
             entries=[{"name": n, "size": len(d), "sha256": hashlib.sha256(d).hexdigest()}
                      for n, d in files.items()], total_bytes=total,
@@ -744,11 +814,24 @@ def restore(checked, cfg: Config, current_raw, config_path, parts=None) -> Resto
             if part == "database":
                 target = cfg.db_path.absolute()
                 root = stage_root(target)
-                (root / "new").write_bytes(checked.files[_DB])
+                staged = root / "new"
+                staged.write_bytes(checked.files[_DB])
+                # Upgrade only the private copy. No active target has been moved yet.
+                try:
+                    if manager.prepare_restore(staged) != SCHEMA_VERSION:
+                        raise BackupError("备份数据库未升级到当前版本，原有数据未更改")
+                except (MigrationError, sqlite3.Error) as exc:
+                    raise BackupError("备份数据库升级或校验失败，原有数据未更改") from exc
+                # A rebuilt database can grow. Count only trees selected for restore.
+                prefixes = tuple(_TREES[p] for p in selected if p in _TREES)
+                other_bytes = sum(len(data) for name, data in checked.files.items()
+                                  if name == _SETTINGS or name.startswith(prefixes))
+                if staged.stat().st_size + other_bytes > MAX_EXPANDED_BYTES:
+                    raise BackupError("迁移后备份超过展开大小限制，原有数据未更改")
                 for suffix in ("-wal", "-shm", "-journal", ""):
                     name = target.name + suffix
                     dest = target.with_name(name)
-                    targets.append((part, dest, root / name, root / "new" if not suffix else None, False))
+                    targets.append((part, dest, root / name, staged if not suffix else None, False))
             elif part in _TREES:
                 target = data_dir / part
                 root = stage_root(target)
@@ -811,8 +894,6 @@ def restore(checked, cfg: Config, current_raw, config_path, parts=None) -> Resto
         if str(root) not in retained.values():
             shutil.rmtree(root, ignore_errors=True)
     reopen = "database" in selected
-    if reopen:
-        Store.invalidate_init_cache(cfg.db_path)
     reload = "settings" in selected
     return RestoreResult(selected, skipped, reopen, reload, reopen or reload,
                          str(cfg_target) if reload else None, retained)

@@ -191,16 +191,21 @@ async def send(
         settings.format, title=title, text=text, stats=stats, items=items,
         secret=settings.secret,
     )
+    return await _post_text(settings, url, payload, settings.format)
 
+
+async def _post_text(settings: WebhookSettings, url: str, payload: dict[str, Any],
+                     fmt: str) -> PushResult:
+    """发送纯文本载荷（与平台无关），返回推送结果。"""
     try:
         async with httpx.AsyncClient(timeout=settings.timeout) as client:
             resp = await client.post(url, json=payload)
     except httpx.HTTPError as exc:
-        return PushResult(False, 0, f"网络错误：{exc}", settings.format)
+        return PushResult(False, 0, f"网络错误：{exc}", fmt)
 
     raw = resp.text[:400]
     if resp.status_code >= 400:
-        return PushResult(False, resp.status_code, raw, settings.format, raw)
+        return PushResult(False, resp.status_code, raw, fmt, raw)
 
     body: dict[str, Any] = {}
     try:
@@ -215,14 +220,25 @@ async def send(
         if isinstance(value, int) and value != 0:
             msg = body.get("errmsg") or body.get("msg") or body.get("StatusMessage") or ""
             return PushResult(False, resp.status_code,
-                              f"{key}={value} {msg}".strip(), settings.format, raw)
+                              f"{key}={value} {msg}".strip(), fmt, raw)
 
     # 200 但没有 JSON（比如被网关拦截返回 HTML），多半也不是成功
     if not body:
         return PushResult(False, resp.status_code,
-                          "响应不是 JSON，可能被代理/网关拦截", settings.format, raw)
+                          "响应不是 JSON，可能被代理/网关拦截", fmt, raw)
 
-    return PushResult(True, resp.status_code, "ok", settings.format, raw)
+    return PushResult(True, resp.status_code, "ok", fmt, raw)
+
+
+async def push_alert(settings: WebhookSettings, *, title: str, text: str) -> PushResult:
+    """推送一条纯文本提醒（失败通知等），所有平台都按文本发送。"""
+    if not settings.configured:
+        return PushResult(False, 0, "未启用或未配置 url", settings.format)
+    url = settings.url
+    if settings.format == "dingtalk":
+        url = sign_dingtalk(url, settings.secret)
+    payload = build_payload(settings.format, title=title, text=text, secret=settings.secret)
+    return await _post_text(settings, url, payload, settings.format)
 
 
 async def _send_feishu(settings: WebhookSettings, *, url: str, title: str,

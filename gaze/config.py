@@ -107,6 +107,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "formats": ["markdown", "html"],
         "inline_thumbnails": True,
         "filename": "{date}-bilibili-daily",
+        "retention_days": 30,
     },
     "privacy": {
         "mask_creators": False,
@@ -296,6 +297,7 @@ class RenderSettings:
     formats: list[str]
     inline_thumbnails: bool
     filename: str
+    retention_days: int = 30
 
 
 @dataclass
@@ -518,6 +520,9 @@ def load_config(path: str | Path | None = None, *, overrides: Mapping[str, Any] 
     )
 
     r_raw = data["render"]
+    retention = r_raw.get('retention_days', 30)
+    if type(retention) is not int or not 0 <= retention <= 36500:
+        retention = 0  # Never delete files on the basis of malformed input.
     formats = r_raw.get("formats") or ["markdown", "html"]
     if isinstance(formats, str):
         formats = [formats]
@@ -525,6 +530,7 @@ def load_config(path: str | Path | None = None, *, overrides: Mapping[str, Any] 
         formats=[str(f).lower() for f in formats],
         inline_thumbnails=_as_bool(r_raw.get("inline_thumbnails"), True),
         filename=str(r_raw.get("filename") or "{date}-bilibili-daily"),
+        retention_days=retention,
     )
 
     prefer = t_raw.get("prefer") or ["cc", "ai", "asr"]

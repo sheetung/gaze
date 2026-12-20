@@ -58,6 +58,13 @@ class DigestRoutes:
                 html = _app._render_ui_html()
                 self._send(200, html, "text/html; charset=utf-8")
                 return
+            if path == '/api/storage':
+                cfg = _app._load_cfg()
+                allowed = self.gateway_mode or _app._panel_auth_required()
+                self._json({'ok': True, 'can_clear': allowed and self._backup_admin(),
+                            'retention_days': cfg.render.retention_days,
+                            'sizes': _app._backup_module().storage_sizes(cfg, details=True)})
+                return
             if path == "/api/backup/status":
                 backup = _app._backup_module()
                 admin = self._backup_admin()
@@ -75,7 +82,9 @@ class DigestRoutes:
                     "admin": admin,
                     "can_settings": admin,
                     "encryption_available": crypto,
-                    "scopes": (["data", "settings", "all"] if admin else ["data"]) if allowed else [],
+                    "scopes": backup.available_scopes(admin) if allowed else [],
+                    "sizes": backup.storage_sizes(_app._load_cfg()) if allowed else None,
+                    "max_expanded_bytes": backup.MAX_EXPANDED_BYTES,
                     "max_archive_bytes": backup.MAX_ARCHIVE_BYTES,
                     "rationale": "" if admin else "设置与凭据仅限管理员备份",
                 })
@@ -206,6 +215,13 @@ class DigestRoutes:
                     return
                 if target.is_file():
                     report = target.read_bytes()
+                elif 'html' in cfg.render.formats and cfg.db_path.is_file():
+                    from ..service import stored_report_html
+                    with _app.Store(cfg.db_path) as store:
+                        report = stored_report_html(cfg, store, date)
+                else:
+                    report = None
+                if report is not None:
                     self.send_response(200)
                     self.send_header("Content-Type", "text/html; charset=utf-8")
                     self.send_header("Content-Length", str(len(report)))
@@ -318,6 +334,42 @@ class DigestRoutes:
             return
         try:
             body = self._read_json()
+            if path == '/api/storage/retention':
+                from ..render.retention import prune_reports
+                if not ((self.gateway_mode or _app._panel_auth_required()) and self._backup_admin()):
+                    self._error('请使用管理员账号或启用面板口令后设置', 403)
+                    return
+                days = body.get('days')
+                if type(days) is not int or not 0 <= days <= 36500:
+                    self._error('保留天数须为 0 到 36500 的整数')
+                    return
+                with _app.STATE.lock:
+                    if _app.STATE.running:
+                        self._error('任务运行中，请稍后再设置', 409)
+                        return
+                    raw = _app._read_raw_config()
+                    raw.setdefault('render', {})['retention_days'] = days
+                    _app._write_config(raw)
+                    result = prune_reports(_app._load_cfg())
+                self._json({'ok': True, **result})
+                return
+            if path == '/api/storage/clear':
+                if not ((self.gateway_mode or _app._panel_auth_required()) and self._backup_admin()):
+                    self._error('请使用管理员账号或启用面板口令后清理', 403)
+                    return
+                backup = _app._backup_module()
+                try:
+                    with _app.STATE.lock:
+                        if _app.STATE.running:
+                            self._error('任务运行中，请稍后再清理', 409)
+                            return
+                        result = backup.clear_cache(_app._load_cfg(), body.get('kinds'))
+                    self._json({'ok': True, **result})
+                except backup.BackupError as exc:
+                    self._error(str(exc), 400)
+                except OSError:
+                    self._error('无法读取缓存，请检查目录权限', 503)
+                return
             if path == '/api/logs/clear':
                 try:
                     cfg = _app._load_cfg()

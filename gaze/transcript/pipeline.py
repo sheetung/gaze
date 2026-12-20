@@ -32,12 +32,16 @@ import shutil
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Sequence, TYPE_CHECKING
 
 import httpx
 
 from ..config import ASRSettings, Config
-from ..fetch.bilibili import BilibiliClient, RiskControlError
+from ..core.quality import timeline_mismatch
+from ..core.media import ProviderStop
+
+if TYPE_CHECKING:
+    from ..fetch.bilibili import BilibiliClient
 
 #: 全站视频号格式。bvid 来自外部（B站接口/Web 面板/URL 参数），会拼进命令行与
 #: 临时文件名，所以必须先校验再用。
@@ -249,18 +253,21 @@ class TranscriptService:
             try:
                 if hasattr(bili, "fetch_subtitles_with_note"):
                     sub, sub_error = await bili.fetch_subtitles_with_note(
-                        bvid, aid=aid, cid=cid, title=title, tags=tags or []
+                        bvid, aid=aid, cid=cid, title=title, tags=tags or [], duration=duration
                     )
                 else:
                     sub = await bili.fetch_subtitles(
                         bvid, aid=aid, cid=cid, title=title, tags=tags or []
                     )
                     sub_error = getattr(bili, "last_subtitle_note", "") or ""
-            except RiskControlError:
+            except ProviderStop:
                 raise
             except Exception as exc:  # 字幕失败不应中断整条流水线
                 sub = None
                 sub_error = str(exc)
+            if sub and (reason := timeline_mismatch(sub.segments, duration)):
+                sub_error = reason
+                sub = None
             if sub and sub.chars >= 80:
                 return Transcript(
                     bvid=bvid, source=sub.source, text=sub.text,

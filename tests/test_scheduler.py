@@ -207,6 +207,55 @@ def test_disabled_scheduler_reports_idle_status():
                       "last_status": "idle", "last_error": ""}
 
 
+def simulate(settings, start, end, *, reload_at=None, new_time=None):
+    now = start.astimezone(UTC)
+    calls = []
+    scheduler = DailyScheduler(lambda: FakeConfig(settings),
+        lambda _, reason: calls.append((now.astimezone(SH), reason)) or {'status':'error'},
+        clock=lambda: now)
+
+    def wait(timeout):
+        nonlocal now, reload_at
+        assert 0 < timeout <= 1800
+        wake = now + timedelta(seconds=timeout)
+        if reload_at and now < reload_at <= wake:
+            now = reload_at.astimezone(UTC)
+            reload_at = None
+            if new_time:
+                settings.time = new_time
+            return True
+        now = wake
+        if now > end:
+            scheduler._stop.set()
+        return False
+
+    scheduler._wakeup.wait = wait
+    scheduler._loop()
+    return calls
+
+
+@pytest.mark.parametrize('catch_up', [True, False])
+def test_half_hour_checks_never_fire_early_or_repeat_on_failure(catch_up):
+    settings = ScheduleSettings(enabled=True, time='08:00', catch_up=catch_up)
+    calls = simulate(settings, at(2026,12,16,6,29), at(2026,12,17,9), reload_at=at(2026,12,16,8,30))
+    assert calls == [(at(2026,12,16,8), 'schedule'), (at(2026,12,17,8), 'schedule')]
+
+
+def test_startup_checks_weekday_time_and_timezone():
+    settings = ScheduleSettings(enabled=True, time='08:00', catch_up=True, days=['wed'])
+    assert simulate(settings, at(2026,12,15,9), at(2026,12,16,7,59)) == []
+    assert simulate(settings, at(2026,12,16,9), at(2026,12,17,11), reload_at=at(2026,12,16,9,5)) == [
+        (at(2026,12,16,9), 'catch_up')]
+    assert simulate(settings, at(2026,12,16,8), at(2026,12,16,9)) == [(at(2026,12,16,8), 'schedule')]
+
+
+def test_reload_replaces_pending_time_without_catchup():
+    for new_time, expected in [('06:00', []), ('09:00', [(at(2026,12,16,9), 'schedule')])]:
+        settings = ScheduleSettings(enabled=True, time='08:00', catch_up=True)
+        assert simulate(settings, at(2026,12,16,7), at(2026,12,16,11),
+                        reload_at=at(2026,12,16,7,29), new_time=new_time) == expected
+
+
 # ---------------- 与 Web 任务的联动（防重入 / 防重复 / 补跑）----------------
 @pytest.fixture
 def cfg_file(monkeypatch, tmp_path):
@@ -406,3 +455,43 @@ def test_start_is_idempotent():
         assert scheduler._thread is thread, "重复 start 不应再起线程"
     finally:
         scheduler.stop()
+
+
+def test_partial_digest_deduplicates_only_successful_scheduled_pushes(cfg_file, monkeypatch):
+    from gaze.web import app
+    from gaze.service import DigestService, RunSummary
+    from gaze.notify import webhook
+
+    cfg = app._load_cfg()
+    cfg.webhook.enabled = True
+    cfg.webhook.url = 'https://example.invalid/test'
+    monkeypatch.setattr(app, '_load_cfg', lambda: cfg)
+    monkeypatch.setattr(app, '_now_local', lambda cfg: at(2026,12,16,8))
+    calls = []
+
+    async def ingest(self, date):
+        pass
+
+    async def summarize(self, date, **kwargs):
+        return RunSummary(date)
+
+    async def report(self, date, **kwargs):
+        return {}
+
+    async def push(*args, **kwargs):
+        calls.append(kwargs['date'])
+        return webhook.PushResult(False, 500) if len(calls) == 1 else webhook.PushResult(True, 200)
+
+    monkeypatch.setattr(DigestService, 'ingest', ingest)
+    monkeypatch.setattr(DigestService, 'process_day', summarize)
+    monkeypatch.setattr(DigestService, 'build_report', report)
+    monkeypatch.setattr(Store, 'get_daily_digest', lambda self, day: {'status': 'partial'})
+    monkeypatch.setattr(webhook, 'push_daily', push)
+    for expected in (1, 2, 2):
+        monkeypatch.setattr(app, 'STATE', app.AppState())
+        result = app._scheduled_runner(ScheduleSettings(enabled=True, notify=True), 'schedule')
+        assert result['status'] == 'error'
+        assert calls == ['2026-12-15'] * expected
+    assert app.STATE.begin(cfg, ['2026-12-15'], False, 'manual')
+    app._run_job(['2026-12-15'], True, True, False, True)
+    assert len(calls) == 3

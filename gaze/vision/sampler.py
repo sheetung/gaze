@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from ..config import VisionSettings
-from ..fetch.bilibili import RiskControlError
+from ..core.media import ProviderStop, TextEvidence
 from ..llm.client import LLMClient, LLMError, image_message
 from ..progress import count, safe_error, visual_log as _visual_log
 from ..transcript.pipeline import (
@@ -56,11 +56,11 @@ from ..transcript.pipeline import (
     split_command,
 )
 
-FRAME_PROMPT = """你在帮我总结一个 B站视频。下面给你若干张“视频画面截图”和同一时间点的字幕。
+FRAME_PROMPT = """你在帮我总结一个视频。下面给你若干张“视频画面截图”和同一时间点的字幕。
 
 已知视频信息：
 标题：{title}
-UP主：{up}
+作者：{up}
 总时长：{duration}
 
 请你逐张观察画面，并结合字幕回答：
@@ -514,7 +514,7 @@ async def analyze_frames(
                 temperature=0.2,
                 max_tokens=1600,
             )
-        except RiskControlError:
+        except ProviderStop:
             raise
         except Exception as exc:
             failures += 1
@@ -570,7 +570,7 @@ async def analyze_frames(
         "ERROR" if all_failed else "WARN" if not notes or failures or empty or unreadable else "INFO",
     )
     if all_failed:
-        raise LLMError("视觉模型调用全部失败")
+        raise LLMError("视觉模型调用全部失败", safe="视觉模型调用全部失败，本条改用字幕或统计总结")
 
     return VisualResult(
         frames=sorted(notes, key=lambda note: note.ts), ads=ads, overall=overall, model=llm.settings.vision_model,
@@ -601,6 +601,18 @@ async def run_visual_stage(
     frame_fetcher: FrameFetcher | None,
     out_dir: Path,
 ) -> VisualResult:
+    """Compatibility entry point for existing callers."""
+    return await analyze_media_frames(llm=llm, settings=settings, media_key=bvid,
+                                      title=title, up_name=up_name, duration=duration,
+                                      transcript=transcript, watched_seconds=watched_seconds,
+                                      frame_fetcher=frame_fetcher, out_dir=out_dir)
+
+
+async def analyze_media_frames(
+    *, llm: LLMClient | None, settings: VisionSettings, media_key: str,
+    title: str, up_name: str, duration: int, transcript: Transcript | TextEvidence,
+    watched_seconds: int, frame_fetcher: FrameFetcher | None, out_dir: Path,
+) -> VisualResult:
     if not settings.enabled:
         return VisualResult(skipped_reason="视觉通道已关闭")
     if llm is None or not llm.has_vision:
@@ -628,10 +640,10 @@ async def run_visual_stage(
     sample = getattr(frame_fetcher, 'sample_previews', None)
     if callable(sample):
         try:
-            frames = await sample(bvid, settings, out_dir, duration=duration,
+            frames = await sample(media_key, settings, out_dir, duration=duration,
                                   has_text=bool(transcript.text.strip()) and transcript.source not in ('none', 'text'),
                                   coverage=transcript.coverage)
-        except RiskControlError:
+        except ProviderStop:
             raise
         except Exception as exc:
             _visual_log(f"取帧异常（{safe_error(exc)}），改用文本总结，{_elapsed(started)}", "WARN")
@@ -643,8 +655,8 @@ async def run_visual_stage(
                                     duration=duration, transcript=transcript, frame_paths=frames)
     if settings.scene_detect and hasattr(frame_fetcher, "scenes"):
         try:
-            scene_times = await frame_fetcher.scenes(bvid)  # type: ignore[attr-defined]
-        except RiskControlError:
+            scene_times = await frame_fetcher.scenes(media_key)  # type: ignore[attr-defined]
+        except ProviderStop:
             raise
         except Exception as exc:
             _visual_log(f"场景检测失败（{safe_error(exc)}），改用均匀采样", "WARN")
@@ -656,8 +668,8 @@ async def run_visual_stage(
     fetch_started = time.monotonic()
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
-        frames = await frame_fetcher.fetch(bvid, points, out_dir)
-    except RiskControlError:
+        frames = await frame_fetcher.fetch(media_key, points, out_dir)
+    except ProviderStop:
         raise
     except Exception as exc:
         _visual_log(f"取帧异常（{safe_error(exc)}），改用文本总结，{_elapsed(fetch_started)}", "WARN")

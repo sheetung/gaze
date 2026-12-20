@@ -143,6 +143,58 @@ def test_date_outcomes_keep_failures_and_continue(cfg, monkeypatch):
     assert result["date"] == dates[2] and result["files"] == {"html": f"{dates[2]}.html"}
 
 
+def _failing_ingest(fail_date, code):
+    """构造一个在指定日期抓取失败的 DigestService 替身。"""
+    from gaze.fetch.bilibili import BilibiliError
+
+    class FakeService:
+        instances = []
+
+        def __init__(self, cfg, progress):
+            self.store = SimpleNamespace(close=lambda: None,
+                                         get_daily_digest=lambda date: {"status": "done"})
+            self.seen = []
+            FakeService.instances.append(self)
+
+        async def ingest(self, date):
+            self.seen.append(date)
+            if date == fail_date:
+                raise BilibiliError(f"接口返回错误 code={code}", code=code)
+
+        async def process_day(self, date, *, force):
+            return service.RunSummary(date)
+
+        async def build_report(self, date, *, force):
+            return {"files": {}}
+    return FakeService
+
+
+def test_ingest_login_failure_stops_remaining_dates_with_clear_reason(cfg, monkeypatch):
+    fake = _failing_ingest("2026-12-15", -101)
+    monkeypatch.setattr(service, "DigestService", fake)
+    app.STATE.running = True
+    app._run_job(["2026-12-15", "2026-12-16", "2026-12-17"], True, True, False, False)
+    state = app.STATE.snapshot()
+    logs = "\n".join(state["logs"])
+    assert fake.instances[0].seen == ["2026-12-15"], "登录失效后不应继续抓后面的日期"
+    assert "B 站登录已失效" in logs
+    assert "RuntimeError" not in logs and "未知异常" not in logs
+    assert "请更新 Cookie（SESSDATA）后重新开始" in logs
+    assert not state["running"] and state["last_result"]["ok"] is False
+
+
+def test_ingest_failure_keeps_other_dates_without_masking(cfg, monkeypatch):
+    fake = _failing_ingest("2026-12-16", -500)
+    monkeypatch.setattr(service, "DigestService", fake)
+    app.STATE.running = True
+    app._run_job(["2026-12-15", "2026-12-16", "2026-12-17"], True, True, False, False)
+    state = app.STATE.snapshot()
+    assert fake.instances[0].seen == ["2026-12-15", "2026-12-16", "2026-12-17"]
+    assert len(state["last_result"]["outcomes"]) == 3
+    assert "未知异常" not in "\n".join(state["logs"])
+    assert "code=-500" in "\n".join(state["logs"])
+
+
 def test_webhook_credentials_not_echoed_and_blank_keeps_settings(cfg, monkeypatch):
     monkeypatch.setenv("GAZE_ALLOW_LAN", "false")
     monkeypatch.setenv("GAZE_PORT", "9123")

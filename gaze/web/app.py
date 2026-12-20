@@ -737,6 +737,7 @@ class AppState:
         self.lock = threading.RLock()
         self.running = False
         self.cancel_event = threading.Event()
+        self.source = 'manual'
         self.progress = {"total": 0, "completed": 0, "current_date": None}
         self.logs: list[str] = []
         self.last_result: dict[str, Any] | None = None
@@ -761,6 +762,7 @@ class AppState:
             self._tz = ZoneInfo(cfg.timezone)
             environment, self._secrets = diagnostics.context(cfg, _GATEWAY_MODE, force)
             self.running = True
+            self.source = source
             self.cancel_event.clear()
             self.logs = []
             self.stats.clear()
@@ -791,6 +793,7 @@ class AppState:
             self.record_status(status)
             self.run_id = None
             self._secrets = ()
+            self.source = 'manual'
             self.running = False
             self.cancel_event.clear()
 
@@ -1208,6 +1211,7 @@ def _store_and_config() -> tuple[Config, Store]:
     cfg = _load_cfg()
     cfg.ensure_dirs()
     store = Store(cfg.db_path)
+    # 确保当天有记录时也在日期列表里，切视图时能立即打开当日日报。
     # 词表是 AI 逐步长出来的：每次进来都从库同步一次，保证渲染用的是最新标签
     vocab_mod.ensure_seeds(store)
     vocab_mod.sync_labels(store)
@@ -1235,7 +1239,7 @@ def _guard_panel_storage(method):
         if route == "/healthz":
             return method(self)
         exclusive = method.__name__ == "do_POST" and route in (
-            "/api/backup/create", "/api/backup/restore",
+            "/api/backup/create", "/api/backup/restore", "/api/storage/clear", "/api/storage/retention",
         )
         with _PANEL_ACTIVITY_LOCK:
             busy = _RESTORE_LOCK.locked() or (exclusive and _PANEL_ACTIVE > 0)
@@ -1304,8 +1308,12 @@ def _take_backup_ticket(token: str, actor: str) -> Any:
 
 
 def _dates_payload(cfg: Config, store: Store) -> list[dict[str, Any]]:
+    today = datetime.now(ZoneInfo(cfg.timezone)).strftime('%Y-%m-%d')
+    known = store.dates_with_events(60)
+    if today not in known and store.events_for_date(today):
+        known = [today, *known]
     out: list[dict[str, Any]] = []
-    for date in store.dates_with_events(60):
+    for date in known:
         events = store.events_for_date(date)
         daily = store.get_daily_digest(date)
         bvids = [e.bvid for e in events]
@@ -1455,6 +1463,7 @@ def _transcript_payload(store: Store, bvid: str) -> dict[str, Any]:
         "chars": tr.get("chars") or 0,
         "coverage": tr.get("coverage") or 0,
         "notes": tr.get("notes") or "",
+        "text": "" if segments else (tr.get("text") or ""),
         "segments": segments,
     }
 
@@ -1474,6 +1483,9 @@ def _run_job(dates: list[str], do_ingest: bool, do_summarize: bool, force: bool,
         cfg = _load_cfg()
         cfg.ensure_dirs()
         service = DigestService(cfg, progress=progress)
+        service.keep_explicit_export = False
+        scheduled = STATE.source == 'scheduled'
+        push_day = _now_local(cfg).date().isoformat() if scheduled else None
         if hasattr(service, "_cancel_check"):
             service._cancel_check = STATE.is_cancelled
         try:
@@ -1486,15 +1498,17 @@ def _run_job(dates: list[str], do_ingest: bool, do_summarize: bool, force: bool,
                 STATE.note(f"—— [{index}/{len(targets)}] {target} ——")
                 outcome = {"date": target, "ok": True, "error": "", "processed": 0,
                            "skipped": 0, "failed": [], "files": {}}
+                # 先初始化，抓取阶段就失败时后续判断不会因未绑定变量而再抛异常。
+                processed = 0
+                cancelled_mid = False
+                broken_mid = ""
+                fatal = False
                 stage = '抓取'
                 try:
                     if do_ingest and not STATE.is_cancelled():
                         STATE.note('正在获取观看记录', stage=stage)
                         asyncio.run(service.ingest(target))
 
-                    processed = 0
-                    cancelled_mid = False
-                    broken_mid = ""
                     if do_summarize and not STATE.is_cancelled():
                         stage = '总结'
                         if not cfg.llm.has_key:
@@ -1530,7 +1544,14 @@ def _run_job(dates: list[str], do_ingest: bool, do_summarize: bool, force: bool,
                             if daily.get("status") == "partial":
                                 outcome.update(ok=False, error="当日汇总未完整生成")
                                 STATE.note('当日汇总未完整生成', 'WARN', '概览')
-                        if cfg.webhook.configured and notify:
+                        send_hook = cfg.webhook.configured and notify
+                        if send_hook and scheduled:
+                            # 按触发日和日报日期去重，手动推送不读写该记录。
+                            push_key = f'scheduled_push:{target}'
+                            if service.store.get_meta(push_key) == push_day:
+                                send_hook = False
+                                STATE.note('该日报今天已定时推送，跳过重复发送', stage='推送')
+                        if send_hook:
                             stage = '推送'
                             from ..notify.webhook import push_daily
 
@@ -1544,16 +1565,24 @@ def _run_job(dates: list[str], do_ingest: bool, do_summarize: bool, force: bool,
                                 outcome.update(ok=False, error="Webhook 推送失败")
                                 STATE.note('Webhook 推送失败', 'ERROR', stage)
                             else:
+                                if scheduled:
+                                    # 即使概览或单条总结部分失败，也要立即记录已送达。
+                                    service.store.set_meta(push_key, push_day)
                                 STATE.note('Webhook 推送成功', stage=stage)
                 except Exception as exc:
                     outcome.update(ok=False, error=f"{target} 处理失败：{safe_error(exc)}")
                     STATE.note(outcome['error'], 'ERROR', stage)
+                    # 登录失效重试也没用，直接停止剩余日期，避免反复撞同一个错误。
+                    fatal = bool(getattr(exc, 'auth_failed', False))
                 outcomes.append(outcome)
                 with STATE.lock:
                     STATE.progress = {"total": len(targets), "completed": index, "current_date": None}
                     errors = [o["error"] for o in outcomes if not o["ok"]]
                     STATE.last_result = {**outcome, "ok": not errors, "error": "；".join(errors),
                                          "dates": targets, "outcomes": list(outcomes)}
+                if fatal:
+                    STATE.note('登录状态无效，已停止后面的日期。请更新 Cookie（SESSDATA）后重新开始', 'ERROR')
+                    break
                 if STATE.is_cancelled() or cancelled_mid:
                     break
         finally:
@@ -1651,8 +1680,43 @@ def _scheduled_runner(settings: Any, reason: str) -> dict[str, Any]:
         finally:
             store.close()
         return {"status": "ok", "error": ""}
-    return {"status": "error", "error": str(result.get("error") or "生成失败")}
+    error = str(result.get("error") or "生成失败")
+    _notify_scheduled_failure(cfg, settings, target, error)
+    return {"status": "error", "error": error}
 
+
+def _notify_scheduled_failure(cfg: Config, settings: Any, target: str, error: str) -> None:
+    """定时任务失败时提醒一次（登录失效、模型不可用等）。
+
+    同一目标日期在同一触发日只提醒一次，避免每半小时补跑都重复发送。
+    """
+    if not (cfg.webhook.configured and getattr(cfg.schedule, "notify", False)):
+        return
+    marker = f"{_now_local(cfg).date().isoformat()}:{getattr(settings, 'target', '')}"
+    key = f"scheduled_fail_notice:{target}"
+    store = Store(cfg.db_path)
+    try:
+        if store.get_meta(key) == marker:
+            return
+    finally:
+        store.close()
+    from ..notify.webhook import push_alert
+
+    text = (f"日期：{target}\n原因：{error}\n\n"
+            "可在面板「日志」里查看详情。若提示登录失效，请在设置里重新填写 B 站 Cookie（SESSDATA）后重新生成。")
+    try:
+        result = asyncio.run(push_alert(cfg.webhook, title="观己 · 定时日报失败", text=text))
+    except Exception:
+        result = None
+    if result is not None and result.ok:
+        store = Store(cfg.db_path)
+        try:
+            store.set_meta(key, marker)
+        finally:
+            store.close()
+        STATE.note("已发送定时失败提醒", stage="推送")
+    else:
+        STATE.note("定时失败提醒未能发送，请检查 Webhook 配置", "WARN", "推送")
 
 def _make_scheduler() -> Any:
     from ..scheduler import DailyScheduler
@@ -1976,6 +2040,13 @@ def serve(host: str = "127.0.0.1", port: int = 8787, data_dir: str | None = None
     if gateway_socket is None and _panel_auth_required() and not (
             _panel_token() or _config_password_enabled()):
         raise SystemExit("GAZE_REQUIRE_PANEL_AUTH 已启用，但未设置 GAZE_PANEL_TOKEN 或面板口令")
+    # Complete the local upgrade before exposing routes or running catch-up jobs.
+    from ..storage.manager import MigrationError
+    try:
+        with Store(_load_cfg().db_path):
+            pass
+    except MigrationError as exc:
+        raise SystemExit(f'观己无法打开本地数据库：{exc}') from exc
     if gateway_socket:
         # SIGTERM from the package supervisor should unwind socket ownership.
         def terminate(signum, frame):

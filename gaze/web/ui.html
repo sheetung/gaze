@@ -148,6 +148,7 @@
             <button type="button" class="set-tab" data-stab="digest">采样与日报</button>
             <button type="button" class="set-tab" data-stab="network">面板与推送</button>
             <button type="button" class="set-tab" data-stab="security">安全</button>
+            <button type="button" class="set-tab" data-stab="storage">存储空间</button>
             <button type="button" class="set-tab" data-stab="backup">备份与恢复</button>
             <button type="button" class="set-tab" data-stab="about">关于</button>
           </div>
@@ -323,7 +324,8 @@
                   <label class="switch"><input type="checkbox" id="schedCatchUp"><span class="track"></span><span>错过后补跑</span></label>
                   <div class="hint">启动时若已过当天设定时间且目标日报还没生成，补跑一次</div></div></div>
                 <div class="f"><label>推送</label><div class="ctl">
-                  <label class="switch"><input type="checkbox" id="schedNotify"><span class="track"></span><span>生成后推送 Webhook</span></label></div></div>
+                  <label class="switch"><input type="checkbox" id="schedNotify"><span class="track"></span><span>生成后推送 Webhook</span></label>
+                  <div class="hint">关闭后，定时任务失败（如登录失效、模型不可用）也不会发送提醒</div></div></div>
               </div>
               <div class="hint" id="schedStatus" role="status"></div>
             </div>
@@ -429,15 +431,56 @@
           </div>
         </div>
 
+        <div class="set-group" data-sgroup="storage">
+          <div class="set-sec">
+            <h2>存储空间</h2>
+            <div class="desc">按当前数据库快照、缓存和导出文件统计，不含临时日志和备份副本。</div>
+            <div class="storage-row">三项合计<strong id="storageTotal">—</strong></div>
+            <div id="storageBar" aria-hidden="true"><i></i><i></i><i></i></div>
+            <div class="storage-row"><span>数据库</span><strong id="storageDatabase">—</strong></div>
+            <div class="storage-row"><span>缓存</span><strong id="storageCache">—</strong></div>
+            <div class="storage-row"><span>导出文件</span><strong id="storageExports">—</strong></div>
+            <div class="storage-row"><label for="reportDays">日报文件保留天数</label>
+              <input id="reportDays" type="number" min="0" max="36500" step="1" required value="30" disabled aria-describedby="reportDaysHint"></div>
+            <div class="hint" id="reportDaysHint">默认保留含今天在内的近 30 天，填 0 永久保留。保存设置和生成日报时清理过期的 HTML、Markdown 文件。历史内容仍可在面板查看。</div>
+            <div class="backup-actions"><button type="button" class="primary" id="reportSave" disabled>保存保留期限</button><span id="reportMsg" role="status"></span></div>
+            <dialog id="reportDialog" aria-labelledby="reportPrompt">
+              <h2>保存日报保留期限？</h2><p id="reportPrompt"></p>
+              <div class="backup-actions"><button type="button" id="reportCancel" autofocus>取消</button><button type="button" class="primary" id="reportApply">确认保存并清理</button></div>
+            </dialog>
+            <div class="backup-actions"><button type="button" id="storageRefresh">刷新</button><button type="button" id="storageBackup">前往备份与恢复</button></div>
+          </div>
+          <div class="set-sec">
+            <h2>清理缓存</h2>
+            <div class="desc">仅删除选中的图片缓存。观看记录、字幕、总结、设置及导出文件都会保留。再次使用时可能需要重新下载图片。</div>
+            <label class="storage-row"><span><input type="checkbox" disabled data-cache="snapshots"> 视频预览拼图</span><strong>—</strong></label>
+            <label class="storage-row"><span><input type="checkbox" disabled data-cache="frames"> 采样帧</span><strong>—</strong></label>
+            <label class="storage-row"><span><input type="checkbox" disabled data-cache="covers"> 视频封面</span><strong>—</strong></label>
+            <div class="hint" id="storageOther"></div>
+            <div class="backup-actions"><button type="button" id="storageClear" class="primary" disabled>清理所选缓存</button><span role="status" id="storageMsg"></span></div>
+            <dialog id="storageDialog" aria-labelledby="storagePrompt">
+              <h2>确认清理缓存？</h2><p id="storagePrompt"></p>
+              <div class="backup-actions"><button type="button" id="storageCancel" autofocus>取消</button><button type="button" class="primary" id="storageApply">确认清理</button></div>
+            </dialog>
+          </div>
+        </div>
         <div class="set-group" data-sgroup="backup">
           <div id="backupStatus" role="status" class="hint"></div>
           <fieldset id="backupControls" disabled>
             <div class="set-sec">
               <h2>下载备份</h2>
               <div class="desc">备份当前已保存的数据或设置。文件可能包含私人观看记录，请妥善保管。</div>
+              <div id="backupStorage" hidden>
+                <div class="backup-sizes">
+                  <span>当前数据库<strong id="backupDbSize"></strong></span>
+                  <button type="button" id="backupManage">查看存储空间</button>
+                </div>
+                <div class="hint" id="backupLimits"></div>
+              </div>
               <div class="fields">
                 <div class="f"><label for="backupScope">备份范围</label><div class="ctl">
-                  <select id="backupScope"><option value="data" selected>仅数据</option><option value="settings">仅设置</option><option value="all">数据和设置</option></select></div></div>
+                  <select id="backupScope" aria-describedby="backupEstimate"><option value="data" selected>仅数据</option><option value="settings">仅设置</option><option value="all">数据和设置</option><option value="database">仅数据库</option><option value="compact">数据库和设置（不含缓存、导出文件）</option></select>
+                  <div class="hint" id="backupEstimate" role="status"></div></div></div>
                 <div class="f"><label for="backupPassword">加密口令</label><div class="ctl">
                   <input type="password" id="backupPassword" autocomplete="new-password" placeholder="留空则不加密">
                   <div class="hint">请单独保存口令；遗忘后无法解密备份。远程访问请使用 HTTPS。</div></div></div>
@@ -459,7 +502,7 @@
                 <h3>备份预览</h3>
                 <dl><dt>备份范围</dt><dd id="backupScopeText"></dd><dt>创建时间</dt><dd id="backupCreated"></dd><dt>应用版本</dt><dd id="backupVersion"></dd><dt>加密状态</dt><dd id="backupEncrypted"></dd><dt>包含凭据</dt><dd id="backupHasCredentials"></dd></dl>
                 <p>选择要恢复的内容：</p>
-                <label class="backup-choice"><input type="checkbox" id="backupDataPart">数据</label>
+                <label class="backup-choice"><input type="checkbox" id="backupDataPart"><span id="backupDataLabel">数据</span></label>
                 <label class="backup-choice"><input type="checkbox" id="backupSettingsPart">设置</label>
                 <p class="warn">恢复会覆盖当前选中的内容，而不是合并。建议先下载当前备份。</p>
                 <button type="button" id="backupRestore">覆盖并恢复…</button>
@@ -580,12 +623,11 @@
     <button type="button" id="confirmStop">确认停止</button>
   </form>
 </dialog>
-<div class="modal" id="modal"><div class="body">
-  <h3 id="modalTitle">字幕原文</h3>
-  <div id="modalMeta" class="muted" style="font-size:12.5px;margin-bottom:12px"></div>
-  <div id="modalBody"></div>
-  <div style="margin-top:16px"><button id="modalClose">关闭</button></div>
-</div></div>
+<dialog id="modal" aria-labelledby="modalTitle" aria-describedby="modalMeta">
+  <div class="transcript-head"><h3 id="modalTitle">字幕原文</h3><button type="button" id="modalClose" autofocus>关闭</button></div>
+  <div id="modalMeta" class="muted" role="status"></div>
+  <div id="modalBody" tabindex="0"></div>
+</dialog>
 <div class="toast" id="toast"></div>
 
 <script src="./assets/echarts.min.js" defer></script>

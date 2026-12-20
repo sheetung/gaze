@@ -27,7 +27,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import random
-import re
 import time
 import urllib.parse
 from dataclasses import dataclass, field
@@ -38,6 +37,17 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from ..config import BilibiliSettings, Config
+from ..core.media import ProviderStop
+# 兼容原有导入；字幕质量规则由平台无关的核心模块维护。
+from ..core.quality import (
+    RELEVANCE_MIN,
+    _MIN_NEEDLES as _MIN_NEEDLES,
+    coverage_ratio as _coverage_ratio,
+    relevance_score,
+    text_similarity,
+    timeline_mismatch,
+    title_needles as title_needles,
+)
 
 API_VIEW = "https://api.bilibili.com/x/web-interface/view"
 API_NAV = "https://api.bilibili.com/x/web-interface/nav"
@@ -69,14 +79,35 @@ RISK_CODES = {-352, -412, -403, 412}
 RISK_HTTP_STATUS = {412, 403}
 
 
+# 登录态失效类业务码：重试无意义，且应直接停止后续日期。
+LOGIN_ERROR_CODES = frozenset({-101, -111})
+
+
 class BilibiliError(RuntimeError):
     def __init__(self, message: str, *, code: int | None = None, risk: bool = False):
         super().__init__(message)
         self.code = code
         self.risk = risk
 
+    @property
+    def auth_failed(self) -> bool:
+        return self.code in LOGIN_ERROR_CODES
 
-class RiskControlError(BilibiliError):
+    @property
+    def safe_message(self) -> str:
+        """可安全展示给用户的说明：只用业务码和固定文案，不回显响应正文。"""
+        if self.auth_failed:
+            return 'B 站登录已失效：请在设置里重新填写 Cookie（SESSDATA）后重试'
+        if self.risk:
+            return '触发 B 站风控：请稍后再试，或减少当天抓取页数'
+        if self.code == -400:
+            return 'B 站拒绝了请求参数（code=-400）：请检查 Cookie 是否完整'
+        if self.code is not None:
+            return f'B 站接口返回错误（code={self.code}），请稍后重试'
+        return 'B 站请求失败：请检查网络、代理或 Cookie 后重试'
+
+
+class RiskControlError(BilibiliError, ProviderStop):
     """触发风控，调用方应退避或停止。"""
 
 
@@ -424,7 +455,7 @@ class BilibiliClient:
 
     async def fetch_subtitles_with_note(
         self, bvid: str, *, aid: int | None = None, cid: int | None = None,
-        title: str = "", tags: list[str] | None = None,
+        title: str = "", tags: list[str] | None = None, duration: int = 0,
     ) -> tuple[SubtitleResult | None, str]:
         """按优先级取第一条可用字幕轨，并做“内容与标题是否对得上”的校验。
 
@@ -451,6 +482,10 @@ class BilibiliClient:
             body = await self._download_subtitle(track.absolute_url, verify_stable=True)
             if not body:
                 rejected.append(f"{track.lan}:下载为空或不稳定")
+                continue
+            reason = timeline_mismatch(body, duration)
+            if reason:
+                rejected.append(f"{track.lan}:{reason}")
                 continue
             text = " ".join(seg["text"] for seg in body)
             if len(text) < 20:
@@ -497,7 +532,7 @@ class BilibiliClient:
                      "isGaiaAvoided": False, "web_location": 1315873},
                     wbi=True,
                 ) or {}
-                subtitles = _extract_subtitles(data)
+                subtitles = _matching_subtitles(data, bvid, aid_v, cid_v)
             except RiskControlError:
                 # 风控必须向上冒泡，不能当成“这条视频没有字幕”吞掉——
                 # 否则上层会继续对其它视频发请求，放大风控影响。
@@ -515,7 +550,7 @@ class BilibiliClient:
                 data = await self._get_json(
                     API_PLAYER_V2, {"cid": cid_v, "aid": aid_v}
                 ) or {}
-                subtitles = _extract_subtitles(data)
+                subtitles = _matching_subtitles(data, bvid, aid_v, cid_v)
             except RiskControlError:
                 raise
             except BilibiliError:
@@ -576,6 +611,13 @@ def _basename_without_ext(url: str) -> str:
     return name.split(".", 1)[0]
 
 
+def _matching_subtitles(data, bvid, aid, cid):
+    for field, expected in (('bvid', bvid), ('aid', aid), ('cid', cid)):
+        if data.get(field) is not None and str(data[field]) != str(expected):
+            return []
+    return _extract_subtitles(data)
+
+
 def _extract_subtitles(player_data: dict[str, Any]) -> list[dict[str, Any]]:
     for key in ("subtitle", "subtitles"):
         node = player_data.get(key)
@@ -606,91 +648,6 @@ def _normalize_segments(body: Iterable[Any]) -> list[dict[str, Any]]:
         segments.append({"start": round(start, 3), "end": round(end, 3), "text": content})
     segments.sort(key=lambda s: (s["start"], s["end"]))
     return segments
-
-
-def _coverage_ratio(segments: list[dict[str, Any]]) -> float:
-    """时间轴覆盖率：已覆盖时长 / (最后一句结束时间)。
-
-    不拿视频总时长做分母——字幕常常只覆盖正文部分，拿总时长算会系统性偏低。
-    """
-    if not segments:
-        return 0.0
-    covered = 0.0
-    end_cursor = 0.0
-    for seg in segments:
-        start = max(seg["start"], end_cursor)
-        if seg["end"] > start:
-            covered += seg["end"] - start
-        end_cursor = max(end_cursor, seg["end"])
-    if end_cursor <= 0:
-        return 0.0
-    return round(min(1.0, covered / end_cursor), 4)
-
-
-# 字幕与标题相关性的最低命中率。低于此值视为“错轨”。
-RELEVANCE_MIN = 0.12
-# 标题有效词少于这个数量时不做相关性判断（纯 emoji / 系列名标题无法判断）
-_MIN_NEEDLES = 2
-
-
-def title_needles(title: str, tags: Iterable[str] = ()) -> list[str]:
-    """从标题与标签里抽出可用来比对的关键词。
-
-    中文标题没有空格，除了整词还会切出 2 字片段，提高与口语字幕的命中概率；
-    中文与拉丁字母相邻处会被切开（``华为WATCH`` → ``华为`` / ``watch``）。
-    """
-    raw = f"{title} " + " ".join(str(t) for t in tags or [])
-    # 先在中英边界插入空格，再按非字母数字切分
-    raw = re.sub(
-        r"(?<=[\u4e00-\u9fff])(?=[A-Za-z0-9])|(?<=[A-Za-z0-9])(?=[\u4e00-\u9fff])",
-        " ",
-        raw,
-    )
-    cleaned = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]+", " ", raw)
-    words: list[str] = []
-    for word in cleaned.split():
-        if len(word) < 2 or word.isdigit():
-            continue
-        # “噔噔噔噔”这类单字重复不是有效关键词
-        if len(set(word)) == 1:
-            continue
-        words.append(word.lower())
-        if re.fullmatch(r"[\u4e00-\u9fff]{4,}", word):
-            words.extend(word[i:i + 2] for i in range(0, len(word) - 1, 2))
-    # 去重保序
-    seen: set[str] = set()
-    out: list[str] = []
-    for word in words:
-        if word not in seen:
-            seen.add(word)
-            out.append(word)
-    return out
-
-
-def relevance_score(title: str, tags: Iterable[str], text: str) -> float | None:
-    """标题/标签关键词在字幕正文中的命中率。
-
-    返回 ``None`` 表示“无法判断”（标题没有可用实词），此时不应据此丢弃字幕。
-    """
-    needles = title_needles(title, tags)
-    if len(needles) < _MIN_NEEDLES:
-        return None
-    body = (text or "")[:2000].lower()
-    if not body:
-        return 0.0
-    hits = sum(1 for needle in needles[:40] if needle in body)
-    return round(hits / min(len(needles), 40), 3)
-
-
-def text_similarity(left: str, right: str) -> float:
-    """字符级 Jaccard 相似度，用于判断两次下载的内容是否一致。"""
-    if not left or not right:
-        return 0.0
-    a = set(left[:4000])
-    b = set(right[:4000])
-    if not a or not b:
-        return 0.0
-    return len(a & b) / len(a | b)
 
 
 def to_local_date(view_at: int, tz: ZoneInfo) -> str:    return datetime.fromtimestamp(view_at, tz).strftime("%Y-%m-%d")

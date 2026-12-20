@@ -93,6 +93,18 @@ ADMIN = {"X-Trim-Userid": "1000", "X-Trim-Isadmin": "true", "X-Trim-Username": "
 READER = {"X-Trim-Userid": "1001", "X-Trim-Isadmin": "false", "X-Trim-Username": "reader"}
 
 
+def test_gateway_transcript_segments_and_plain_text(cfg):
+    for segments in ([], [{'start': 61, 'end': 62, 'text': '原文'}]):
+        with Store(app._load_cfg().db_path) as store:
+            store.save_transcript('BV1backup0001', source='ai', language='ai-zh',
+                                  text='原文', segments=segments, notes='track=ai-zh')
+        status, body = Fake('GET', PREFIX + '/api/transcript?bvid=BV1backup0001',
+                            headers=ADMIN).run(gateway=True).response
+        assert status == 200 and body['bvid'] == 'BV1backup0001'
+        assert body['segments'] == segments and body['text'] == ('' if segments else '原文')
+        assert body['language'] == 'ai-zh' and body['chars'] == 2
+
+
 def _create(body, gateway=False, headers=None):
     path = (PREFIX if gateway else "") + "/api/backup/create"
     return Fake("POST", path, body, headers).run(gateway=gateway)
@@ -116,7 +128,9 @@ def test_status_reports_allowed_scopes(cfg):
     h = Fake("GET", "/api/backup/status").run()
     payload = h.response[1]
     assert h.response[0] == 200 and payload["allowed"] is True
-    assert payload["scopes"] == ["data", "settings", "all"]
+    assert payload["scopes"] == ["data", "settings", "all", "database", "compact"]
+    assert payload['max_expanded_bytes'] == 256 * 1024**2
+    assert payload['sizes'] == {'database': app._load_cfg().db_path.stat().st_size, 'cache': 0, 'exports': 0}
     assert payload["max_archive_bytes"] == app._backup_module().MAX_ARCHIVE_BYTES
 
 
@@ -223,4 +237,124 @@ def test_tcp_without_panel_password_cannot_back_up(cfg, monkeypatch):
     monkeypatch.setattr(app, "_panel_token", lambda: "")
     status = Fake("GET", "/api/backup/status").run()
     assert status.response[0] == 200 and status.response[1]["allowed"] is False
+    assert status.response[1]['sizes'] is None
     assert _create({"scope": "data"}).response[0] == 403
+
+
+def test_compact_backup_ignores_large_cache_and_restores_only_selected_parts(cfg, monkeypatch):
+    settings = app._load_cfg()
+    cache = settings.data_dir / 'cache' / 'nested' / 'large'
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    with cache.open('wb') as f:
+        f.truncate(1024**2)
+    report = settings.data_dir / 'exports' / 'daily.md'
+    report.parent.mkdir(exist_ok=True)
+    report.write_bytes(b'old')
+    monkeypatch.setattr(app._backup_module(), 'MAX_EXPANDED_BYTES', 1024**2)
+    status = Fake('GET', '/api/backup/status').run().response[1]
+    assert status['sizes']['cache'] == 1024**2 and status['sizes']['exports'] == 3
+    assert _create({'scope':'all'}).response[0] == 400
+    blob = _create({'scope':'compact', 'password':'temporary', 'credentials':True}).wfile.getvalue()
+    preview = _preview(blob, 'temporary').response[1]
+    assert preview['manifest']['scope'] == 'compact'
+    assert preview['restorable_parts'] == ['database','settings']
+    report.write_bytes(b'new')
+    result = _restore({'token':preview['token'], 'parts':['database','settings']})
+    assert result.response[0] == 200
+    assert report.read_bytes() == b'new' and cache.stat().st_size == 1024**2
+    with Store(settings.db_path) as store:
+        assert len(store.events_for_date('2026-12-01')) == 1
+
+
+def test_database_only_reader_permissions_and_wal(cfg):
+    (cfg.parent / 'gateway-users').write_text('reader\n', encoding='utf-8')
+    settings = app._load_cfg()
+    with Store(settings.db_path) as store:
+        store.set_meta('test_size', 'x' * 100000)
+        status = Fake('GET', PREFIX+'/api/backup/status', headers=READER).run(gateway=True).response[1]
+        assert status['scopes'] == ['data', 'database']
+        assert _create({'scope':'compact'}, True, READER).response[0] == 403
+        blob = _create({'scope':'database'}, True, READER).wfile.getvalue()
+        manifest = _preview(blob, gateway=True, headers=READER).response[1]['manifest']
+        assert manifest['scope'] == 'database' and manifest['parts'] == ['database']
+        assert manifest['database']['size'] == status['sizes']['database']
+
+
+def test_storage_inventory_and_targeted_cleanup(cfg):
+    settings = app._load_cfg()
+    cache = settings.cache_dir
+    bvid = 'BV' + 'a' * 10
+    files = [cache/'snapshots'/'snapshots'/f'{bvid}-p1-s0-123456789abc.jpg',
+             cache/'frames'/bvid/'preview-17.jpg', cache/'frames'/bvid/f'{bvid}_01.jpg',
+             cache/'covers'/('thumb-' + 'b'*32 + '.img'), cache/'frames'/bvid/'personal.jpg',
+             settings.export_dir/'report.html']
+    for file in files:
+        file.parent.mkdir(exist_ok=True, parents=True)
+        file.write_bytes(b'test')
+    status = Fake('GET', '/api/storage').run().response[1]
+    assert status['can_clear'] and status['sizes']['cache'] == 20
+    assert status['sizes']['cleanable'] == {'snapshots':4, 'frames':8, 'covers':4}
+    route = '/api/storage/clear'
+    for kinds in ([], ['../exports'], ['frames','database'], ['cache'], 'frames'):
+        assert Fake('POST', route, {'kinds':kinds}).run().response[0] == 400
+    body = {'kinds':['snapshots','frames']}
+    app.STATE.running = True
+    assert Fake('POST', route, body).run().response[0] == 409
+    app.STATE.running = False
+    (cfg.parent / 'gateway-users').write_text('reader\n', encoding='utf-8')
+    assert Fake('POST', PREFIX+route, body, READER).run(gateway=True).response[0] == 403
+    assert all(p.exists() for p in files)
+    assert Fake('POST', route, body).run().response == (200, {'ok':True,'removed':3,'bytes':12,'failed':0})
+    assert not any(p.exists() for p in files[:3]) and all(p.exists() for p in files[3:])
+    with Store(settings.db_path) as store:
+        assert len(store.events_for_date('2026-12-01')) == 1
+    assert Fake('GET', '/api/storage').run().response[1]['sizes']['cache'] == 8
+
+
+def test_report_retention_boundaries_and_unrelated_files(cfg):
+    from datetime import date
+    from gaze.render.retention import prune_reports
+    settings = app._load_cfg()
+    root = settings.export_dir
+    root.mkdir(exist_ok=True)
+    settings.render.filename = 'report.{date}'
+    assert settings.render.retention_days == 30
+    for day in ['2026-01-01', '2026-01-02', '2026-01-31', '2026-02-31']:
+        (root / f'{day}-bilibili-daily.html').write_text(f'<title>B站观看日报 · {day}</title>', encoding='utf8')
+        (root / f'report.{day}.md').write_text(f'# B站观看日报 · {day}\n\n> test', encoding='utf8')
+    (root / 'report.2025-01-01.md').write_bytes(b'personal notes')
+    assert prune_reports(settings, today=date(2026, 1, 31))['removed'] == 2
+    assert not list(root.glob('*2026-01-01*')) and len(list(root.iterdir())) == 7
+    settings.render.retention_days = 0
+    assert prune_reports(settings, today=date(2027, 1, 1))['removed'] == 0
+
+
+def test_report_retention_saved_and_history_rendered_without_export(cfg):
+    route = '/api/storage/retention'
+    assert Fake('GET','/api/storage').run().response[1]['retention_days'] == 30
+    settings = app._load_cfg()
+    day = '2026-12-01'
+    old = '2001-01-01'
+    with Store(settings.db_path) as store:
+        store.save_daily_digest(day, {'overview_md':'cached-overview'})
+        store.save_daily_digest(old, {'overview_md':'archived-overview'})
+    settings.export_dir.mkdir(exist_ok=True)
+    file = settings.export_dir / f'{old}-bilibili-daily.html'
+    file.write_text(f'<title>B站观看日报 · {old}</title>', encoding='utf8')
+    for value in [-1, True, 36501, 1.25, '7']:
+        assert Fake('POST',route,{'days':value}).run().response[0] == 400
+    (cfg.parent / 'gateway-users').write_text('reader\n',encoding='utf8')
+    assert Fake('POST',PREFIX+route,{'days':7},READER).run(gateway=True).response[0] == 403
+    assert Fake('POST',route,{'days':0}).run().response[0] == 200 and file.exists()
+    assert Fake('POST',route,{'days':7}).run().response[1]['removed'] == 1
+    assert app._load_cfg().render.retention_days == 7 and not file.exists()
+    for target, marker in [(day,b'cached-overview'),(old,b'archived-overview')]:
+        response = Fake('GET','/api/report?date='+target).run()
+        assert response.response[0] == 200 and marker in response.wfile.getvalue()
+    assert not file.exists()
+    assert Fake('GET','/api/report?date=1999-11-01').run().response[0] == 404
+    saved = _create({'scope':'settings'}).wfile.getvalue()
+    token = _preview(saved).response[1]['token']
+    Fake('POST',route,{'days':0}).run()
+    assert _restore({'token':token,'parts':['settings']}).response[0] == 200
+    assert app._load_cfg().render.retention_days == 7

@@ -22,10 +22,7 @@ class BackupRoutes:
         scope = str(body.get("scope") or "data").strip().lower()
         credentials = bool(body.get("credentials"))
         password = str(body.get("password") or "")
-        if admin:
-            allowed = ("data", "settings", "all")
-        else:
-            allowed = ("data",)
+        allowed = backup.available_scopes(admin)
         if scope not in allowed:
             self._error("备份设置与凭据需要管理员权限", 403)
             return
@@ -36,7 +33,7 @@ class BackupRoutes:
             self._error("有任务正在运行，请等它结束后再备份", 409)
             return
         cfg = _app._load_cfg()
-        raw = _app._read_raw_config() if scope != "data" else {}
+        raw = _app._read_raw_config() if 'settings' in backup.SCOPES[scope] else {}
         try:
             blob = backup.create(cfg, raw, scope, credentials, password)
         except backup.BackupError as exc:

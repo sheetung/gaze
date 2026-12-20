@@ -44,6 +44,10 @@ def progress_stage(stage: str, callback: Callable[[str], None]) -> Iterator[None
 
 def safe_error(exc: Exception) -> str:
     """仅返回已知类型，避免记录动态类名、路径、请求地址或异常正文。"""
+    # 自家异常可提供不含正文的固定说明（业务码 + 处理建议）。
+    text = getattr(exc, 'safe_message', None)
+    if isinstance(text, str) and text:
+        return text
     for kind in (httpx.ReadTimeout, httpx.ConnectTimeout, httpx.TimeoutException,
                  httpx.ConnectError, httpx.HTTPError, TimeoutError, FileNotFoundError,
                  PermissionError, OSError, ValueError, TypeError, RuntimeError):

@@ -3,6 +3,9 @@
 模块划分：
 
     config      配置加载（TOML + 环境变量覆盖）
+    core        通用媒体契约与字幕质量规则
+    providers   来源适配与旧缓存兼容
+    services    不依赖观看记录的单条分析
     store       SQLite 持久层（幂等、可断点续跑）
     fetch       哔哩哔哩接口访问（历史记录 / 视频详情 / 字幕 / WBI 签名）
     transcript  正文获取与转写兜底（本地 faster-whisper / 云端 ASR）
@@ -15,4 +18,4 @@
     cli         命令行入口
 """
 
-__version__ = "0.9.4"
+__version__ = "0.11.0"

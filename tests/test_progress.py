@@ -8,7 +8,8 @@ import httpx
 import pytest
 
 from gaze.config import _ENV_OVERRIDES, load_config
-from gaze.fetch.bilibili import RiskControlError
+from gaze.fetch.bilibili import BilibiliError, RiskControlError
+from gaze.progress import safe_error
 from gaze.llm.client import LLMClient
 from gaze.progress import ProgressEvent, current_item, current_progress
 from gaze.service import DigestService
@@ -16,6 +17,18 @@ from gaze.store import Store, WatchEvent
 
 DAY = "2026-12-01"
 PRIVATE = "https://secret.example/secret?key=private-text"
+
+
+def test_safe_error_reports_bilibili_reasons_without_payload():
+    assert safe_error(BilibiliError("正文 https://secret.example?key=x", code=-101)).startswith("B 站登录已失效")
+    assert "private" not in safe_error(BilibiliError("secret body", code=-101))
+    assert safe_error(BilibiliError("x", code=-111)).startswith("B 站登录已失效")
+    assert safe_error(BilibiliError("x", code=-352, risk=True)).startswith("触发 B 站风控")
+    assert "code=-400" in safe_error(BilibiliError("x", code=-400))
+    assert safe_error(BilibiliError("x", code=12345)) == "B 站接口返回错误（code=12345），请稍后重试"
+    # 非自家异常仍然只给类型名，避免回显正文。
+    assert safe_error(RuntimeError(PRIVATE)) == "RuntimeError"
+    assert safe_error(ValueError(PRIVATE)) == "ValueError"
 
 
 class Frames:
@@ -123,6 +136,54 @@ async def test_partial_batches_keep_notes_and_do_not_suspend(service):
     assert sum("第 2/2 批" in e and "输入 37 / 输出 7" in e and "耗时" in e for e in logs) == 2
     assert sum("获得 2/2 帧" in e for e in logs) == 2
     assert sum("保留 1 条描述" in e for e in logs) == 2
+
+
+@pytest.mark.asyncio
+async def test_repair_mismatched_done_track_without_rerunning_good_video(service):
+    from gaze.fetch.bilibili import SubtitleResult
+    svc, logs = service
+    bad, good = [ev.bvid for ev in svc.store.events_for_date(DAY)]
+    for bvid, end in [(bad, 3659), (good, 1661)]:
+        svc.store.save_video_meta(bvid, {'title': '显卡测试', 'duration': 4000,
+                                         'pages': [{'duration': 1660, 'cid': 7}]})
+        svc.store.save_transcript(bvid, source='ai', language='ai-zh', text='wrong-track' * 20,
+                                  segments=[{'start': 0, 'end': end}], coverage=.94)
+        svc.store.save_video_digest(bvid, {'status':'done', 'summary':'old'})
+    calls = []
+    async def fetch(bvid, **kw):
+        calls.append((bvid, kw['cid'], kw['duration']))
+        return SubtitleResult('wrong-track' * 20, [{'start':3659,'end':3660}], source='ai'), ''
+    svc.bili.fetch_subtitles_with_note = fetch
+    def handler(request):
+        assert b'wrong-track' not in request.content
+        if json.loads(request.content)['model'] == 'private-vision':
+            return response({'segments':[{'visual':'显卡'}]})
+        return response({'one_liner':'显卡', 'summary':'new'})
+    summary = await process(service, handler)
+    assert calls == [(bad, 7, 1660)] and not summary.failed
+    assert summary.processed == summary.skipped == 1 and svc.frame_fetcher.calls == [bad]
+    assert svc.store.get_transcript(bad)['source'] == 'none'
+    assert svc.store.get_video_digest(good)['summary'] == 'old'
+    assert svc.store.get_video_digest(bad)['summary'] == 'new'
+
+
+@pytest.mark.asyncio
+async def test_try_next_track_when_first_exceeds_duration(service):
+    from gaze.fetch.bilibili import BilibiliClient, SubtitleTrack, _matching_subtitles
+    svc, _ = service
+    svc.config.bilibili.sessdata = 'test'
+    client = BilibiliClient(svc.config.bilibili)
+    async def tracks(*args, **kwargs):
+        return [SubtitleTrack('ai-zh', 'bad'), SubtitleTrack('zh', 'good')]
+    async def download(url, **kwargs):
+        return [{'start':0, 'end':3659 if url == 'bad' else 1662, 'text':'有效文本' * 30}]
+    client.fetch_subtitle_tracks, client._download_subtitle = tracks, download
+    sub, _ = await client.fetch_subtitles_with_note('A', duration=1660)
+    assert sub.source == 'cc'
+    data = {'aid':1, 'cid':2, 'bvid':'A', 'subtitle':{'subtitles':[{'lan':'zh'}]}}
+    assert _matching_subtitles(data, 'A', 1, 2)
+    for field in ('aid', 'cid', 'bvid'):
+        assert not _matching_subtitles({**data, field:'different'}, 'A', 1, 2)
 
 
 @pytest.mark.asyncio

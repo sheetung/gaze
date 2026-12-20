@@ -32,6 +32,11 @@ from ..progress import ProgressEvent, current_progress, current_stage, safe_erro
 class LLMError(RuntimeError):
     usage: Usage | None = None
 
+    def __init__(self, message: str, *, safe: str | None = None):
+        super().__init__(message)
+        # safe_message 只放固定文案或状态码；原始 message 可能含上游响应正文。
+        self.safe_message = safe
+
 
 MAX_RETRY_AFTER_SEC = 60.0
 # 上游连续失败到这个次数就熔断：宁可当天只出统计版，也不要把 19 条视频
@@ -106,7 +111,7 @@ class LLMResponse:
 def extract_json(text: str) -> Any:
     """从模型输出里尽量抠出一个 JSON 对象/数组。"""
     if not text:
-        raise LLMError("模型返回为空")
+        raise LLMError("模型返回为空", safe="模型返回为空")
     stripped = text.strip()
     fence = re.match(r"^```(?:json)?\s*(.*?)\s*```$", stripped, re.S)
     if fence:
@@ -122,7 +127,7 @@ def extract_json(text: str) -> Any:
             return json.JSONDecoder().raw_decode(stripped, start.start())[0]
         except json.JSONDecodeError:
             pass
-    raise LLMError("无法解析模型返回的 JSON")
+    raise LLMError("无法解析模型返回的 JSON", safe="模型返回内容无法解析")
 
 
 def _json_object(response: LLMResponse, limit: int, required_text: str | None = None) -> dict[str, Any]:
@@ -246,12 +251,12 @@ class LLMClient:
         retries: int = 4,
     ) -> LLMResponse:
         if not self.settings.api_key:
-            raise LLMError("未配置 API Key")
+            raise LLMError("未配置 API Key", safe="未配置模型 API Key，请先在设置里填写")
         if self.upstream_blocked:
             raise LLMError(
                 f"上游模型服务暂时不可用（{self.upstream_reason or '连续失败'}），"
                 "已暂停调用，稍后会自动恢复"
-            )
+            , safe="上游模型服务暂时不可用，已暂停调用，稍后会自动恢复")
         payload: dict[str, Any] = {
             "model": model or self.settings.item_model,
             "messages": messages,
@@ -281,7 +286,7 @@ class LLMClient:
                     self._note_upstream_failure(f"网络 {safe_error(exc)}")
                     limit = 2 if self._fail_streak >= 2 else retries
                     delay = min(30.0, 2 ** attempt) + random.uniform(0, 0.8)
-                    last_error = LLMError(f"网络错误：{exc}")
+                    last_error = LLMError(f"网络错误：{exc}", safe="模型请求网络错误，请检查网络或代理")
                     retries_used += 1
                     self._emit_event(
                         f"模型网络异常（{safe_error(exc)}），等待 {delay:.1f} 秒后重试（{attempt + 1}/{limit}）"
@@ -299,7 +304,8 @@ class LLMClient:
                     payload.pop("response_format", None)
                     downgrade_attempted = True
                     last_error = LLMError(
-                        f"上游拒绝 response_format（HTTP 400），已降级重试：{resp.text[:200]}"
+                        f"上游拒绝 response_format（HTTP 400），已降级重试：{resp.text[:200]}",
+                        safe="上游拒绝指定响应格式（HTTP 400），已改用纯文本重试",
                     )
                     self._emit_event("上游拒绝指定响应格式（HTTP 400），改用纯文本 JSON 重试")
                     continue
@@ -323,7 +329,8 @@ class LLMClient:
                     )
                     await asyncio.sleep(delay)
                     last_error = LLMError(
-                        f"上游限流/错误 HTTP {resp.status_code}: {resp.text[:200]}"
+                        f"上游限流/错误 HTTP {resp.status_code}: {resp.text[:200]}",
+                        safe=f"上游限流或服务异常（HTTP {resp.status_code}），重试次数已用尽",
                     )
                     attempt += 1
                     if attempt >= limit:
@@ -333,14 +340,16 @@ class LLMClient:
                 if resp.status_code >= 400:
                     self._emit_event(f"模型请求失败（HTTP {resp.status_code}）", "ERROR")
                     raise LLMError(
-                        f"LLM 请求失败 HTTP {resp.status_code}: {resp.text[:500]}"
+                        f"LLM 请求失败 HTTP {resp.status_code}: {resp.text[:500]}",
+                        safe=f"模型请求失败（HTTP {resp.status_code}）",
                     )
 
                 data = resp.json()
                 choices = data.get("choices") or []
                 if not choices:
                     self._emit_event("模型响应缺少候选项" + ("，准备重试" if attempt + 1 < retries else "，重试次数已用尽"))
-                    last_error = LLMError(f"响应缺少 choices: {str(data)[:300]}")
+                    last_error = LLMError(f"响应缺少 choices: {str(data)[:300]}",
+                                          safe="模型返回内容缺少候选项（choices）")
                     retries_used += 1
                     attempt += 1
                     continue
@@ -367,7 +376,7 @@ class LLMClient:
                 })
                 return LLMResponse(text=content, usage=usage, raw=data)
 
-        raise last_error or LLMError("LLM 请求失败")
+        raise last_error or LLMError("LLM 请求失败", safe="模型请求失败")
 
     def _check_budget(self) -> None:
         """单日 token 预算闸门：0/未设置表示不限制。"""
@@ -376,7 +385,7 @@ class LLMClient:
             raise LLMError(
                 f"已达单日 token 预算上限（已用 {self.usage.total} / 上限 {limit}），"
                 "为避免继续产生费用，本次不再发起新的模型请求。"
-            )
+            , safe="已达单日 token 预算上限，本次不再请求模型")
 
     async def chat_json(
         self,

@@ -72,7 +72,7 @@ def test_ui_offers_all_six_ranges_with_7d_default():
 def test_heatmap_is_decoupled_from_the_selected_range():
     # 热力图固定取最近一年，不跟着区间变
     assert "TREND.heat" in HTML
-    assert "trendHeatmap(TREND.heat.length ? TREND.heat : data)" in HTML
+    assert "trendHeatmap(TREND.heat.length || TREND.heatError ? TREND.heat : data)" in HTML
     assert "不随上方区间变化" in HTML
 
 

@@ -178,12 +178,6 @@ class DailyScheduler:
         except Exception:
             return cfg.schedule, ZoneInfo("UTC")
 
-    def _next_trigger(self) -> tuple[Any | None, datetime | None]:
-        settings, tz = self._settings_and_tz()
-        if settings is None or tz is None:
-            return settings, None
-        return settings, compute_next_run(self._clock(), settings, tz)
-
     def _run_once(self, settings: Any, reason: str) -> None:
         label = "补跑" if reason == "catch_up" else "定时"
         try:
@@ -199,34 +193,38 @@ class DailyScheduler:
             self._last_error = error
         self._log(f"{label}任务结束：{status}")
 
-    def _loop(self) -> None:  # pragma: no cover - 线程主体由测试间接覆盖
-        catch_up_done = False
+    def _loop(self) -> None:
+        startup = True
+        pending = None
+        last_fired = None
         while not self._stop.is_set():
-            settings, next_run = self._next_trigger()
+            settings, tz = self._settings_and_tz()
+            now = self._clock()
+            next_run = compute_next_run(now, settings, tz) if tz else None
             with self._lock:
                 self._next_run = next_run
 
-            enabled = bool(settings is not None and getattr(settings, "enabled", False))
-            if enabled and getattr(settings, "catch_up", True) and not catch_up_done:
-                catch_up_done = True
-                with self._lock:
-                    self._next_run = next_run
-                self._run_once(settings, "catch_up")
-                continue
-
             wait = IDLE_WAIT_SEC
             if next_run is not None:
-                wait = (next_run - self._clock()).total_seconds()
+                local = now.astimezone(tz) if now.tzinfo else now.replace(tzinfo=tz)
+                # next_run 已校验配置。只允许触发当地当天的计划，跨日唤醒不补发过期任务。
+                today = datetime.combine(local.date(), next_run.time(), tzinfo=tz)
+                days = normalize_days(settings.days)
+                due = local >= today and (not days or WEEKDAYS[local.weekday()] in days)
+                if due and today != last_fired:
+                    # 30 分钟仅是检查间隔。只有之前等待的计划到点才触发，
+                    # 配置重载不能把已过去的时间当作一次启动补跑。
+                    scheduled = pending == today or (startup and local == today)
+                    if scheduled or (startup and settings.catch_up):
+                        last_fired = today
+                        startup = False
+                        pending = None
+                        self._run_once(settings, 'schedule' if scheduled else 'catch_up')
+                        continue
+                wait = next_run.timestamp() - local.timestamp()
                 wait = min(max(wait, MIN_WAIT_SEC), MAX_WAIT_SEC)
 
+            startup = False
+            pending = next_run
             if self._wakeup.wait(timeout=wait):
                 self._wakeup.clear()
-                if self._stop.is_set():
-                    break
-                catch_up_done = False  # 配置可能变了：重新评估补跑
-                continue
-            if self._stop.is_set():
-                break
-            if next_run is None:
-                continue  # 未启用：下一轮重新判断
-            self._run_once(settings, "schedule")

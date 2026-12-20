@@ -50,6 +50,39 @@ def test_heatmap_is_a_year_view_that_fills_width_with_hover():
     assert 'jumpToDate(cell.dataset.date)' in HTML
 
 
+def test_heatmap_always_ends_on_today_and_supports_today_without_record():
+    code = HTML[HTML.index('function trendHeatmap('):HTML.index('function layoutHeatmap(')]
+    assert 'byDate[d.date] = d' in code
+    assert 'var endStr = (S.today && S.today)' in code
+    assert 'fmtDay(new Date())' in code
+    assert 'future: key > (S.today || key)' in code
+    # 当天有记录时，格子必须有 has 与对应等级
+    assert 'rec ? Math.min(4, Math.max(1, Math.ceil((rec.minutes || 0) / max * 4))) : 0' in code
+
+
+def test_heatmap_request_refreshes_and_reports_failure():
+    code = HTML[HTML.index('function loadTrendStats('):HTML.index('function jumpToDate(')]
+    assert 'api(heatUrl).catch' in code
+    assert 'TREND.heatError' in code
+    assert '全年热力图加载失败' in code
+    assert 'TREND.data = (res[0].dates || [])' in code
+    assert 'TREND.heat = res[1].dates || []' in code
+    # 不再复用旧的 TREND.heat 结果
+    assert 'TREND.heat.length ? Promise.resolve' not in code
+
+
+def test_trend_range_dates_use_local_format():
+    code = HTML[HTML.index('function trendRangeDates('):HTML.index('function trendRangeBar(')]
+    assert 'fmtDay(new Date())' in code
+    assert 'fmtDay(d)' in code
+
+
+def test_trend_refreshes_when_returning_to_page():
+    assert 'refreshOnReturn' in HTML
+    assert 'visibilitychange' in HTML
+    assert 'window.addEventListener("focus"' in HTML
+
+
 def test_heatmap_scales_with_width_and_becomes_draggable():
     assert "function layoutHeatmap(" in HTML
     assert "layoutHeatmap();" in HTML          # 渲染后调用

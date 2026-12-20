@@ -20,7 +20,7 @@ from typing import Any, Mapping, Sequence
 
 from ..config import LLMSettings
 from ..llm.client import LLMClient, Usage
-from ..transcript.pipeline import Transcript
+from ..core.media import TextEvidence as Transcript
 from ..vision.sampler import VisualResult
 from .density import compute_density
 
@@ -42,7 +42,7 @@ CHUNK_PROMPT = """请提炼下面这段视频字幕讲了什么，只输出 JSON
 """
 
 FINAL_SYSTEM = (
-    "你是用户的知识管理助手，负责把用户看过的 B站视频整理成可回顾的笔记。"
+    "你是用户的知识管理助手，负责把视频内容整理成可回顾的笔记。"
     "只依据给定材料，不要臆测，不要写成营销文案。"
 )
 
@@ -72,7 +72,7 @@ FINAL_PROMPT = """请基于文末提供的材料，为该视频写一份总结�
 # 视频信息
 目标摘要字数：约 {target_chars} 字
 标题：{title}
-UP主：{up_name}
+作者：{up_name}
 时长：{duration}
 分区/标签：{tags}
 简介：{desc}
@@ -108,7 +108,7 @@ FALLBACK_PROMPT = """请诚实地总结下方视频（未拿到字幕，仅依�
 {taxonomy_guide}
 # 视频信息（{visual_part}）
 标题：{title}
-UP主：{up_name}
+作者：{up_name}
 时长：{duration}
 标签：{tags}
 简介：{desc}

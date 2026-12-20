@@ -537,7 +537,7 @@ async def test_process_day_starts_max_concurrency_workers(tmp_path: Path):
     gate = asyncio.Event()
     active = {"now": 0, "peak": 0}
 
-    async def fake_process(bili, llm, ev):
+    async def fake_process(bili, llm, ev, *, force=False):
         active["now"] += 1
         active["peak"] = max(active["peak"], active["now"])
         if active["now"] >= 3:

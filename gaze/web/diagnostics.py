@@ -37,6 +37,27 @@ def clean(value: str, secrets: tuple[str, ...]) -> str:
     return ' '.join(value.split())[:1024]
 
 
+def _storage_info(path):
+    """Diagnostic export must never create, migrate or print a database path."""
+    if not path.is_file():
+        return {}
+    try:
+        from contextlib import closing
+        from ..storage.schema import SCHEMA_VERSION
+        with closing(sqlite3.connect(path.absolute().as_uri() + '?mode=ro', uri=True, timeout=.3)) as db:
+            db.execute('PRAGMA trusted_schema=OFF')
+            version = db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+            if not version or version[0] != str(SCHEMA_VERSION):
+                return {}
+            last = db.execute('SELECT version, duration_ms FROM schema_migrations ORDER BY version DESC LIMIT 1').fetchone()
+            fields = {'数据库版本': SCHEMA_VERSION}
+            if last and last[0] == SCHEMA_VERSION and type(last[1]) is int and 0 <= last[1] <= 86400000:
+                fields['最近迁移'] = f'{SCHEMA_VERSION-1} → {SCHEMA_VERSION}，成功，{last[1]} ms'
+            return fields
+    except (OSError, sqlite3.Error):
+        return {}
+
+
 def context(cfg: Config, gateway: bool, force: bool) -> tuple[str, tuple[str, ...]]:
     secrets = (cfg.llm.api_key, cfg.bilibili.sessdata, cfg.bilibili.bili_jct, cfg.bilibili.buvid3,
                cfg.webhook.url, cfg.webhook.secret, cfg.asr.cloud_api_key)
@@ -61,6 +82,7 @@ def context(cfg: Config, gateway: bool, force: bool) -> tuple[str, tuple[str, ..
               '裁剪黑边': '开' if cfg.vision.crop_black_bars else '关',
               '每批帧数': cfg.vision.frames_per_request, '并发数': cfg.bilibili.max_concurrency,
               '忽略缓存': '是' if force else '否'}
+    fields.update(_storage_info(cfg.db_path))
     return '\n'.join(f'{key}  {value}' for key, value in fields.items()), secrets
 
 

@@ -6,7 +6,7 @@
 
 单条总结 → 每日回顾 → 长期画像 · 词表自己长 · 本地运行 · 只读访问
 
-![Version](https://img.shields.io/badge/version-0.11.0-fb5c8d?style=flat-square)
+![Version](https://img.shields.io/badge/version-0.11.1-fb5c8d?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![Deps](https://img.shields.io/badge/运行时依赖-httpx%20%2B%20cryptography%20%2B%20tzdata-fb5c8d?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-0f9d76?style=flat-square)
@@ -54,6 +54,8 @@
 ## 部署
 
 ### Docker（推荐）
+
+默认镜像不安装 ffmpeg，B 站官方预览图采样和普通日报不需要它。当前 Docker 部署不提供本地视频抽帧或音频切片命令。需要这些高级能力时，应在宿主机或独立服务中提供对应媒体处理能力，不要把 ffmpeg 作为观己核心运行依赖。
 
 ```bash
 mkdir gaze && cd gaze

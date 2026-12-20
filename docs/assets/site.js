@@ -80,7 +80,7 @@ function syncTheme() {
   theme.title = dark ? '切换到浅色' : '切换到深色';
   showReport(root.dataset.theme);
   showPreview(document.querySelector('#preview [aria-selected=true]'));
-  drawWaves();
+  prepareWaves();
 }
 function setTheme(mode) {
   root.dataset.theme = mode;
@@ -127,44 +127,124 @@ document.querySelectorAll('pre').forEach(block => {
   block.append(copy);
 });
 
-// Draw a static field of sampled waves, leaving the headline clear.
 const canvas = document.querySelector('canvas');
-function drawWaves() {
-  const {clientWidth:w, clientHeight:h} = canvas;
+const ctx = canvas.getContext('2d');
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const pointer = {x:0, y:0, targetX:0, targetY:0, active:false, strength:0};
+let w, h, base, dark, stars;
+let visible = false, frame = 0, previous = 0, time = 0;
+
+function prepareWaves() {
+  w = canvas.clientWidth;
+  h = canvas.clientHeight;
+  base = document.querySelector('.window').offsetTop;
   const scale = Math.min(devicePixelRatio, 2);
   canvas.width = w * scale;
   canvas.height = h * scale;
-  const ctx = canvas.getContext('2d');
   ctx.scale(scale, scale);
-  const dark = root.dataset.theme === 'dark';
+  dark = root.dataset.theme === 'dark';
   const gradient = ctx.createLinearGradient(0, 0, w, 0);
   gradient.addColorStop(0, dark ? '#ff80ac' : '#df4d86');
   gradient.addColorStop(.48, '#cf89ee');
   gradient.addColorStop(1, dark ? '#9195ff' : '#6965da');
   ctx.fillStyle = gradient;
-  const base = document.querySelector('.window').offsetTop;
   let seed = 19;
   const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
-  for (let i = 0; i < w / 3; i++) {
+  stars = Array.from({length:Math.ceil(w / 3)}, () => {
     const x = random() * w;
     const y = random() * base * 1.3;
     const size = random() ** 4 * 2 + .6;
-    ctx.globalAlpha = random() * Math.abs(x / w - .5) * 1.55;
-    ctx.fillRect(x, y, size, size);
+    return {x, y, size, alpha:random() * Math.abs(x / w - .5) * 1.55};
+  });
+  drawWaves();
+}
+
+function drawWaves() {
+  ctx.clearRect(0, 0, w, h);
+  for (const star of stars) {
+    ctx.globalAlpha = star.alpha;
+    ctx.fillRect(star.x + 6 * Math.sin(time * .4 + star.y),
+      star.y + 5 * Math.cos(time * .5 + star.x), star.size, star.size);
   }
   const amplitude = Math.min(1, w / 950);
-  for (let row = 0; row < 64; row++) {
-    const t = row / 63;
-    ctx.globalAlpha = (dark ? .72 : .43) * (1 - t ** 1.3);
-    for (let x = 0; x < w; x += 5) {
+  const radius = Math.min(165, w * .23);
+  const drift = Math.sin(time * .36) * .19;
+  const step = Math.max(5, w / 400);
+  for (let row = 0; row < 56; row++) {
+    const t = row / 55;
+    ctx.globalAlpha = (dark ? .78 : .48) * (1 - t ** 1.3);
+    ctx.beginPath();
+    for (let x = 0; x < w; x += step) {
       const u = x / w;
-      const wave = 90 * Math.cos(u * 6.28 + 2.95 + t * 2)
-        + 49 * Math.sin(u * 14 + t * 4.2) + 24 * Math.cos(u * 20 + t * 4);
+      const wave = 90 * Math.cos(u * 6.28 + 2.95 + t * 2 + drift)
+        + 42 * Math.sin(u * 14 + t * 4.2 - time * .45)
+        + 20 * Math.cos(u * 20 + t * 4 - time * .72);
       const y = base - 35 + amplitude * wave + 218 * t;
-      ctx.fillRect(x, y, 1.35, 1.35);
+      const dx = x - pointer.x, dy = y - pointer.y;
+      const distance2 = dx * dx + dy * dy;
+      if (pointer.strength > .001 && distance2 < radius * radius) {
+        // Fade the displacement and its slope to zero at the ripple edge.
+        const r = Math.sqrt(distance2) / radius;
+        const falloff = pointer.strength * (1 - r * r) ** 2;
+        const ripple = 12 * Math.sin(11 * r - time * 4);
+        ctx.rect(x + falloff * dx * .45, y + falloff * (dy * .5 + ripple), 1.45, 1.45);
+      } else {
+        ctx.rect(x, y, 1.35, 1.35);
+      }
     }
+    ctx.fill();
   }
 }
+
+function animate(now) {
+  frame = requestAnimationFrame(animate);
+  if (now - previous < 32) return;
+  const dt = Math.min((now - previous) / 1000, .06);
+  previous = now;
+  time += dt;
+  const follow = 1 - Math.exp(-dt * 14);
+  pointer.x += (pointer.targetX - pointer.x) * follow;
+  pointer.y += (pointer.targetY - pointer.y) * follow;
+  pointer.strength += (Number(pointer.active) - pointer.strength) * (1 - Math.exp(-dt * 6));
+  drawWaves();
+}
+
+function updateMotion() {
+  cancelAnimationFrame(frame);
+  pointer.active = false;
+  pointer.strength = 0;
+  if (visible && !document.hidden && !dialog.open && !reducedMotion.matches) {
+    previous = performance.now();
+    frame = requestAnimationFrame(animate);
+  } else if (reducedMotion.matches) {
+    time = 0;
+    drawWaves();
+  }
+}
+
+const banner = canvas.closest('.hero');
+banner.addEventListener('pointermove', event => {
+  if (event.pointerType === 'touch' || reducedMotion.matches) return;
+  const bounds = canvas.getBoundingClientRect();
+  pointer.targetX = event.clientX - bounds.left;
+  pointer.targetY = event.clientY - bounds.top;
+  if (pointer.strength < .01) {
+    pointer.x = pointer.targetX;
+    pointer.y = pointer.targetY;
+  }
+  pointer.active = true;
+});
+function releasePointer() { pointer.active = false; }
+banner.addEventListener('pointerleave', releasePointer);
+window.addEventListener('blur', releasePointer);
+window.addEventListener('scroll', releasePointer, {passive:true});
+document.addEventListener('visibilitychange', updateMotion);
+reducedMotion.addEventListener('change', updateMotion);
+new MutationObserver(updateMotion).observe(dialog, {attributes:true, attributeFilter:['open']});
+new IntersectionObserver(([entry]) => {
+  visible = entry.isIntersecting;
+  updateMotion();
+}).observe(canvas);
 syncTheme();
 window.addEventListener('load', () => {
   if (navigator.connection?.saveData) return;
@@ -172,4 +252,4 @@ window.addEventListener('load', () => {
   alternate.fetchPriority = 'low';
   alternate.src = './images/report-' + (root.dataset.theme === 'dark' ? 'light' : 'dark') + '.png';
 });
-new ResizeObserver(drawWaves).observe(canvas);
+new ResizeObserver(prepareWaves).observe(banner);

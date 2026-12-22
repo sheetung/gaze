@@ -32,9 +32,10 @@ from .digest.analyzer import (
     build_items_payload,
     compute_stats,
 )
-from .core.media import AnalysisRequest, MediaIdentity
+from .core.media import AnalysisRequest, MediaIdentity, ProviderStop
+from .asr.pipeline import SpeechBatch
 from .providers.bilibili import (
-    BilibiliClient, BilibiliProvider, RiskControlError, default_frames, describe_block,
+    BilibiliClient, BilibiliProvider, default_frames, describe_block,
     history_for_day, reusable_digest,
 )
 from .services.video import VideoAnalyzer
@@ -176,6 +177,7 @@ class DigestService:
         self._concurrency = max(1, int(config.bilibili.max_concurrency or 1))
         self._item_sem = asyncio.Semaphore(self._concurrency)
         self._analyzer = self._new_analyzer()
+        self._speech = None
 
     def _new_analyzer(self):
         return VideoAnalyzer(self.config.llm, self.config.vision, self._log, describe_block)
@@ -270,6 +272,8 @@ class DigestService:
 
             consecutive_errors = 0
             abort_reason = ""
+            self._speech = SpeechBatch(self.config.data_dir / '.asr',
+                                       lambda: bool(abort_reason or bili.stop_requested or self._is_cancelled()), self._log)
 
             def trip_if_needed(kind: str, message: str) -> bool:
                 """记一次失败，达到阻断阈值则熔断停止整个任务；返回是否已熔断。"""
@@ -311,7 +315,16 @@ class DigestService:
                                 return
                         else:
                             consecutive_errors = 0
-                    except RiskControlError as exc:
+                    except asyncio.CancelledError:
+                        if asyncio.current_task().cancelling():
+                            raise
+                        if not abort_reason and not bili.stop_requested:
+                            summary.cancelled = True
+                            abort_reason = '任务或语音授权已取消'
+                            self._log(abort_reason, '任务', 'WARN')
+                        return
+                    except ProviderStop as exc:
+                        abort_reason = '平台要求停止'
                         summary.stopped_by_risk = True
                         summary.failed.append({"bvid": ev.bvid, "title": ev.title,
                                                "reason": f"风控停止：{exc}"})
@@ -353,9 +366,11 @@ class DigestService:
             started = time.monotonic()
             self._log(f"开始处理视频 · {ev.title[:40]}", "单条", safe="开始处理视频")
             provider = BilibiliProvider(bili, self.store, self.transcripts, self.audio_fetcher,
-                                        self.frame_fetcher, self.config.cache_dir, self._log, history=ev)
+                                        self.frame_fetcher, self.config.cache_dir, self._log, history=ev,
+                                        speech=self._speech)
             request = AnalysisRequest(MediaIdentity('bilibili', ev.bvid), ev.watched_seconds, force)
-            analysis = await self._analyzer.analyze(request, provider, llm, vocabulary=self._vocabulary)
+            analysis = await self._analyzer.analyze(request, provider, llm, vocabulary=self._vocabulary,
+                                                    cancelled=self._speech.cancelled if self._speech else self._is_cancelled)
             result = analysis.digest
             visual = analysis.visual
             if visual.frames:
@@ -586,7 +601,7 @@ class DigestService:
         result["failed"] = run_summary.failed
         result["weak_evidence"] = run_summary.weak_evidence
         result["stopped_by_risk"] = run_summary.stopped_by_risk
-        if not skip_digest:
+        if not skip_digest and not run_summary.cancelled and not run_summary.stopped_by_risk:
             # 本轮有新总结时，当日汇总必须重算，否则会出现「新增了视频但分析还是旧的」
             report = await self.build_report(
                 target, force=force or run_summary.processed > 0

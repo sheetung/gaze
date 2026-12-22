@@ -485,6 +485,7 @@ function itemsSectionHtml(d){
   }
   shown.forEach(function(it,i){
     var ev=EV[it.evidence]||EV.unknown;
+    if(/^asr/.test(it.transcript_source)) ev=[speechLabel(it.transcript_source)+(it.has_frames?' + 画面':''),ev[1]];
     html+='<article class="item fade">';
     html+='<div class="head">';
     var cover=safeUrl(it.cover), videoUrl=safeUrl(it.url);
@@ -556,8 +557,8 @@ function itemsSectionHtml(d){
     if(it.tags&&it.tags.length){
       html+='<div class="tags">'+it.tags.map(function(t){return '<span class="tag">'+esc(t)+'</span>';}).join("")+'</div>';
     }
-    html+='<div class="item-actions"><button type="button" aria-haspopup="dialog" data-tr="'+esc(it.bvid)+'">查看字幕原文</button>'+
-      '<span class="badge">'+(it.transcript_chars||0)+' 字 · '+esc(it.transcript_source||"none")+'</span>'+
+    html+='<div class="item-actions"><button type="button" aria-haspopup="dialog" data-tr="'+esc(it.bvid)+'">'+(/^asr/.test(it.transcript_source)?'查看转写原文':'查看字幕原文')+'</button>'+
+      '<span class="badge">'+(it.transcript_chars||0)+' 字 · '+esc(speechLabel(it.transcript_source))+'</span>'+
       (it.transcript_notes?'<span class="muted" style="font-size:11.5px">'+esc(it.transcript_notes)+'</span>':'')+
       '</div></article>';
   });
@@ -1546,10 +1547,13 @@ function saveSettings(){
     }
     if($("webPort").disabled) delete body.web.port;
   }
+  if(!speechSettings.attach(body)) return;
+  $("btnSave").disabled=true;
   $("saveMsg").textContent="保存中…";
   api("./api/config",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})
     .then(function(r){
       S.config=r.config;
+      if(r.speech) speechSettings.saved(r.speech);
       fillSettings(r.config);
       if(r.schedule) renderScheduleStatus({schedule:r.schedule});
       $("sessdata").value="";$("bilijct").value="";$("apiKey").value="";$("hookSecret").value="";
@@ -1563,7 +1567,8 @@ function saveSettings(){
       $("saveMsg").textContent="已保存";
       toast("设置已保存");
     })
-    .catch(function(e){$("saveMsg").textContent="保存失败："+e.message;});
+    .catch(function(e){$("saveMsg").textContent="保存失败："+e.message;})
+    .finally(function(){ $("btnSave").disabled=false; if(body.speech) speechSettings.unlock(); });
 }
 
 /* ---------------- 定时自动生成 ---------------- */
@@ -1664,13 +1669,13 @@ function waitForRestart(target){
   setTimeout(ping,900);
 }
 
-/* 关于：版本 / 仓库链接 */
+/* 关于：版本 / 项目主页 */
 function renderAbout(app){
   var ver=app.version||"—";
   $("aboutVersion").textContent=ver;
-  var gh=safeUrl(app.github);
-  $("aboutGithub").innerHTML = gh
-    ? '<a href="'+esc(gh)+'" target="_blank" rel="noopener" style="color:var(--accent)">'+esc(gh.replace(/^https?:\/\//,""))+' ↗</a>'
+  var home=safeUrl(app.homepage);
+  $("aboutHomepage").innerHTML = home
+    ? '<a href="'+esc(home)+'" target="_blank" rel="noopener" style="color:var(--accent)">观己 Gaze ↗</a>'
     : '<span class="muted">—</span>';
   var foot=document.querySelector(".side-foot");
   if(foot && ver!=="—"){
@@ -1969,6 +1974,9 @@ function pollJob(loop){
 }
 
 /* ---------------- 字幕弹窗 ---------------- */
+function speechLabel(source){
+  return ({'asr-local':'本地转写','asr-cloud':'云端转写','asr-bcut':'在线语音转写服务',asr:'语音转写',text:'文字材料',cc:'人工字幕',ai:'AI 字幕'})[source]||'无独立字幕';
+}
 var transcriptRequest=0;
 $("report").addEventListener("click",function(e){
   var button=e.target.closest("button[data-tr]");
@@ -1989,7 +1997,8 @@ function openTranscript(bvid){
   api("./api/transcript?bvid="+encodeURIComponent(bvid),{cache:"no-store"}).then(function(t){
     if(!dialog.open||request!==transcriptRequest) return;
     if(t.bvid!==bvid) throw new Error("字幕与所选视频不匹配");
-    $("modalMeta").textContent="来源 "+t.source+" · 语言 "+(t.language||"—")+
+    if(/^asr/.test(t.source)) $("modalTitle").textContent="转写原文 · "+bvid;
+    $("modalMeta").textContent="来源 "+speechLabel(t.source)+" · 语言 "+(t.language||"—")+
       " · "+t.chars+" 字 · 覆盖率 "+Math.round((t.coverage||0)*100)+"%"+
       (t.notes?" · "+t.notes:"");
     if(!t.segments||!t.segments.length){
@@ -2901,6 +2910,98 @@ if($("btnSideToggle")){
     }
   }
   window.addEventListener("scroll",onScroll,{passive:true});
+})();
+
+/* 语音授权独立于普通设置和可导出的配置文件。 */
+var speechSettings=(function initSpeech(){
+  var dialog=$("speechDialog"), local=$("speechLocal"), online=$("speechOnline"), model=$("speechModel");
+  var state=null,busy=false,timer=null,pending=false,confirmed=false,grant=$("speechGrant");
+  function message(text){
+    $("speechState").textContent=text;
+    $("speechState").hidden=!text;
+  }
+  function controls(){
+    var enabled=state&&state.admin&&!busy;
+    local.disabled=model.disabled=!enabled;
+    online.disabled=!enabled||!state.online_available;
+    $("speechModelRow").hidden=!local.checked;
+    $("speechDownload").textContent='模型约 '+(model.value==='tiny'?75:145)+' MB，另需运行库。首次准备请预留 1.3 GiB。';
+    var needModel=enabled&&state.local&&local.checked&&state.model===model.value&&!state.ready;
+    var needAudio=enabled&&state.online&&online.checked&&!state.audio_ready;
+    $("speechPrepare").hidden=!(enabled&&!state.preparing&&(needModel||needAudio));
+    $("speechPrepare").textContent=needModel?'下载并准备本地模型':'重试准备取音组件';
+    $("speechAccept").disabled=!enabled||!$("speechAgree").checked||(pending&&online.checked&&!grant.checked);
+    $("speechRevoke").disabled=busy;
+  }
+  function policy(saving){
+    pending=!!saving;
+    var accepted=state&&state.accepted, allow=state&&state.admin;
+    $("speechAgree").checked=!!accepted;
+    grant.checked=!!(state&&state.granted&&state.online);
+    $("speechGrantRow").hidden=!allow||!state.online_available;
+    $("speechAgreeRow").hidden=!allow||accepted;
+    $("speechAccept").hidden=!allow;
+    $("speechRevoke").hidden=!allow||!accepted;
+    $("speechLater").textContent=accepted||!allow?'关闭':'暂不开启';
+    $("speechDialogMsg").textContent=pending&&online.checked?'请单独确认在线转写授权，或关闭后取消勾选在线转写。':'';
+    controls();
+    if(!dialog.open) dialog.showModal();
+    dialog.querySelector('.policy-body').scrollTop=0;
+  }
+  function display(next,reset){
+    state=next;
+    if(reset){local.checked=state.local;online.checked=state.online;model.value=state.model;}
+    message(!state.admin?'仅管理员或启用面板口令后可更改。':state.error||
+      (state.preparing?'正在准备转写组件…':state.local&&state.ready?'本地 CPU 转写已就绪':''));
+    clearTimeout(timer);
+    if(state.preparing) timer=setTimeout(function(){sync('status');},3000);
+  }
+  async function sync(route,body,first){
+    if(busy) return;
+    clearTimeout(timer);busy=true;controls();
+    try{
+      var opts=body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{cache:'no-store'};
+      display(await api('./api/asr/'+route,opts),route!=='status'||first);
+      if(route==='settings'&&dialog.open) dialog.close();
+      if(first&&state.admin&&!state.accepted&&!document.querySelector('dialog[open]')){
+        var seen=false;
+        try{seen=localStorage.getItem('gaze-policy-seen')===state.version;localStorage.setItem('gaze-policy-seen',state.version);}catch(ignore){}
+        if(!seen) policy(null);
+      }
+    }catch(e){
+      message('转写状态更新失败，请刷新重试。');
+      if(dialog.open) $("speechDialogMsg").textContent=$("speechState").textContent;
+      if(state&&state.preparing) timer=setTimeout(function(){sync('status');},8000);
+    }finally{busy=false;controls();}
+  }
+  function choices(accepted,enabled,send,which){
+    return {version:state.version,accepted:accepted,online:send,local:enabled,model:which,recipient:send?state.recipient:''};
+  }
+  local.onchange=online.onchange=model.onchange=$("speechAgree").onchange=grant.onchange=controls;
+  $("aboutPolicy").onclick=function(){policy(false);};
+  $("speechLater").onclick=function(){dialog.close();};
+  $("speechAccept").onclick=function(){
+    if(!$("speechAgree").checked) return;
+    if(pending){online.checked=grant.checked;dialog.close();confirmed=true;try{saveSettings();}finally{confirmed=false;}return;}
+    sync('settings',choices(true,state.local,grant.checked,state.model));
+  };
+  $("speechRevoke").onclick=function(){sync('settings',choices(false,false,false,state.model));};
+  $("speechPrepare").onclick=function(){sync('prepare',{});};
+  sync('status',null,true);
+  return {
+    attach:function(body){
+      if(!state||!state.admin) return true;
+      if(online.checked===state.online&&local.checked===state.local&&model.value===state.model) return true;
+      if(busy){$("saveMsg").textContent='请等待转写状态更新后重试';return false;}
+      if(!confirmed&&(!state.accepted||(online.checked&&!state.granted))){policy(true);return false;}
+      body.speech=choices(true,local.checked,online.checked,model.value);
+      // 不用旧页面状态重新授予已在其他窗口撤回的在线权限。
+      if(online.checked&&!confirmed) delete body.speech.recipient;
+      busy=true;clearTimeout(timer);controls();return true;
+    },
+    saved:function(next){display(next,true);},
+    unlock:function(){if(busy&&state){busy=false;controls();if(state.preparing){clearTimeout(timer);timer=setTimeout(function(){sync('status');},3000);}}}
+  };
 })();
 
 /* 启动 */

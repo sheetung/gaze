@@ -293,6 +293,20 @@
             </div>
           </div>
 
+          <div class="set-sec" id="speechCard">
+            <h2>语音转写</h2>
+            <div class="desc">没有可信字幕时，尝试从独立音轨还原讲解。</div>
+            <div class="fields">
+              <div class="f"><label class="switch"><input type="checkbox" id="speechOnline" disabled><span class="track"></span><span>在线语音转写服务</span></label></div>
+              <div class="f"><label class="switch"><input type="checkbox" id="speechLocal" disabled><span class="track"></span><span>允许本地 CPU 转写</span></label></div>
+              <div class="f" id="speechModelRow" hidden><label for="speechModel">本地模型</label><div class="ctl">
+                <select id="speechModel"><option value="tiny">Tiny · 轻量</option><option value="base">Base · 均衡</option></select>
+                <div class="hint" id="speechDownload"></div>
+              </div></div>
+            </div>
+            <button type="button" id="speechPrepare" hidden>下载并准备</button>
+            <p class="hint" id="speechState" role="status" hidden></p>
+          </div>
           <div class="set-sec">
             <h2>定时自动生成</h2>
             <div class="desc">到点自动生成目标日期的日报，无需手动点「生成」。</div>
@@ -517,8 +531,9 @@
             <div class="desc">把 B 站观看记录变成一份可回看的日报，以及一张属于你自己的兴趣画像。</div>
             <div class="fields">
               <div class="f"><label>版本</label><div class="ctl" style="padding-top:8px"><span id="aboutVersion">—</span></div></div>
-              <div class="f"><label>GitHub</label><div class="ctl" id="aboutGithub" style="padding-top:8px">—</div></div>
+              <div class="f"><label>项目主页</label><div class="ctl" id="aboutHomepage" style="padding-top:8px">—</div></div>
               <div class="f"><label>许可证</label><div class="ctl" style="padding-top:8px"><span class="muted">MIT</span></div></div>
+              <div class="f"><label>授权管理</label><div class="ctl"><button type="button" id="aboutPolicy">用户协议与隐私政策</button></div></div>
               <div class="f"><label>数据隐私</label><div class="ctl" style="padding-top:8px">
                 <span class="muted" style="font-size:13px">应用从 B 站读取观看记录和字幕，日报与记录保存在运行设备上。生成 AI 总结时，相关内容会发送到你配置的模型服务；启用推送后，日报内容会发送到你配置的 Webhook。</span>
               </div></div>
@@ -622,6 +637,27 @@
     <button autofocus>继续生成</button>
     <button type="button" id="confirmStop">确认停止</button>
   </form>
+</dialog>
+<dialog class="backup-confirm" id="speechDialog" aria-labelledby="speechTitle">
+  <h2 id="speechTitle">观己 · 用户协议与隐私政策</h2>
+  <div class="policy-body" tabindex="0">
+    <small>版本 1.1 · 本设备的授权可在「设置 → 关于」管理</small>
+    <h3>账号与使用范围</h3>
+    <p>请仅处理你有权访问、分析和转写的内容，遵守平台条款和版权要求。观己使用你提供的 B 站登录信息只读获取观看记录、视频资料及字幕，不点赞、投币、评论或上报播放进度。</p>
+    <h3>本地数据和备份</h3>
+    <p>观看记录、字幕、画面依据、总结、标签、统计和日志保存在运行设备。获准访问面板的用户可能看到同一份记录。请保护面板口令与配置文件。可在存储空间清理图片缓存及设置日报文件保留天数（默认 30 天），这不会清空数据库。备份可包含私人内容，导出凭据需加密；恢复会覆盖所选数据，升级可能生成本地快照。彻底移除数据时还需处理备份和快照。</p>
+    <h3>模型、推送和第三方服务</h3>
+    <p>生成总结时，相关标题、文字、观看信息、转写结果和选取的画面可能发送给你配置的模型服务，可能产生费用。启用 Webhook 后，报告或失败提示会发送到指定接收方。第三方的处理与留存受其政策约束；自动生成的文字可能有错，请核对原片。当前版本不发送产品遥测。</p>
+    <h3>语音与音频</h3>
+    <p>转写为可选功能。仅对可确认的公开单集视频尝试获取独立音轨，不下载完整视频。启用本地转写并点击准备时，从 PyPI 与 Hugging Face 下载运行库及模型；识别使用本机 CPU、内存和临时磁盘，不向在线转写服务上传音频。完成、失败或取消后清理临时音频，保留转写文字与时间轴。后续总结仍使用上方配置的模型。原先自行配置的音频命令及本地或云端转写服务仍按原配置运行。</p>
+    <p>在线语音转写服务为可选测试功能。开启后按需从 PyPI 下载取音组件。手动或定时生成日报时，若字幕缺失或不可靠，观己会通过 HTTPS 将符合条件的视频完整音轨（不限于已观看部分）发送给哔哩哔哩，用于生成文字和时间轴。请求不附带账号 Cookie、模型密钥或观看记录。服务端音频留存期限尚未确认，撤回授权不能收回已发送的音频。仅在已取得相应许可时启用，不同意不影响其他功能。</p>
+    <h3>选择与撤回</h3>
+    <p>授权仅保存在本设备，不随应用备份导入。撤回将关闭新转写功能，停止后续处理，不删除已有文字或已下载的运行库。新增接收方或授权范围变化时需重新确认。项目采用 MIT 许可，第三方组件与模型遵循各自许可。可通过关于页的项目主页了解更多信息。</p>
+  </div>
+  <label class="backup-choice" id="speechAgreeRow"><input type="checkbox" id="speechAgree">我已阅读并同意用户协议与隐私政策</label>
+  <label class="backup-choice" id="speechGrantRow"><input type="checkbox" id="speechGrant">我已取得相应许可，同意开启在线语音转写服务并上传完整音轨（可选）</label>
+  <p role="status" id="speechDialogMsg"></p>
+  <div class="backup-confirm-actions"><button type="button" id="speechRevoke" hidden>撤回并关闭转写</button><button type="button" id="speechLater">暂不开启</button><button type="button" class="primary" id="speechAccept" disabled>确认</button></div>
 </dialog>
 <dialog id="modal" aria-labelledby="modalTitle" aria-describedby="modalMeta">
   <div class="transcript-head"><h3 id="modalTitle">字幕原文</h3><button type="button" id="modalClose" autofocus>关闭</button></div>

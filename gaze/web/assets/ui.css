@@ -687,6 +687,15 @@
   .backup-confirm h2{margin:0;font-size:17px}
   .backup-confirm p{margin:8px 0 18px;color:var(--text-2)}
   .backup-confirm-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
+  #speechDialog{width:min(610px,94vw);background:var(--surface-solid);max-height:90vh;max-height:90dvh}
+  #speechDialog[open]{display:flex;flex-direction:column;gap:14px}
+  #speechDialog .policy-body{overflow:auto;min-height:0;overscroll-behavior:contain;padding-right:8px;font-size:13px;line-height:1.65}
+  #speechDialog h3{font-size:14px;margin:14px 0 4px}
+  #speechDialog p{margin:4px 0 10px}
+  #speechDialogMsg:empty,#speechDialog [hidden],#speechCard [hidden]{display:none!important}
+  #speechState{margin-top:12px;line-height:1.65}
+  #speechCard .f{align-items:center}
+  #speechRevoke{color:var(--accent);margin-right:auto}
   .segline{display:flex;gap:12px;font-size:13px;padding:3px 0;color:var(--text-2)}
   .segline .ts{color:var(--muted);font-variant-numeric:tabular-nums;flex:none;width:52px;font-size:12px}
   .toast{

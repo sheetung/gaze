@@ -82,6 +82,7 @@ const nodes={}; let payload;
 const document={querySelector(selector){assert.match(selector,/data-stab="basic"/);return {click(){}};}};
 function $(id){return nodes[id] || (nodes[id]={value:'',style:{},dataset:{},addEventListener(name,cb){this[name]=cb;},
   checkValidity(){return true;},get valueAsNumber(){return Number(this.value);}});}
+const speechSettings={attach(){return true;}};
 function api(_,options){payload=JSON.parse(options.body).vision;return new Promise(()=>{});}
 function schedDayButtons(){return [];} function schedSelectedDays(){return [];}
 function syncScheduleControls(){} function syncRawLinkUI(){} function syncHookFormatUI(){}

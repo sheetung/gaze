@@ -37,7 +37,7 @@ from typing import Any, Sequence, TYPE_CHECKING
 import httpx
 
 from ..config import ASRSettings, Config
-from ..core.quality import timeline_mismatch
+from ..core.quality import language_code, min_chars, timeline_mismatch
 from ..core.media import ProviderStop
 
 if TYPE_CHECKING:
@@ -198,6 +198,7 @@ class Transcript:
     coverage: float = 0.0
     language: str = ""
     notes: str = ""
+    duration: int = 0
 
     @property
     def chars(self) -> int:
@@ -205,7 +206,7 @@ class Transcript:
 
     @property
     def usable(self) -> bool:
-        return self.chars >= 80
+        return self.chars >= min_chars(self.duration)
 
     def timeline(self, *, every: int = 60) -> str:
         """把字幕压成“时间点: 文本”的粗时间轴，给视觉采样做对齐用。"""
@@ -262,19 +263,19 @@ class TranscriptService:
                     sub_error = getattr(bili, "last_subtitle_note", "") or ""
             except ProviderStop:
                 raise
-            except Exception as exc:  # 字幕失败不应中断整条流水线
+            except Exception:  # 字幕失败不应中断整条流水线
                 sub = None
-                sub_error = str(exc)
+                sub_error = '平台字幕获取失败'
             if sub and (reason := timeline_mismatch(sub.segments, duration)):
                 sub_error = reason
                 sub = None
-            if sub and sub.chars >= 80:
+            if sub and sub.chars >= min_chars(duration):
                 return Transcript(
                     bvid=bvid, source=sub.source, text=sub.text,
                     segments=sub.segments, coverage=sub.coverage,
-                    language=sub.language, notes=sub.notes,
+                    language=sub.language, notes=sub.notes, duration=duration,
                 )
-            if sub and 0 < sub.chars < 80:
+            if sub and sub.chars:
                 # 极短字幕（如只有片头字幕）不足以总结，仍尝试转写
                 sub_error = f"字幕过短({sub.chars}字)"
 
@@ -286,13 +287,19 @@ class TranscriptService:
                 )
             try:
                 audio_path = await audio_fetcher.fetch(bvid, aid=aid, cid=cid, duration=duration)
-            except Exception as exc:
+            except ProviderStop:
+                raise
+            except Exception:
                 return Transcript(
                     bvid=bvid, source="none", text="",
-                    notes=f"音频获取失败：{exc}；{sub_error}".strip("；"),
+                    notes=f"音频获取失败；{sub_error}".strip("；"),
                 )
             try:
                 text, segments = await self.transcribe(audio_path)
+            except ProviderStop:
+                raise
+            except Exception:
+                return Transcript(bvid=bvid, source='none', text='', notes='已有转写服务不可用')
             finally:
                 _safe_unlink(audio_path)
                 if audio_path.parent.name.startswith("gaze-audio-"):
@@ -301,7 +308,8 @@ class TranscriptService:
                 return Transcript(
                     bvid=bvid, source=f"asr-{self.asr.backend}", text=text,
                     segments=segments, coverage=_segments_coverage(segments, duration),
-                    language="zh", notes=f"字幕缺失({sub_error or '无'})，已转写",
+                    language=language_code(segments[0].pop('language', None)) if segments else '',
+                    duration=duration, notes=f"字幕缺失({sub_error or '无'})，已转写",
                 )
             return Transcript(bvid=bvid, source="none", text="",
                               notes=f"转写为空；{sub_error}".strip("；"))
@@ -335,7 +343,7 @@ def _transcribe_local(audio_path: Path, settings: ASRSettings) -> tuple[str, lis
         device = "cuda" if _cuda_available() else "cpu"
     model = WhisperModel(settings.local_model, device=device, compute_type=settings.compute_type)
     segments_iter, info = model.transcribe(
-        str(audio_path), language="zh", vad_filter=True, beam_size=1,
+        str(audio_path), beam_size=1,
     )
     segments: list[dict[str, Any]] = []
     texts: list[str] = []
@@ -345,6 +353,8 @@ def _transcribe_local(audio_path: Path, settings: ASRSettings) -> tuple[str, lis
             continue
         segments.append({"start": round(seg.start, 3), "end": round(seg.end, 3), "text": text})
         texts.append(text)
+    if segments:
+        segments[0]['language'] = getattr(info, 'language', '')
     return " ".join(texts), segments
 
 

@@ -1,5 +1,5 @@
 appname=com.gaze
-version=0.11.1
+version=0.12.4
 display_name=观己 Gaze
 desc=把 B站观看记录变成每日回顾与个人画像。日报含单条总结、整体分析、时间戳章节与主题标签，数据只存本地。
 source=thirdparty
@@ -14,4 +14,4 @@ desktop_uidir=ui
 desktop_applaunchname=com.gaze.Application
 ctl_stop=true
 disable_authorization_path=true
-changelog=0.11.1：Docker 镜像不再强制安装 ffmpeg。B 站官方预览图和普通日报无需 ffmpeg，解决 Debian 软件源不可达导致的无关构建失败。包含 0.11.0 的数据库自动迁移与统一媒体结构。
+changelog=0.12.4：本地语音转写自动识别语言，未报告语种不再标成中文。短片按时长放宽字数门槛，修复空格和标点导致重复识别结果被误用的问题。无需新增设置或重新下载模型。

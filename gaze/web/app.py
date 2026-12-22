@@ -1387,6 +1387,7 @@ def _digest_payload(cfg: Config, store: Store, date: str) -> dict[str, Any]:
             "status": digest.get("status") or "pending",
             "error": digest.get("error") or "",
             "transcript_source": tr.get("source") or "",
+            "has_frames": bool((digest.get('visual') or {}).get('frame_count')),
             "transcript_chars": tr.get("chars") or 0,
             "transcript_notes": tr.get("notes") or "",
             "domain": tagrow.get("domain") or "",
@@ -1504,6 +1505,7 @@ def _run_job(dates: list[str], do_ingest: bool, do_summarize: bool, force: bool,
                 broken_mid = ""
                 fatal = False
                 stage = '抓取'
+                risk_stop = False
                 try:
                     if do_ingest and not STATE.is_cancelled():
                         STATE.note('正在获取观看记录', stage=stage)
@@ -1520,6 +1522,7 @@ def _run_job(dates: list[str], do_ingest: bool, do_summarize: bool, force: bool,
                                                 '跳过': summary.skipped, '降级': summary.degraded, '失败': len(summary.failed)})
                             STATE.record_status('running')
                             cancelled_mid = summary.cancelled
+                            risk_stop = summary.stopped_by_risk
                             broken_mid = summary.circuit_broken
                             outcome.update(processed=processed, skipped=summary.skipped,
                                            failed=[{'bvid': f.get('bvid'), 'title': f.get('title'),
@@ -1532,7 +1535,7 @@ def _run_job(dates: list[str], do_ingest: bool, do_summarize: bool, force: bool,
                                 outcome.update(ok=False, error="已手动停止")
 
                     # 有新总结时强制重算当日汇总；若手动停止则保留现状直接退出
-                    if not STATE.is_cancelled() and not cancelled_mid:
+                    if not STATE.is_cancelled() and not cancelled_mid and not risk_stop:
                         stage = '日报'
                         result = asyncio.run(service.build_report(
                             target, force=force or processed > 0
@@ -1571,6 +1574,8 @@ def _run_job(dates: list[str], do_ingest: bool, do_summarize: bool, force: bool,
                                 STATE.note('Webhook 推送成功', stage=stage)
                 except Exception as exc:
                     outcome.update(ok=False, error=f"{target} 处理失败：{safe_error(exc)}")
+                    from ..core.media import ProviderStop
+                    risk_stop = isinstance(exc, ProviderStop)
                     STATE.note(outcome['error'], 'ERROR', stage)
                     # 登录失效重试也没用，直接停止剩余日期，避免反复撞同一个错误。
                     fatal = bool(getattr(exc, 'auth_failed', False))
@@ -1583,7 +1588,7 @@ def _run_job(dates: list[str], do_ingest: bool, do_summarize: bool, force: bool,
                 if fatal:
                     STATE.note('登录状态无效，已停止后面的日期。请更新 Cookie（SESSDATA）后重新开始', 'ERROR')
                     break
-                if STATE.is_cancelled() or cancelled_mid:
+                if STATE.is_cancelled() or cancelled_mid or risk_stop:
                     break
         finally:
             service.store.close()
@@ -2043,8 +2048,11 @@ def serve(host: str = "127.0.0.1", port: int = 8787, data_dir: str | None = None
     # Complete the local upgrade before exposing routes or running catch-up jobs.
     from ..storage.manager import MigrationError
     try:
-        with Store(_load_cfg().db_path):
+        from ..providers.bilibili_audio import cleanup_stale
+        startup = _load_cfg()
+        with Store(startup.db_path):
             pass
+        cleanup_stale(startup.data_dir / '.asr')
     except MigrationError as exc:
         raise SystemExit(f'观己无法打开本地数据库：{exc}') from exc
     if gateway_socket:

@@ -58,6 +58,11 @@ class DigestRoutes:
                 html = _app._render_ui_html()
                 self._send(200, html, "text/html; charset=utf-8")
                 return
+            if path == '/api/asr/status':
+                from ..asr import preferences
+                admin = (self.gateway_mode or _app._panel_auth_required()) and self._backup_admin()
+                self._json(preferences.status(_app._load_cfg().data_dir / '.asr', admin))
+                return
             if path == '/api/storage':
                 cfg = _app._load_cfg()
                 allowed = self.gateway_mode or _app._panel_auth_required()
@@ -104,6 +109,7 @@ class DigestRoutes:
                         "app": {
                             "name": "观己 · gaze",
                             "version": _app.__version__,
+                            "homepage": "https://sheetung.github.io/gaze/",
                             "github": "https://github.com/sheetung/gaze",
                             "license": "MIT",
                         },
@@ -334,6 +340,25 @@ class DigestRoutes:
             return
         try:
             body = self._read_json()
+            if path in ('/api/asr/settings', '/api/asr/prepare'):
+                from ..asr import preferences
+                if not ((self.gateway_mode or _app._panel_auth_required()) and self._backup_admin()):
+                    self._error('请使用管理员账号或启用面板口令后设置转写', 403)
+                    return
+                root = _app._load_cfg().data_dir / '.asr'
+                try:
+                    if path.endswith('/settings'):
+                        preferences.save(root, body)
+                    else:
+                        if body:
+                            raise ValueError('不支持自定义下载参数')
+                        preferences.prepare(root)
+                    self._json(preferences.status(root, True))
+                except ValueError as exc:
+                    self._error(str(exc), 400)
+                except OSError:
+                    self._error('无法保存转写设置，请检查数据目录权限', 503)
+                return
             if path == '/api/storage/retention':
                 from ..render.retention import prune_reports
                 if not ((self.gateway_mode or _app._panel_auth_required()) and self._backup_admin()):

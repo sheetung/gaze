@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol, TYPE_CHECKING
+from .quality import min_chars
 
 if TYPE_CHECKING:
     from ..vision.sampler import FrameFetcher
@@ -55,6 +56,7 @@ class TextEvidence:
     coverage: float = 0.0
     language: str = ''
     notes: str = ''
+    duration: int = 0
 
     @property
     def chars(self) -> int:
@@ -62,7 +64,7 @@ class TextEvidence:
 
     @property
     def usable(self) -> bool:
-        return self.chars >= 80
+        return self.chars >= min_chars(self.duration)
 
 
 @dataclass(frozen=True, slots=True)

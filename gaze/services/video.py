@@ -1,6 +1,7 @@
 """Analyze one source item without creating a viewing event, report or notification."""
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Callable
 
@@ -76,9 +77,11 @@ class VideoAnalyzer:
             return VisualResult(skipped_reason='视觉模型调用失败')
 
     async def analyze(self, request: AnalysisRequest, provider: MediaProvider, llm: LLMClient,
-                      *, vocabulary: Callable | None = None) -> AnalysisResult:
+                      *, vocabulary: Callable | None = None, cancelled: Callable = lambda: False) -> AnalysisResult:
         _check_upstream(llm)
         materials = await provider.prepare(request)
+        if cancelled():
+            raise asyncio.CancelledError
         if materials.metadata.identity != request.media:
             raise ValueError('分析材料与请求的媒体标识不一致')
         text = materials.transcript
@@ -87,7 +90,8 @@ class VideoAnalyzer:
             text = TextEvidence(notes=reason)
             materials = Materials(materials.metadata, text, materials.frames)
         if text.usable:
-            label = {'cc': '人工字幕', 'ai': '自动字幕', 'asr': '语音识别'}.get(text.source, '字幕')
+            label = {'cc': '人工字幕', 'ai': '自动字幕', 'asr': '语音识别', 'asr-local': '本地转写',
+                     'asr-cloud': '云端转写', 'asr-bcut': '在线转写'}.get(text.source, '字幕')
             self.log(f'{label} {text.chars} 字（覆盖 {text.coverage:.0%}）', '字幕')
         else:
             if '字幕时间轴' in (text.notes or ''):
@@ -96,6 +100,8 @@ class VideoAnalyzer:
 
         watched = request.watched_seconds or 0
         visual = await self._visual(materials, watched, llm)
+        if cancelled():
+            raise asyncio.CancelledError
         _check_upstream(llm)
         candidates = vocabulary() if vocabulary and getattr(llm.settings, 'api_key', '') else None
         self.log('开始生成单条总结', '总结')

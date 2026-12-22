@@ -31,7 +31,25 @@ class SettingsRoutes:
     def _handle_config(self, body):
         before = _app._load_cfg()
         before_bind = (before.allow_lan, before.web_port)
+        speech = body.pop('speech', None)
+        if speech is not None:
+            from ..asr import preferences
+            if not ((self.gateway_mode or _app._panel_auth_required()) and self._backup_admin()):
+                self._error('仅管理员可修改转写设置', 403)
+                return
+            root = before.data_dir / '.asr'
+            try:
+                preferences.validate(root, speech)
+            except ValueError as exc:
+                self._error(str(exc), 400)
+                return
         _app._apply_settings(body, before)
+        if speech is not None:
+            try:
+                preferences.save(root, speech)
+            except (ValueError, OSError):
+                self._error('普通设置已保存，转写设置保存失败，请刷新后重试', 503)
+                return
         cfg, store = _app._store_and_config()
         try:
             after_bind = (cfg.allow_lan, cfg.web_port)
@@ -48,6 +66,8 @@ class SettingsRoutes:
                 "restart_url": (_app.GATEWAY_PREFIX + "/" if _app._GATEWAY_MODE
                                 else f"http://127.0.0.1:{cfg.web_port}"),
             }
+            if speech is not None:
+                payload['speech'] = preferences.status(root, True)
             if restarting:
                 payload["restart_host"] = host
                 payload["restart_port"] = cfg.web_port

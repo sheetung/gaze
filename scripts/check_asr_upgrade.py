@@ -1,0 +1,114 @@
+"""Offline smoke test using packaged Python files and disposable data, not fnOS itself."""
+import io
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+
+def check(version, phase):
+    import socket
+    import threading
+    import httpx
+
+    connect = socket.socket.connect
+
+    def loopback(sock, address):
+        if address[0] != '127.0.0.1':
+            raise OSError('test forbids external requests')
+        return connect(sock, address)
+
+    socket.socket.connect = loopback
+    import gaze
+    from gaze.web import app
+    app._local_ipv4 = lambda: ['127.0.0.1']
+    assert gaze.__version__ == version and Path(gaze.__file__).resolve().is_relative_to(Path.cwd())
+    cfg = app._load_cfg()
+    assert cfg.data_dir.resolve() == Path(os.environ['GAZE_DATA_DIR'])
+    with app.Store(cfg.db_path) as store:
+        if phase == 'old':
+            store.set_meta('asr_test_marker', 'preserved')
+            store.save_transcript('BV0000000000', source='cc', language='zh', text='example ' * 30)
+        assert store.get_meta('asr_test_marker') == 'preserved'
+        assert store.get_transcript('BV0000000000')['text'] == 'example ' * 30
+    if phase == 'old':
+        return
+    from gaze.providers.bilibili_audio import cleanup_stale
+    root = cfg.data_dir / '.asr'
+    cleanup_stale(root)
+    with app.ThreadingHTTPServer(('127.0.0.1', 0), app.Handler) as srv:
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with httpx.Client(base_url=f'http://127.0.0.1:{srv.server_port}', trust_env=False, timeout=6) as c:
+                assert c.get('/api/asr/status').status_code == 401
+                c.auth = ('gaze', os.environ['GAZE_PANEL_TOKEN'])
+                status = c.get('/api/asr/status').json()
+                assert status['admin'] and not status['online']
+                assert c.get('/api/state').json()['app']['version'] == version
+                html = c.get('/').text
+                assert 'speechDialog' in html
+                if version in ('0.12.3','0.12.4'):
+                    assert 'aboutHomepage' in html and 'aboutGithub' not in html and '项目源码' not in html
+                body = dict(accepted=True, local=True, online=False, model='tiny', version=status['version'])
+                if phase == 'upgrade':
+                    assert not status['accepted'] and not status['local']
+                    assert c.post('/api/asr/settings', json=body | {'online': True}).status_code == 400
+                    assert c.post('/api/asr/settings', json=body).json()['local']
+                    assert not (root / 'lib').exists()
+                    (root / 'tmp').mkdir()
+                    (root / 'tmp' / ('gaze-bili-' + 'f'*32 + '.m4a')).touch()
+                    (root / 'tmp' / 'unrelated.m4a').touch()
+                elif phase == 'restart':
+                    assert status['local'] and status['accepted'] and not status['ready']
+                    assert not status['granted'] and status['online_available']
+                    assert c.post('/api/config', json={'speech':body | {'online':True}}).status_code == 400
+                    assert c.post('/api/config', json={'speech':body}).json()['speech']['local']
+                    assert [x.name for x in (root / 'tmp').iterdir()] == ['unrelated.m4a']
+                    if version in ('0.12.1', '0.12.2', '0.12.3'):
+                        return  # keep the saved choice for the next package
+                    body.update(accepted=False, local=False)
+                    assert not c.post('/api/asr/settings', json=body).json()['accepted']
+                else:
+                    assert not status['accepted'] and not status['local']
+                    assert c.post('/api/asr/prepare', json={}).status_code == 400
+        finally:
+            srv.shutdown()
+            thread.join()
+
+
+def main():
+    if not __debug__:
+        raise SystemExit('Requires Python assertions')
+    project = Path(__file__).resolve().parents[1]
+    with tempfile.TemporaryDirectory(dir=project / '.work', prefix='signed-asr-smoke-') as d:
+        root = Path(d)
+        env = {k: v for k, v in os.environ.items() if k in ('SYSTEMROOT', 'WINDIR', 'PATH', 'TEMP', 'TMP')}
+        env.update(GAZE_PANEL_TOKEN=secrets.token_hex(16), GAZE_DATA_DIR=str(root / 'data'),
+                   GAZE_CONFIG_PATH=str(root / 'config.toml'))
+        for ver in ['0.11.2', '0.12.0', '0.12.1', '0.12.2', '0.12.3', '0.12.4']:
+            cwd = root / ver
+            cwd.mkdir()
+            with tarfile.open(project / 'dist' / f'com.gaze-{ver}-signed.fpk') as package:
+                raw = package.extractfile(next(x for x in package if x.name.removeprefix('./') == 'app.tgz')).read()
+            with tarfile.open(fileobj=io.BytesIO(raw)) as app:
+                for member in app:
+                    name = member.name.removeprefix('./')
+                    if member.isfile() and name.startswith('gaze/'):
+                        dest = (cwd / name).resolve()
+                        assert dest.is_relative_to(cwd / 'gaze')
+                        dest.parent.mkdir(exist_ok=True, parents=True)
+                        dest.write_bytes(app.extractfile(member).read())
+            code = 'import runpy,sys; runpy.run_path(sys.argv[1])["check"](*sys.argv[2:])'
+            for phase in {'0.11.2':['old'], '0.12.0':['upgrade'], '0.12.4':['restart','revoked']}.get(ver, ['restart']):
+                subprocess.run([sys.executable, '-B', '-X', 'utf8', '-c', code, str(Path(__file__).resolve()), ver, phase],
+                               env=env, cwd=cwd, timeout=30, check=True)
+                print(ver, phase, 'OK', flush=True)
+    assert not root.exists()
+
+
+if __name__ == '__main__':
+    main()

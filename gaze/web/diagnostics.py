@@ -26,7 +26,7 @@ TRUNCATED = '已达到存储上限，仅保留本次任务较新的日志。'
 CAUSE = re.compile(r'ReadTimeout|ConnectTimeout|ConnectError|WriteTimeout|PoolTimeout|RemoteProtocolError|SSLError|'
                    r'JSONDecodeError|JSON 重试失败|模型输出被截断|模型输出疑似截断|模型正文为空|JSON 格式错误|'
                    r'未返回有效 JSON 对象|JSON 缺少必要正文|模型响应无法解析为 JSON|总结降级保存|无可用字幕|熔断停止|'
-                   r'预览图不可用|触发限流|风控停止|超出预算')
+                   r'预览图不可用|触发限流|风控停止|超出预算|取音失败|(?:在线|本地)转写(?:失败|超时|结果不可用)')
 
 
 def clean(value: str, secrets: tuple[str, ...]) -> str:

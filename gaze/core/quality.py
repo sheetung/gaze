@@ -12,6 +12,16 @@ RELEVANCE_MIN = 0.12
 _MIN_NEEDLES = 2
 
 
+def min_chars(duration=0):
+    """短片按每秒一字放宽，下限 20，未知时长沿用 80。"""
+    return max(20, min(80, int(duration))) if duration and duration > 0 else 80
+
+
+def language_code(value):
+    """未报告语种时留空，不把未知语种标成中文。"""
+    return value.lower() if isinstance(value, str) and re.fullmatch(r'[a-zA-Z]{2,3}(?:-[a-zA-Z]{2,4})?', value) else ''
+
+
 def timeline_mismatch(segments, duration):
     """对照分集完整时长而非观看时长检查时间轴，正常或时长未知时返回空串。"""
     if not duration or duration <= 0:

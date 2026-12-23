@@ -11,21 +11,23 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact_id }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Sync homepage badge with project version
         shell: python
         run: |
@@ -46,9 +48,44 @@ jobs:
               raise ValueError(f"Expected one version badge, found {count}")
           page.write_text(html, encoding="utf-8")
           print(f"Pages version: v{version}")
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        id: upload
         with:
+          name: github-pages
           path: docs
-      - uses: actions/deploy-pages@v4
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Wait for the uploaded Pages artifact to appear in this run
+        timeout-minutes: 2
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.build.outputs.artifact_id }}
+        run: |
+          set -euo pipefail
+          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]] || { echo '::error::Missing Pages upload ID'; exit 1; }
+          endpoint="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=github-pages"
+          for delay in 1 2 4 8 16 0; do
+            if ids=$(gh api "$endpoint" --jq '.artifacts[] | select(.expired == false and .size_in_bytes > 0) | .id') && [[ "$ids" == "$ARTIFACT_ID" ]]; then
+              echo "Pages artifact $ARTIFACT_ID is ready"
+              exit 0
+            fi
+            sleep "$delay"
+          done
+          echo "::error::Expected one available github-pages artifact with ID $ARTIFACT_ID for run $GITHUB_RUN_ID"
+          exit 1
+      - uses: actions/deploy-pages@v5
         id: deployment
+        with:
+          artifact_name: github-pages

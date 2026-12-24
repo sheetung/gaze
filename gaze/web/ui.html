@@ -159,13 +159,14 @@
         </div>
 
         <div class="set-group on" data-sgroup="basic">
-          <div class="set-sec">
-            <h2>B站登录</h2>
-            <div class="desc">面板用你的 Cookie 以「你自己」的身份只读访问观看记录，不做任何写操作。</div>
+          <div class="set-sec" id="prefAccount">
+            <h2><svg viewBox="0 0 24 24" aria-hidden="true" class="pref-icon violet"><path d="M5 7h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2ZM8 3l4 4 4-4M8 12v3m8-3v3"/></svg>B站登录</h2>
+            <div class="desc">只读访问你的观看记录。请勿与他人分享 Cookie。</div>
             <div class="fields">
               <div class="f"><label>SESSDATA</label><div class="ctl">
                 <input type="password" id="sessdata" placeholder="留空表示不修改">
                 <div class="hint" id="sessdataHint"></div></div></div>
+              <details class="pref-more"><summary>高级设置</summary>
               <div class="f"><label>bili_jct（可选）</label><div class="ctl">
                 <input type="password" id="bilijct" placeholder="留空表示不修改">
                 <div class="hint" id="bilijctHint"></div></div></div>
@@ -179,12 +180,13 @@
                     <option value="stop">stop · 立即停止（更保守）</option>
                   </select></div></div>
               </div>
+              </details>
             </div>
           </div>
 
-          <div class="set-sec">
-            <h2>大模型</h2>
-            <div class="desc">任何 OpenAI 兼容端点都可以：DeepSeek / 硅基流动 / 通义 / 本地 Ollama。</div>
+          <div class="set-sec" id="prefModels">
+            <h2><svg viewBox="0 0 24 24" aria-hidden="true" class="pref-icon cyan"><path d="M10 3l2.4 6.6L19 12l-6.6 2.4L10 21l-2.4-6.6L1 12l6.6-2.4zM19 2v6m-3-3h6"/></svg>大模型</h2>
+            <div class="desc">填写兼容 OpenAI 的服务地址与密钥，扫描后选择模型。</div>
             <div class="fields">
               <div class="f"><label>Base URL</label><div class="ctl">
                 <div style="display:flex;gap:8px;align-items:center">
@@ -209,43 +211,21 @@
                            data-pick="visionModel" placeholder="留空则不启用画面采样"
                            title="点击选择模型"><span class="caret">▾</span></div>
                   <div class="hint">需要支持图像输入；扫描结果无法区分，请自行判断</div></div></div>
-                <div class="f"><label>temperature</label><div class="ctl">
+                <details class="pref-more"><summary>高级设置</summary><div class="f"><label for="temperature">生成随机性（temperature）</label><div class="ctl">
                   <input type="number" id="temperature" step="0.05" min="0" max="2">
-                  <div class="hint">越低越稳定，通常 0.2 ~ 0.4</div></div></div>
+                  <div class="hint">越低越稳定，通常 0.2 ~ 0.4</div></div></div></details>
               </div>
             </div>
           </div>
         </div>
 
         <div class="set-group" data-sgroup="digest">
-          <div class="set-sec">
-            <h2>过滤与输出</h2>
-            <div class="desc">跳过误点与秒划视频节省 Token，并控制日报输出内容。</div>
-            <div class="fields">
-              <div class="f-row3">
-                <div class="f"><label>跳过短片（秒）</label><div class="ctl">
-                  <input type="number" id="skipUnderSec" min="0" max="3600">
-                  <div class="hint">视频总时长低于该值不总结（默认 15s）</div></div></div>
-                <div class="f"><label>跳过秒划（秒）</label><div class="ctl">
-                  <input type="number" id="skipWatchedUnderSec" min="0" max="3600">
-                  <div class="hint">实际观看低于该值跳过，0 表示不过滤</div></div></div>
-                <div class="f"><label>单日最多处理</label><div class="ctl">
-                  <input type="number" id="maxVideos" min="1" max="200">
-                  <div class="hint">单日总结条数上限（默认 60 条）</div></div></div>
-              </div>
-              <div class="f"><label>独立 HTML 日报</label><div class="ctl">
-                <label class="switch"><input type="checkbox" id="renderHtml">
-                  <span class="track"></span><span>导出独立 HTML 并显示「完整 HTML 日报 ↗」</span></label></div></div>
-            </div>
-          </div>
-
-          <div class="set-sec">
-            <h2>画面采样</h2>
+          <label class="switch pref-html"><input type="checkbox" id="renderHtml"><span class="track"></span><span>自动导出 HTML 日报</span></label>
+          <div class="set-sec" id="prefVision">
+            <h2><svg viewBox="0 0 24 24" aria-hidden="true" class="pref-icon violet"><path d="M3 8V4h5m8 0h5v4M3 16v4h5m8 0h5v-4M6 12q6-9 12 0-6 9-12 0ZM12 11v2"/></svg>画面采样<label class="switch"><input type="checkbox" id="visionEnabled" aria-label="启用画面采样"><span class="track"></span></label></h2>
             <div class="desc">用 B 站官方预览图理解画面，不需要下载视频。</div>
             <div class="fields" id="visionSettings">
-              <div class="f-row2">
-                <div class="f"><label>启用画面采样</label><div class="ctl">
-                  <label class="switch"><input type="checkbox" id="visionEnabled"><span class="track"></span><span>字幕不足时分析画面</span></label></div></div>
+              <div>
                 <div class="f"><label for="samplingProfile">采样精度</label><div class="ctl">
                   <select id="samplingProfile" aria-describedby="visionProfileHint">
                     <option value="economy">节省</option>
@@ -294,7 +274,7 @@
           </div>
 
           <div class="set-sec" id="speechCard">
-            <h2>语音转写</h2>
+            <h2><svg viewBox="0 0 24 24" aria-hidden="true" class="pref-icon cyan"><path d="M9 5a3 3 0 1 1 6 0v7a3 3 0 1 1-6 0zM5 11a7 7 0 0 0 14 0M12 18v4m-4 0h8"/></svg>语音转写</h2>
             <div class="desc">没有可信字幕时，尝试从独立音轨还原讲解。</div>
             <div class="fields">
               <div class="f"><label class="switch"><input type="checkbox" id="speechOnline" disabled><span class="track"></span><span>在线语音转写服务</span></label></div>
@@ -307,12 +287,9 @@
             <button type="button" id="speechPrepare" hidden>下载并准备</button>
             <p class="hint" id="speechState" role="status" hidden></p>
           </div>
-          <div class="set-sec">
-            <h2>定时自动生成</h2>
-            <div class="desc">到点自动生成目标日期的日报，无需手动点「生成」。</div>
+          <div class="set-sec" id="prefSchedule">
+            <h2><svg viewBox="0 0 24 24" aria-hidden="true" class="pref-icon rose"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 7v5l4 2"/></svg>定时自动生成<label class="switch"><input type="checkbox" id="schedEnabled" aria-label="启用定时"><span class="track"></span></label></h2>
             <div class="fields">
-              <div class="f"><label>定时任务</label><div class="ctl">
-                <label class="switch"><input type="checkbox" id="schedEnabled"><span class="track"></span><span>启用定时</span></label></div></div>
               <div class="f-row2">
                 <div class="f"><label>触发时间</label><div class="ctl">
                   <input type="time" id="schedTime" value="08:00"></div></div>
@@ -332,7 +309,7 @@
                   <button type="button" class="fchip" data-day="sat" aria-pressed="false">周六</button>
                   <button type="button" class="fchip" data-day="sun" aria-pressed="false">周日</button>
                 </div>
-                <div class="hint">全部不选 = 每天都跑；只勾选部分 = 只在选中的星期跑</div></div></div>
+                <div class="hint">不选则每天生成</div></div></div>
               <div class="f-row2">
                 <div class="f"><label>补跑</label><div class="ctl">
                   <label class="switch"><input type="checkbox" id="schedCatchUp"><span class="track"></span><span>错过后补跑</span></label>
@@ -347,8 +324,8 @@
         </div>
 
         <div class="set-group" data-sgroup="network">
-          <div class="set-sec">
-            <h2>网页面板</h2>
+          <div class="set-sec" id="prefWeb">
+            <h2><svg viewBox="0 0 24 24" aria-hidden="true" class="pref-icon violet"><path d="M3 5h18v12H3zM12 17v4m-5 0h10"/></svg>网页面板</h2>
             <div class="desc" id="tcpNetworkDesc">默认只监听本机。开启局域网后，同网段的手机/平板也能访问——共享访问前，请按部署说明启用鉴权；容器端口映射由 Compose 管理。</div>
             <div class="desc" id="gatewayNetworkDesc" hidden>网页入口和访问范围由飞牛网关管理。</div>
             <div class="fields">
@@ -365,8 +342,8 @@
             <div id="lanNote"></div><div class="hint" id="managedWebHint"></div>
           </div>
 
-          <div class="set-sec">
-            <h2>Webhook 推送</h2>
+          <div class="set-sec" id="prefHook">
+            <h2><svg viewBox="0 0 24 24" aria-hidden="true" class="pref-icon rose"><path d="M21 3 3 10l7 3 4 7zM10 13 21 3"/></svg>Webhook 推送</h2>
             <div class="desc">日报生成后自动把摘要推到群机器人。支持企业微信、钉钉、飞书、Slack，以及自定义 JSON 接收端。</div>
             <div class="fields">
               <div class="f"><label>启用推送</label><div class="ctl">
@@ -413,8 +390,8 @@
         </div>
 
         <div class="set-group" data-sgroup="security">
-          <div class="set-sec">
-            <h2>面板安全</h2>
+          <div class="set-sec" id="prefAuth">
+            <h2><svg viewBox="0 0 24 24" aria-hidden="true" class="pref-icon cyan"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM8 12l3 3 5-6"/></svg>面板安全</h2>
             <div class="desc" id="gatewayAuthDesc" hidden>登录由飞牛系统管理，飞牛管理员可以访问面板。</div>
             <div id="tcpAuth">
               <div class="desc">可为面板启用登录口令。开启后，需要使用用户名 <code>gaze</code> 和口令登录。</div>
@@ -445,44 +422,94 @@
           </div>
         </div>
 
-        <div class="set-group" data-sgroup="storage">
-          <div class="set-sec">
-            <h2>存储空间</h2>
-            <div class="desc">按当前数据库快照、缓存和导出文件统计，不含临时日志和备份副本。</div>
-            <div class="storage-row">三项合计<strong id="storageTotal">—</strong></div>
-            <div id="storageBar" aria-hidden="true"><i></i><i></i><i></i></div>
-            <div class="storage-row"><span>数据库</span><strong id="storageDatabase">—</strong></div>
-            <div class="storage-row"><span>缓存</span><strong id="storageCache">—</strong></div>
-            <div class="storage-row"><span>导出文件</span><strong id="storageExports">—</strong></div>
-            <div class="storage-row"><label for="reportDays">日报文件保留天数</label>
-              <input id="reportDays" type="number" min="0" max="36500" step="1" required value="30" disabled aria-describedby="reportDaysHint"></div>
-            <div class="hint" id="reportDaysHint">默认保留含今天在内的近 30 天，填 0 永久保留。保存设置和生成日报时清理过期的 HTML、Markdown 文件。历史内容仍可在面板查看。</div>
-            <div class="backup-actions"><button type="button" class="primary" id="reportSave" disabled>保存保留期限</button><span id="reportMsg" role="status"></span></div>
+        <div class="set-group space-layout" data-sgroup="storage">
+          <section class="set-sec space-overview">
+            <div class="space-head"><h2>存储空间</h2>
+              <button type="button" id="storageRefresh" aria-label="刷新存储统计" title="刷新存储统计"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></svg>刷新</button>
+            </div>
+            <div class="space-wheel">
+              <svg viewBox="0 0 240 240" aria-hidden="true" fill="none" stroke-width="30">
+                <defs>
+                  <linearGradient id="spaceViolet" x2="1" y2="1"><stop stop-color="#8174f9"/><stop offset="1" stop-color="#bc83fa"/></linearGradient>
+                  <linearGradient id="spaceCyan" x2="1" y2="1"><stop stop-color="#21d9d9"/><stop offset="1" stop-color="#28a5ef"/></linearGradient>
+                  <linearGradient id="spaceRose" x2="1" y2="1"><stop stop-color="#ff94ad"/><stop offset="1" stop-color="#f55c88"/></linearGradient>
+                </defs>
+                <circle cx="120" cy="120" r="102" stroke="var(--line-soft)"/>
+                <g transform="rotate(-90 120 120)" stroke-linecap="round">
+                  <circle id="arcApp" cx="120" cy="120" r="102" stroke="url(#spaceViolet)" pathLength="100" visibility="hidden"/>
+                  <circle id="arcCache" cx="120" cy="120" r="102" stroke="url(#spaceCyan)" pathLength="100" visibility="hidden"/>
+                  <circle id="arcReports" cx="120" cy="120" r="102" stroke="url(#spaceRose)" pathLength="100" visibility="hidden"/>
+                </g>
+              </svg>
+              <div class="space-center"><strong id="storageTotal">—</strong><span id="spaceLabel">观己已用空间</span><small id="storageRatio"></small></div>
+            </div>
+            <div class="space-legend" id="storageLegend"><span id="legendApp" tabindex="0">应用数据</span><span id="legendCache" tabindex="0">可清理缓存</span><span id="legendReports" tabindex="0">日报导出</span></div>
+            <div id="storageDisk"></div><div class="hint" id="storageOther"></div>
+          </section>
+          <div class="space-list">
+            <section class="set-sec space-data" id="cardApp">
+              <div class="space-summary">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14a8 3 0 0 0 16 0V5M4 12a8 3 0 0 0 16 0"/></svg>
+                <div><h2>应用数据</h2><strong id="storageAppSize">—</strong></div>
+                <button type="button" id="storageBackup">备份与恢复</button>
+              </div>
+              <p>观看记录、字幕、总结及运行组件</p>
+            </section>
+            <section class="set-sec space-cache" id="cardCache">
+              <div class="space-summary">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg>
+                <div><h2>可清理缓存</h2><strong id="storagePotential">—</strong></div>
+                <button type="button" id="storageManage" aria-controls="storageOptions" aria-haspopup="dialog" disabled>清理</button>
+              </div>
+              <p>图片缓存和过期临时文件，不影响观看记录</p>
+            </section>
+            <dialog id="storageOptions" aria-labelledby="storageChoose">
+                <h2 id="storageChoose">选择要清理的缓存</h2>
+                <div id="storageCategories"></div>
+                <span role="status" id="storagePlanMsg"></span>
+                <div class="backup-actions"><button type="button" id="storageClose">取消</button><button type="button" id="storageClear" class="primary" disabled>预览清理</button></div>
+            </dialog>
+            <section class="set-sec space-reports" id="cardReports">
+              <div class="space-summary">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zM14 3v6h6M8 13h8M8 17h5"/></svg>
+                <div><h2>日报导出</h2><strong id="storageReportSize">—</strong></div>
+                <button type="button" id="reportExport" aria-haspopup="dialog" aria-controls="reportDownload">导出</button>
+              </div>
+              <p><span id="reportPolicy">HTML 和 Markdown 日报原件</span> <button type="button" id="reportManage" aria-haspopup="dialog" aria-controls="reportOptions" disabled>保留期限</button></p>
+            </section>
+            <dialog id="reportDownload" aria-labelledby="reportDownloadTitle">
+              <div class="space-head"><h2 id="reportDownloadTitle">导出日报</h2><button type="button" id="reportDownloadClose" class="ghost" aria-label="关闭">×</button></div>
+              <div class="report-modes" role="group" aria-label="日期范围"><button type="button" id="reportSingle" aria-pressed="true">单日</button><button type="button" id="reportRange" aria-pressed="false">连续日期</button></div>
+              <button type="button" id="reportDatePick" aria-label="选择日报日期" aria-controls="reportCalendar" aria-expanded="false"><span id="reportDateText">选择日期</span><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 11h18"/></svg></button>
+              <input type="hidden" id="reportDate">
+              <div id="reportCalendar" hidden></div>
+              <div id="reportSpan" role="status" hidden></div>
+              <span id="reportDownloadMsg" role="status"></span>
+              <div class="backup-actions"><button type="button" id="reportDownloadMd" class="ghost">下载 Markdown</button><button type="button" class="primary" id="reportDownloadApply">下载 HTML</button></div>
+            </dialog>
+            <dialog id="reportOptions" aria-labelledby="reportOptionTitle">
+                <h2 id="reportOptionTitle">日报保留期限</h2>
+                <div class="storage-row"><label for="reportDays">日报文件保留天数</label>
+                  <input id="reportDays" type="number" min="0" max="36500" step="1" required value="30" disabled></div>
+                <div class="backup-actions"><button type="button" id="reportClose">取消</button><button type="button" class="primary" id="reportSave" disabled>保存保留期限</button></div>
+              <span id="reportMsg" role="status"></span>
+            </dialog>
             <dialog id="reportDialog" aria-labelledby="reportPrompt">
               <h2>保存日报保留期限？</h2><p id="reportPrompt"></p>
               <div class="backup-actions"><button type="button" id="reportCancel" autofocus>取消</button><button type="button" class="primary" id="reportApply">确认保存并清理</button></div>
             </dialog>
-            <div class="backup-actions"><button type="button" id="storageRefresh">刷新</button><button type="button" id="storageBackup">前往备份与恢复</button></div>
-          </div>
-          <div class="set-sec">
-            <h2>清理缓存</h2>
-            <div class="desc">仅删除选中的图片缓存。观看记录、字幕、总结、设置及导出文件都会保留。再次使用时可能需要重新下载图片。</div>
-            <label class="storage-row"><span><input type="checkbox" disabled data-cache="snapshots"> 视频预览拼图</span><strong>—</strong></label>
-            <label class="storage-row"><span><input type="checkbox" disabled data-cache="frames"> 采样帧</span><strong>—</strong></label>
-            <label class="storage-row"><span><input type="checkbox" disabled data-cache="covers"> 视频封面</span><strong>—</strong></label>
-            <div class="hint" id="storageOther"></div>
-            <div class="backup-actions"><button type="button" id="storageClear" class="primary" disabled>清理所选缓存</button><span role="status" id="storageMsg"></span></div>
             <dialog id="storageDialog" aria-labelledby="storagePrompt">
-              <h2>确认清理缓存？</h2><p id="storagePrompt"></p>
+              <h2>确认删除以下文件？</h2><p id="storagePrompt"></p>
               <div class="backup-actions"><button type="button" id="storageCancel" autofocus>取消</button><button type="button" class="primary" id="storageApply">确认清理</button></div>
             </dialog>
           </div>
+          <span role="status" id="storageMsg"></span>
         </div>
         <div class="set-group" data-sgroup="backup">
           <div id="backupStatus" role="status" class="hint"></div>
           <fieldset id="backupControls" disabled>
-            <div class="set-sec">
-              <h2>下载备份</h2>
+            <div class="set-sec" id="prefCreate">
+              <h2><svg viewBox="0 0 24 24" aria-hidden="true" class="pref-icon violet"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>下载备份</h2>
               <div class="desc">备份当前已保存的数据或设置。文件可能包含私人观看记录，请妥善保管。</div>
               <div id="backupStorage" hidden>
                 <div class="backup-sizes">
@@ -493,19 +520,20 @@
               </div>
               <div class="fields">
                 <div class="f"><label for="backupScope">备份范围</label><div class="ctl">
-                  <select id="backupScope" aria-describedby="backupEstimate"><option value="data" selected>仅数据</option><option value="settings">仅设置</option><option value="all">数据和设置</option><option value="database">仅数据库</option><option value="compact">数据库和设置（不含缓存、导出文件）</option></select>
+                  <select id="backupScope" aria-describedby="backupEstimate"><option value="compact" selected>数据库和设置（推荐）</option><option value="database">仅数据库</option><option value="settings">仅设置</option><option value="data">仅数据（含缓存和导出）</option><option value="all">数据和设置（含缓存和导出）</option></select>
                   <div class="hint" id="backupEstimate" role="status"></div></div></div>
                 <div class="f"><label for="backupPassword">加密口令</label><div class="ctl">
                   <input type="password" id="backupPassword" autocomplete="new-password" placeholder="留空则不加密">
-                  <div class="hint">请单独保存口令；遗忘后无法解密备份。远程访问请使用 HTTPS。</div></div></div>
+                  <div class="hint">遗忘口令无法解密。新加密包请使用 0.13 或更高版本恢复。远程访问请使用 HTTPS。</div></div></div>
                 <div class="f"><label for="backupCredentials">敏感凭据</label><div class="ctl">
                   <label class="backup-choice"><input type="checkbox" id="backupCredentials">包含已保存的 Cookie、API Key 等凭据（需要加密口令）</label>
                   <div class="hint">不勾选时，模型地址和推送地址只在目标设备没有对应密钥时随备份恢复；目标已有密钥则保留现值，避免把旧密钥发到新地址。</div></div></div>
               </div>
               <div class="backup-actions"><button type="button" id="backupCreate" class="primary">创建并下载</button><span role="status" id="backupCreateMsg"></span></div>
+              <a id="backupDownload" hidden download rel="noreferrer">未开始下载？点击这里</a>
             </div>
-            <div class="set-sec">
-              <h2>从文件恢复</h2>
+            <div class="set-sec" id="prefRestore">
+              <h2><svg viewBox="0 0 24 24" aria-hidden="true" class="pref-icon cyan"><path d="M12 16V4m-5 5 5-5 5 5M4 15v5h16v-5"/></svg>从文件恢复</h2>
               <div class="desc">先上传备份查看内容，再选择要覆盖的范围。仅预览不会修改当前数据。</div>
               <div class="fields">
                 <div class="f"><label for="backupFile">备份文件</label><div class="ctl"><input type="file" id="backupFile"></div></div>
@@ -515,6 +543,7 @@
               <div id="backupPreview" hidden>
                 <h3>备份预览</h3>
                 <dl><dt>备份范围</dt><dd id="backupScopeText"></dd><dt>创建时间</dt><dd id="backupCreated"></dd><dt>应用版本</dt><dd id="backupVersion"></dd><dt>加密状态</dt><dd id="backupEncrypted"></dd><dt>包含凭据</dt><dd id="backupHasCredentials"></dd></dl>
+                <p id="backupExpanded" class="hint"></p>
                 <p>选择要恢复的内容：</p>
                 <label class="backup-choice"><input type="checkbox" id="backupDataPart"><span id="backupDataLabel">数据</span></label>
                 <label class="backup-choice"><input type="checkbox" id="backupSettingsPart">设置</label>
@@ -526,24 +555,17 @@
         </div>
 
         <div class="set-group" data-sgroup="about">
-          <div class="set-sec">
-            <h2>关于观己 · gaze</h2>
+          <div class="set-sec" id="prefAbout">
+            <h2><svg viewBox="0 0 24 24" aria-hidden="true" class="pref-icon violet"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM12 11v6m0-10v.5"/></svg>关于观己 · gaze</h2>
             <div class="desc">把 B 站观看记录变成一份可回看的日报，以及一张属于你自己的兴趣画像。</div>
             <div class="fields">
               <div class="f"><label>版本</label><div class="ctl" style="padding-top:8px"><span id="aboutVersion">—</span></div></div>
               <div class="f"><label>项目主页</label><div class="ctl" id="aboutHomepage" style="padding-top:8px">—</div></div>
               <div class="f"><label>许可证</label><div class="ctl" style="padding-top:8px"><span class="muted">MIT</span></div></div>
-              <div class="f"><label>授权管理</label><div class="ctl"><button type="button" id="aboutPolicy">用户协议与隐私政策</button></div></div>
-              <div class="f"><label>数据隐私</label><div class="ctl" style="padding-top:8px">
-                <span class="muted" style="font-size:13px">应用从 B 站读取观看记录和字幕，日报与记录保存在运行设备上。生成 AI 总结时，相关内容会发送到你配置的模型服务；启用推送后，日报内容会发送到你配置的 Webhook。</span>
-              </div></div>
-              <div class="f"><label>只读原则</label><div class="ctl" style="padding-top:8px">
-                <span class="muted" style="font-size:13px">只读取你自己账号的观看记录与字幕，不点赞、不投币、不发评论。</span>
-              </div></div>
             </div>
           </div>
-          <div class="set-sec">
-            <h2>赞赏</h2>
+          <div class="set-sec" id="prefThanks">
+            <h2><svg viewBox="0 0 24 24" aria-hidden="true" class="pref-icon rose"><path d="M12 21 4 13C-2 5 7 0 12 7c5-7 14-2 8 6Z"/></svg>赞赏</h2>
             <div class="desc">如果这个小工具帮你省下了时间，可以请我喝杯咖啡。完全自愿，不影响任何功能。</div>
             <div class="qr-row">
               <figure class="qr">
@@ -556,6 +578,7 @@
               </figure>
             </div>
           </div>
+          <button type="button" id="aboutPolicy" class="ghost">用户协议与隐私政策</button>
         </div>
       </div>
     </div>
@@ -640,20 +663,16 @@
 </dialog>
 <dialog class="backup-confirm" id="speechDialog" aria-labelledby="speechTitle">
   <h2 id="speechTitle">观己 · 用户协议与隐私政策</h2>
-  <div class="policy-body" tabindex="0">
-    <small>版本 1.1 · 本设备的授权可在「设置 → 关于」管理</small>
-    <h3>账号与使用范围</h3>
-    <p>请仅处理你有权访问、分析和转写的内容，遵守平台条款和版权要求。观己使用你提供的 B 站登录信息只读获取观看记录、视频资料及字幕，不点赞、投币、评论或上报播放进度。</p>
-    <h3>本地数据和备份</h3>
-    <p>观看记录、字幕、画面依据、总结、标签、统计和日志保存在运行设备。获准访问面板的用户可能看到同一份记录。请保护面板口令与配置文件。可在存储空间清理图片缓存及设置日报文件保留天数（默认 30 天），这不会清空数据库。备份可包含私人内容，导出凭据需加密；恢复会覆盖所选数据，升级可能生成本地快照。彻底移除数据时还需处理备份和快照。</p>
-    <h3>模型、推送和第三方服务</h3>
-    <p>生成总结时，相关标题、文字、观看信息、转写结果和选取的画面可能发送给你配置的模型服务，可能产生费用。启用 Webhook 后，报告或失败提示会发送到指定接收方。第三方的处理与留存受其政策约束；自动生成的文字可能有错，请核对原片。当前版本不发送产品遥测。</p>
-    <h3>语音与音频</h3>
-    <p>转写为可选功能。仅对可确认的公开单集视频尝试获取独立音轨，不下载完整视频。启用本地转写并点击准备时，从 PyPI 与 Hugging Face 下载运行库及模型；识别使用本机 CPU、内存和临时磁盘，不向在线转写服务上传音频。完成、失败或取消后清理临时音频，保留转写文字与时间轴。后续总结仍使用上方配置的模型。原先自行配置的音频命令及本地或云端转写服务仍按原配置运行。</p>
-    <p>在线语音转写服务为可选测试功能。开启后按需从 PyPI 下载取音组件。手动或定时生成日报时，若字幕缺失或不可靠，观己会通过 HTTPS 将符合条件的视频完整音轨（不限于已观看部分）发送给哔哩哔哩，用于生成文字和时间轴。请求不附带账号 Cookie、模型密钥或观看记录。服务端音频留存期限尚未确认，撤回授权不能收回已发送的音频。仅在已取得相应许可时启用，不同意不影响其他功能。</p>
-    <h3>选择与撤回</h3>
-    <p>授权仅保存在本设备，不随应用备份导入。撤回将关闭新转写功能，停止后续处理，不删除已有文字或已下载的运行库。新增接收方或授权范围变化时需重新确认。项目采用 MIT 许可，第三方组件与模型遵循各自许可。可通过关于页的项目主页了解更多信息。</p>
-  </div>
+   <div class="policy-body" tabindex="0">
+     <div class="policy-meta">版本 1.1 <span>·</span> 本设备的授权可在「设置 → 关于」管理</div>
+     <ol class="policy-sections">
+       <li><h3>账号与使用范围</h3><p>请仅处理你有权访问、分析和转写的内容，遵守平台条款和版权要求。观己使用你提供的 B 站登录信息只读获取观看记录、视频资料及字幕，不点赞、投币、评论或上报播放进度。</p></li>
+       <li><h3>本地数据和备份</h3><p>观看记录、字幕、画面依据、总结、标签、统计和日志保存在运行设备。获准访问面板的用户可能看到同一份记录。请保护面板口令与配置文件。</p><ul><li>存储空间可以清理图片缓存，日报文件可以设置保留天数，均不会清空数据库。</li><li>备份可能包含私人内容。导出凭据时必须加密，恢复会覆盖所选数据。</li><li>升级可能生成本地快照，彻底移除数据时还要处理备份和快照。</li></ul></li>
+       <li><h3>模型、推送和第三方服务</h3><p>生成总结时，相关标题、文字、观看信息、转写结果和选取的画面可能发送给你配置的模型服务，可能产生费用。启用 Webhook 后，报告或失败提示会发送到指定接收方。第三方的处理与留存受其政策约束；自动生成的文字可能有错，请核对原片。当前版本不发送产品遥测。</p></li>
+       <li><h3>语音与音频</h3><p>转写为可选功能。仅对可确认的公开单集视频尝试获取独立音轨，不下载完整视频。</p><ul><li>本地转写从 PyPI 与 Hugging Face 下载运行库及模型，使用本机 CPU、内存和临时磁盘，不向在线转写服务上传音频。</li><li>完成、失败或取消后清理临时音频，保留转写文字与时间轴。后续总结仍使用上方配置的模型。</li><li>原先自行配置的音频命令及本地或云端转写服务仍按原配置运行。</li></ul><div class="policy-alert"><b>在线语音转写为可选测试功能。</b> 开启后，若字幕缺失或不可靠，观己会通过 HTTPS 将符合条件的视频完整音轨发送给哔哩哔哩。请求不附带账号 Cookie、模型密钥或观看记录。仅在已取得相应许可时启用。</div></li>
+       <li><h3>选择与撤回</h3><p>授权仅保存在本设备，不随应用备份导入。撤回将关闭新转写功能，停止后续处理，不删除已有文字或已下载的运行库。新增接收方或授权范围变化时需重新确认。项目采用 MIT 许可，第三方组件与模型遵循各自许可。</p></li>
+     </ol>
+   </div>
   <label class="backup-choice" id="speechAgreeRow"><input type="checkbox" id="speechAgree">我已阅读并同意用户协议与隐私政策</label>
   <label class="backup-choice" id="speechGrantRow"><input type="checkbox" id="speechGrant">我已取得相应许可，同意开启在线语音转写服务并上传完整音轨（可选）</label>
   <p role="status" id="speechDialogMsg"></p>

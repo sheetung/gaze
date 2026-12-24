@@ -151,8 +151,7 @@ def test_ui_contains_usage_panel_and_simplified_digest_settings():
     assert 'id="llmUsageKpi"' in src
     assert 'id="llmUsageDetail"' in src
     assert "./api/llm/usage" in src
-    assert 'id="skipUnderSec"' in src
-    assert 'id="skipWatchedUnderSec"' in src
+    assert all(name not in src for name in ('skipUnderSec','skipWatchedUnderSec','maxVideos','过滤与输出'))
     assert 'id="renderHtml"' in src
     assert 'id="btnStopJob"' in src
     assert "./api/job/cancel" in src

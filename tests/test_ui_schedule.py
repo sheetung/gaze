@@ -45,11 +45,11 @@ def _schedule_code() -> str:
 
 def test_card_lives_in_digest_group_after_sampling_card():
     group = _digest_group()
-    assert "<h2>%s</h2>" % CARD_TITLE in group, "定时卡片不在「采样与日报」tab 内"
-    assert "到点自动生成目标日期的日报，无需手动点「生成」。" in group
+    assert 'id="prefSchedule"' in group and CARD_TITLE in group
     assert group.index("画面采样") < group.index(CARD_TITLE), "定时卡片应排在「画面采样」之后"
     # 沿用既有卡片结构，不自创视觉
-    card = group[group.index("<h2>%s</h2>" % CARD_TITLE):]
+    card = group[group.index('id="prefSchedule"'):]
+    assert 'id="schedEnabled"' in card.split('</h2>',1)[0]
     assert '<div class="fields">' in card and '<div class="f">' in card
     assert '<div class="f-row2">' in card
 
@@ -60,8 +60,8 @@ def test_card_has_every_control_id():
         assert 'id="%s"' % element_id in group, "缺少控件 #%s" % element_id
 
     assert '<input type="time" id="schedTime" value="08:00">' in group
-    assert ('<label class="switch"><input type="checkbox" id="schedEnabled">'
-            '<span class="track"></span><span>启用定时</span></label>') in group
+    assert ('<label class="switch"><input type="checkbox" id="schedEnabled" aria-label="启用定时">'
+            '<span class="track"></span></label>') in group
     assert '<input type="checkbox" id="schedCatchUp">' in group
     assert '<input type="checkbox" id="schedNotify">' in group
     assert "错过后补跑" in group and "生成后推送 Webhook" in group

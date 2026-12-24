@@ -1218,14 +1218,10 @@ def _store_and_config() -> tuple[Config, Store]:
     return cfg, store
 
 
-_BACKUP_TICKETS: dict[str, dict[str, Any]] = {}
-_BACKUP_LOCK = threading.Lock()
-_BACKUP_TICKET_TTL = 600.0
-_BACKUP_MAX_TICKETS = 1
 _RESTORE_LOCK = threading.Lock()
 _PANEL_ACTIVITY_LOCK = threading.Lock()
 _PANEL_ACTIVE = 0
-_PREVIEW_LOCK = threading.Lock()
+_RECOVERY_REQUIRED = False
 
 
 def _guard_panel_storage(method):
@@ -1236,10 +1232,14 @@ def _guard_panel_storage(method):
     def guarded(self):
         global _PANEL_ACTIVE
         route = self._route_path()
-        if route == "/healthz":
+        if _RECOVERY_REQUIRED:
+            self._error('恢复未完成，请停止写入并重启检查恢复状态', 503)
+            return
+        if route == "/healthz" or (method.__name__ == 'do_GET' and route == '/api/backup/progress'):
             return method(self)
         exclusive = method.__name__ == "do_POST" and route in (
             "/api/backup/create", "/api/backup/restore", "/api/storage/clear", "/api/storage/retention",
+            '/api/backup/prepare', '/api/backup/preview', '/api/storage/execute', '/api/storage/plan',
         )
         with _PANEL_ACTIVITY_LOCK:
             busy = _RESTORE_LOCK.locked() or (exclusive and _PANEL_ACTIVE > 0)
@@ -1272,39 +1272,6 @@ def _backup_module():
 
 def _gateway_is_admin(headers: Any) -> bool:
     return _header_values(headers, "X-Trim-Isadmin") == ["true"]
-
-
-def _issue_backup_ticket(checked: Any, actor: str) -> str:
-    import secrets
-
-    token = secrets.token_urlsafe(24)
-    now = time.monotonic()
-    with _BACKUP_LOCK:
-        expired = [k for k, v in _BACKUP_TICKETS.items() if now - v["created"] > _BACKUP_TICKET_TTL]
-        for key in expired:
-            _BACKUP_TICKETS.pop(key, None)
-        while len(_BACKUP_TICKETS) >= _BACKUP_MAX_TICKETS:
-            _BACKUP_TICKETS.pop(next(iter(_BACKUP_TICKETS)))
-        _BACKUP_TICKETS[token] = {"checked": checked, "actor": actor, "created": now}
-    expiry = threading.Timer(_BACKUP_TICKET_TTL, _expire_backup_ticket, args=(token,))
-    expiry.daemon = True
-    expiry.start()
-    return token
-
-
-def _expire_backup_ticket(token: str) -> None:
-    with _BACKUP_LOCK:
-        _BACKUP_TICKETS.pop(token, None)
-
-
-def _take_backup_ticket(token: str, actor: str) -> Any:
-    now = time.monotonic()
-    with _BACKUP_LOCK:
-        entry = _BACKUP_TICKETS.get(token)
-        if entry is None or entry["actor"] != actor or now - entry["created"] > _BACKUP_TICKET_TTL:
-            return None
-        del _BACKUP_TICKETS[token]
-        return entry["checked"]
 
 
 def _dates_payload(cfg: Config, store: Store) -> list[dict[str, Any]]:
@@ -1636,6 +1603,19 @@ def _now_local(cfg: Config) -> datetime:
 
 
 def _scheduled_runner(settings: Any, reason: str) -> dict[str, Any]:
+    global _PANEL_ACTIVE
+    with _PANEL_ACTIVITY_LOCK:
+        if _RESTORE_LOCK.locked() or _RECOVERY_REQUIRED:
+            return {'status': 'skipped', 'error': '正在维护存储，暂不执行定时任务'}
+        _PANEL_ACTIVE += 1
+    try:
+        return _run_schedule_guarded(settings, reason)
+    finally:
+        with _PANEL_ACTIVITY_LOCK:
+            _PANEL_ACTIVE -= 1
+
+
+def _run_schedule_guarded(settings: Any, reason: str) -> dict[str, Any]:
     """定时线程里真正执行的一次任务。
 
     ``reason`` 为 ``"schedule"``（到点）或 ``"catch_up"``（启动补跑）。
@@ -1848,36 +1828,6 @@ class WebRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
-    def _send_file(self, body: bytes, filename: str, content_type: str = "application/zip") -> None:
-        self.send_response(200)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Connection", "close")
-        self.close_connection = True
-        self.end_headers()
-        self.wfile.write(body)
-
-    def _read_raw_body(self, limit: int) -> bytes | None:
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            self._error("请求体长度无效", 400)
-            return None
-        if length <= 0:
-            self._error("请求体为空", 400)
-            return None
-        if length > limit:
-            self._error("备份文件过大", 413)
-            return None
-        raw = self.rfile.read(length)
-        if len(raw) != length:
-            self._error("请求体不完整", 400)
-            return None
-        return raw
-
-
     def _json(self, data: Any, code: int = 200) -> None:
         self._send(code, json.dumps(data, ensure_ascii=False).encode("utf-8"),
                    "application/json; charset=utf-8")
@@ -2042,6 +1992,12 @@ def serve(host: str = "127.0.0.1", port: int = 8787, data_dir: str | None = None
     if data_dir:
         _DATA_DIR_OVERRIDE = str(Path(data_dir).resolve())
     gateway_socket = _gateway_socket_arg_from_env()
+    from .. import backup
+    from .storage_jobs import cleanup_stale as cleanup_backup_work
+    try:
+        backup.recover_interrupted(_load_cfg(), _config_path())
+    except backup.BackupError as exc:
+        raise SystemExit(f'观己无法安全恢复数据：{exc}') from exc
     if gateway_socket is None and _panel_auth_required() and not (
             _panel_token() or _config_password_enabled()):
         raise SystemExit("GAZE_REQUIRE_PANEL_AUTH 已启用，但未设置 GAZE_PANEL_TOKEN 或面板口令")
@@ -2053,6 +2009,7 @@ def serve(host: str = "127.0.0.1", port: int = 8787, data_dir: str | None = None
         with Store(startup.db_path):
             pass
         cleanup_stale(startup.data_dir / '.asr')
+        cleanup_backup_work(startup.data_dir)
     except MigrationError as exc:
         raise SystemExit(f'观己无法打开本地数据库：{exc}') from exc
     if gateway_socket:

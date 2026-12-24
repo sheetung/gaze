@@ -304,7 +304,12 @@ def test_storage_inventory_and_targeted_cleanup(cfg):
     (cfg.parent / 'gateway-users').write_text('reader\n', encoding='utf-8')
     assert Fake('POST', PREFIX+route, body, READER).run(gateway=True).response[0] == 403
     assert all(p.exists() for p in files)
-    assert Fake('POST', route, body).run().response == (200, {'ok':True,'removed':3,'bytes':12,'failed':0})
+    assert Fake('POST', route, body).run().response[0] == 409  # old UI must not bypass preview
+    assert all(p.exists() for p in files)
+    preview = Fake('POST', '/api/storage/plan', body).run().response[1]
+    assert preview['summary']['count'] == 3 and preview['summary']['bytes'] == 12
+    done = Fake('POST', '/api/storage/execute', {'token':preview['token']}).run()
+    assert done.response == (200, {'ok':True,'removed':3,'bytes':12,'failed':0,'skipped':0})
     assert not any(p.exists() for p in files[:3]) and all(p.exists() for p in files[3:])
     with Store(settings.db_path) as store:
         assert len(store.events_for_date('2026-12-01')) == 1

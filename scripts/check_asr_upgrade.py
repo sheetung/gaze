@@ -51,7 +51,7 @@ def check(version, phase):
                 assert c.get('/api/state').json()['app']['version'] == version
                 html = c.get('/').text
                 assert 'speechDialog' in html
-                if version in ('0.12.3','0.12.4'):
+                if version in ('0.12.3','0.12.4') or version.startswith('0.13.'):
                     assert 'aboutHomepage' in html and 'aboutGithub' not in html and '项目源码' not in html
                 body = dict(accepted=True, local=True, online=False, model='tiny', version=status['version'])
                 if phase == 'upgrade':
@@ -68,8 +68,52 @@ def check(version, phase):
                     assert c.post('/api/config', json={'speech':body | {'online':True}}).status_code == 400
                     assert c.post('/api/config', json={'speech':body}).json()['speech']['local']
                     assert [x.name for x in (root / 'tmp').iterdir()] == ['unrelated.m4a']
-                    if version in ('0.12.1', '0.12.2', '0.12.3'):
+                    old_archive = cfg.data_dir.parent / 'previous.gazebak'
+                    if version == '0.12.4':
+                        # 0.12.4 rejected the normal [] (every day) during export.
+                        c.post('/api/config',json={'schedule':{'days':['mon']}}).raise_for_status()
+                        response = c.post('/api/backup/create', json={'scope':'all', 'password':'fixture-only'})
+                        if response.status_code != 200:
+                            raise AssertionError(response.json().get('error'))
+                        assert response.content.startswith(b'GAZEBK01')
+                        old_archive.write_bytes(response.content)
+                    if version in ('0.13.1', '0.13.2', '0.13.3', '0.13.4'):
+                        assert 'storageProtected' not in html and 'reportDaysHint' not in html
+                    if version in ('0.13.2','0.13.3','0.13.4'):
+                        assert 'arcCache' in html and 'storageManage' in html and 'reportManage' in html
+                    if version in ('0.13.3','0.13.4'):
+                        assert 'reportExport' in html and 'reportDownloadApply' in html
+                    if version == '0.13.4':
+                        assert 'prefModels' in html and 'renderHtml' in html and 'skipUnderSec' not in html
+                        rules = dict(skip_under_sec=23, skip_watched_under_sec=5, max_videos_per_day=47)
+                        c.post('/api/config',json={'digest':rules}).raise_for_status()
+                        for enabled in (False, True):
+                            result = c.post('/api/config',json={'render':{'render_html':enabled}}).raise_for_status().json()['config']
+                            assert result['render']['render_html'] == enabled
+                            assert all(result['digest'][k] == v for k,v in rules.items())
+                    if not version.startswith('0.13.'):
                         return  # keep the saved choice for the next package
+                    assert c.get('/api/backup/status').json()['streaming']
+                    assert c.get('/api/storage').json()['inventory']['categories']
+                    headers = {'Content-Type':'application/octet-stream', 'X-Gaze-Backup-Password':'fixture-only'}
+                    with old_archive.open('rb') as src:
+                        preview = c.post('/api/backup/preview', content=src, headers=headers).raise_for_status().json()
+                    assert preview['manifest']['app_version'] == '0.12.4'
+                    original = (root / 'consent.json').read_bytes()
+                    restored = c.post('/api/backup/restore',json={'token':preview['token'], 'parts':['data','settings']})
+                    assert restored.raise_for_status().json()['ok'] and (root / 'consent.json').read_bytes() == original
+                    assert (root / 'tmp' / 'unrelated.m4a').is_file()
+                    assert app._load_cfg().schedule.days == ['mon']
+                    c.post('/api/config',json={'schedule':{'days':[]}}).raise_for_status()
+                    result = c.post('/api/backup/prepare',json={'scope':'compact','password':'fixture-only'}).json()
+                    blob = c.get('/api/backup/download',params={'token':result['token']}).raise_for_status().content
+                    assert blob.startswith(b'GAZEBK02') and len(blob)==result['size']
+                    if version != '0.13.10':
+                        return
+                    assert 'id="reportRange"' in html
+                    assert 'id="reportCalendar"' in html
+                    assert 'id="reportDownloadMd"' in html and html.count('id="reportDatePick"') == 1
+                    assert 'id="reportCalendar" hidden' in html and 'id="reportFormat"' not in html
                     body.update(accepted=False, local=False)
                     assert not c.post('/api/asr/settings', json=body).json()['accepted']
                 else:
@@ -89,7 +133,7 @@ def main():
         env = {k: v for k, v in os.environ.items() if k in ('SYSTEMROOT', 'WINDIR', 'PATH', 'TEMP', 'TMP')}
         env.update(GAZE_PANEL_TOKEN=secrets.token_hex(16), GAZE_DATA_DIR=str(root / 'data'),
                    GAZE_CONFIG_PATH=str(root / 'config.toml'))
-        for ver in ['0.11.2', '0.12.0', '0.12.1', '0.12.2', '0.12.3', '0.12.4']:
+        for ver in ['0.11.2', *[f'0.12.{n}' for n in range(5)], *[f'0.13.{n}' for n in range(11)]]:
             cwd = root / ver
             cwd.mkdir()
             with tarfile.open(project / 'dist' / f'com.gaze-{ver}-signed.fpk') as package:
@@ -103,7 +147,7 @@ def main():
                         dest.parent.mkdir(exist_ok=True, parents=True)
                         dest.write_bytes(app.extractfile(member).read())
             code = 'import runpy,sys; runpy.run_path(sys.argv[1])["check"](*sys.argv[2:])'
-            for phase in {'0.11.2':['old'], '0.12.0':['upgrade'], '0.12.4':['restart','revoked']}.get(ver, ['restart']):
+            for phase in {'0.11.2':['old'], '0.12.0':['upgrade'], '0.13.10':['restart','revoked']}.get(ver, ['restart']):
                 subprocess.run([sys.executable, '-B', '-X', 'utf8', '-c', code, str(Path(__file__).resolve()), ver, phase],
                                env=env, cwd=cwd, timeout=30, check=True)
                 print(ver, phase, 'OK', flush=True)

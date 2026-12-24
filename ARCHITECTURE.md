@@ -1,4 +1,4 @@
-# 观己工程架构 · 0.12
+# 观己工程架构 · 0.13
 
 观己面向 B 站用户，部署为一个 Python 应用，使用一个 SQLite 数据库。**通用的是分析能力，不是对用户开放的平台列表。** 不引入第二个常驻服务。可选取音和 CPU 推理分别使用短生命周期子进程。
 
@@ -35,6 +35,14 @@ Web 手动任务 / 定时任务 / CLI
 | 修改统计或画像 | [统计查询](gaze/store.py)、[画像](gaze/digest/profile.py) | 按观看行为筛选再关联内容，不能反过来按总结创建日期统计 |
 
 ## 数据与缓存的约束
+
+- 多日日报通过 `POST /api/report/prepare` 校验日期、逐日复用本地报告读取或渲染，写入私有 ZIP。`GET /api/report/download` 按请求者与用途消费一次性票据并流式下载；不读取任意指定路径，不修改保留策略。
+
+- 已鉴权的 `/api/report` 可选 `download=html` 或 `download=md` 附件模式；只接受标准日期，优先匹配本地日报原件，否则复用 `stored_report` 内存渲染，不写回、不调用模型或推送。省略下载参数沿用原页面展示行为。
+
+- `storage.inventory` 按文件身份和白名单测量；预览返回仅驻留进程内的清单，执行按原始文件身份复核。设置与授权、模型、日志、快照、回滚及未知文件不进入清单。日报保留期独立于手动清理。
+- 面板经 `web.routes_backup`、`web.storage_jobs` 做鉴权、任务互斥、一次性票据、进度和私有暂存。`backup_stream` 按块处理 ZIP64、CRC、文件摘要和 SQLite 校验；`backup_crypto` 使用 GAZEBK02 分块 AES-GCM，兼容 GAZEBK01 解密。旧版 Python bytes API 和旧网页直下载入口保留小文件限制。新版 `/prepare`、`/download`、`/preview` 与 `/restore` 按磁盘预算工作。
+- `backup.restore` 在各目标卷私有目录校验与升级，`storage.restore_guard` 记录切换意图、保留旧文件及 WAL，启动优先恢复未完成的替换。它是可重启的回滚协议，不承诺跨文件系统原子提交。不要同时运行多个服务实例共用一个目录。备份与恢复不改变本机部署凭据和转写授权。
 
 1. **标识不等于行为。** `MediaIdentity` 区分平台、外部内容和可选分集；`AnalysisRequest.watched_seconds=None` 表示未知，不推算成看完。分析返回材料、视觉依据和总结，不会隐式写观看记录。当前面板只从真实历史进入日报。
 2. **存储与来源分离。** [生命周期管理器](gaze/storage/manager.py) 在启动时检查数据库；[迁移链](gaze/storage/steps.py) 只操作私有副本。[Store](gaze/store.py) 只查询 Schema 3，基于 `media_items.id` 关联六表。字符串参数代表 B 站未指定分集；完整的 `MediaIdentity` 支持分来源和分集存储。现有 B 站采集入口仍只允许默认分集。详见[升级说明](MIGRATIONS.md)。

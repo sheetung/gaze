@@ -12,9 +12,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
+from . import backup
 from .config import Config, ConfigError, load_config
 
 
@@ -219,10 +222,26 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         config = _load(args)
+        from .storage.restore_guard import storage_session
+        writer = args.command in ('ingest', 'summarize', 'report', 'run')
+        with storage_session(config.data_dir) if writer else nullcontext():
+            if writer:
+                path = Path(args.config or os.getenv('GAZE_CONFIG_PATH') or 'config.toml').expanduser().resolve()
+                if backup.recover_interrupted(config, path):
+                    config = _load(args)
+            return _dispatch(args, config, parser)
     except ConfigError as exc:
         print(f"配置错误：{exc}", file=sys.stderr)
         return 2
+    except backup.BackupError as exc:
+        print(f'存储维护失败：{exc}', file=sys.stderr)
+        return 1
+    except OSError:
+        print('无法访问数据目录，请检查存储空间和目录权限。', file=sys.stderr)
+        return 1
 
+
+def _dispatch(args, config, parser):
     try:
         if args.command == "login-check":
             return asyncio.run(_cmd_login_check(config))

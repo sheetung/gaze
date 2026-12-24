@@ -1254,7 +1254,10 @@ function dpRender(){
     var k = rpKey(DP.y, DP.m, d);
     var cls = "rp-day";
     if (digest[k]) cls += " has-digest";
-    if (k === S.currentDate) cls += " sel";
+    if(dayPickMode==='report'&&reportRangeMode){
+      if(k===reportStart||k===reportEnd) cls+=' edge';
+      else if(k>reportStart&&k<reportEnd) cls+=' inrange';
+    }else if (k === (dayPickMode==='report' ? $('reportDate').value : S.currentDate)) cls += " sel";
     if (k === S.today) cls += " today";
     var future = k > S.today;
     if (future) cls += " disabled";
@@ -1262,15 +1265,69 @@ function dpRender(){
       (future ? " disabled" : "") + ">" + d + "</button>";
   }
   $("dpGrid").innerHTML = html;
+  if(dayPickMode==='report') positionReportCalendar();
 }
 
-function openDayPick(){
-  var base = rpParse(S.currentDate || S.today);
+var dayPickMode='view';
+var dayHome=$('dayPop').parentNode,daySibling=$('dayPop').nextSibling;
+function positionReportCalendar(){
+  var anchor=$('reportDatePick'),box=anchor.getBoundingClientRect(),calendar=$('reportCalendar');
+  var above=box.top-12,below=window.innerHeight-box.bottom-12;
+  var up=below<calendar.scrollHeight+2&&above>below;
+  calendar.style.maxHeight=Math.max(0,up?above:below)+'px';
+  calendar.style.top=(up?anchor.offsetTop-calendar.offsetHeight-6:anchor.offsetTop+anchor.offsetHeight+6)+'px';
+  calendar.scrollTop=0;
+}
+window.addEventListener('resize',function(){if(dayPickMode==='report') positionReportCalendar();});
+function closeDayPick(){
+  var pop=$('dayPop');
+  pop.hidden=true;
+  if(dayPickMode==='report'){
+    $('reportCalendar').hidden=true;
+    $('reportDatePick').setAttribute('aria-expanded','false');
+    dayHome.insertBefore(pop,daySibling);
+  }
+  dayPickMode='view';
+}
+function selectReportDay(key){
+  if(reportRangeMode){
+    if(!reportStart||reportEnd){reportStart=key;reportEnd='';}
+    else [reportStart,reportEnd]=[reportStart,key].sort();
+    syncReportRange();
+    if(!reportEnd){
+      var first=rpParse(key);DP.y=first.y;DP.m=first.m;dpRender();
+      $('dpGrid').querySelector('.edge').focus({preventScroll:true});
+      return;
+    }
+    closeDayPick();$('reportDatePick').focus({preventScroll:true});return;
+  }
+  $('reportDate').value=key;
+  $('reportDownloadMsg').textContent='';
+  $('reportDateText').textContent=key;
+  closeDayPick();
+  $('reportDatePick').focus({preventScroll:true});
+}
+function openDayPick(options){
+  closeDayPick();
+  options=options||{};
+  dayPickMode=options.mode||'view';
+  var exporting=dayPickMode==='report';
+  var base = rpParse((exporting ? (reportRangeMode&&reportStart)||$('reportDate').value : S.currentDate) || S.today);
   var now = new Date();
   DP.y = base ? base.y : now.getFullYear();
   DP.m = base ? base.m : now.getMonth();
-  var btn = $("dateBtn").getBoundingClientRect();
   var pop = $("dayPop");
+  if(exporting){
+    // Modal dialogs make every outside node inert, including the toolbar popup.
+    $('reportCalendar').append(pop);
+    $('reportCalendar').hidden=false;
+    $('reportDatePick').setAttribute('aria-expanded','true');
+    pop.style.left=pop.style.top='';
+    pop.hidden=false;
+    dpRender();
+    return;
+  }
+  var btn = $('dateBtn').getBoundingClientRect();
   pop.hidden = false;
   pop.style.left = Math.round(btn.left) + "px";
   pop.style.top = Math.round(btn.bottom + window.scrollY) + "px";
@@ -1283,7 +1340,7 @@ $("dateBtn").addEventListener("click", function (e) {
 });
 $("dayPop").addEventListener("click", function (e) { e.stopPropagation(); });
 document.addEventListener("click", function () {
-  if (!$("dayPop").hidden) $("dayPop").hidden = true;
+  if (!$("dayPop").hidden) closeDayPick();
 });
 $("dpPrev").addEventListener("click", function () {
   DP.m--; if (DP.m < 0) { DP.m = 11; DP.y--; } dpRender();
@@ -1296,6 +1353,7 @@ $("dpNext").addEventListener("click", function () {
 $("dpGrid").addEventListener("click", function (e) {
   var b = e.target.closest("button[data-day]");
   if (!b) return;
+  if(dayPickMode==='report') return selectReportDay(b.dataset.day);
   S.currentDate = b.dataset.day;
   $("dateBtnText").textContent = S.currentDate;
   $("dayPop").hidden = true;
@@ -1303,6 +1361,7 @@ $("dpGrid").addEventListener("click", function (e) {
   loadDigest(S.currentDate);
 });
 $("dpToday").addEventListener("click", function () {
+  if(dayPickMode==='report') return selectReportDay(S.today);
   S.currentDate = S.today;
   $("dateBtnText").textContent = S.currentDate;
   $("dayPop").hidden = true;
@@ -1412,9 +1471,6 @@ function fillSettings(c){
   $("deduplicate").checked=c.vision.deduplicate!==false;
   $("cropBlackBars").checked=c.vision.crop_black_bars!==false;
   syncVisionControls();
-  $("skipUnderSec").value=c.digest.skip_under_sec!=null?c.digest.skip_under_sec:15;
-  $("skipWatchedUnderSec").value=c.digest.skip_watched_under_sec!=null?c.digest.skip_watched_under_sec:0;
-  $("maxVideos").value=c.digest.max_videos_per_day;
   var sc=c.schedule||{};
   $("schedEnabled").checked=!!sc.enabled;
   $("schedTime").value=sc.time||"08:00";
@@ -1522,9 +1578,6 @@ function saveSettings(){
       min_interval_sec:$("minIntervalSec").disabled?undefined:$("minIntervalSec").valueAsNumber,
       deduplicate:$("deduplicate").checked,
       crop_black_bars:$("cropBlackBars").checked},
-    digest:{max_videos_per_day:parseInt($("maxVideos").value,10)||60,
-      skip_under_sec:Math.max(0,parseInt($("skipUnderSec").value,10)||0),
-      skip_watched_under_sec:Math.max(0,parseInt($("skipWatchedUnderSec").value,10)||0)},
     schedule:{enabled:$("schedEnabled").checked, time:$("schedTime").value||"08:00",
       days:schedSelectedDays(), target:$("schedTarget").value,
       notify:$("schedNotify").checked, catch_up:$("schedCatchUp").checked},
@@ -1915,6 +1968,7 @@ $("btnHookTest").addEventListener("click", function () {
 /* ---------------- 任务 ---------------- */
 var job={}, stopPending=false, generateTitle=$("btnBatch").title;
 function setBusy(j){
+  if(job.running&&!j.running) storageFreshUntil=0;
   job=j;
   var running=!!j.running, stopping=running && (stopPending || !!j.cancelling);
   updateLogActions();
@@ -2031,7 +2085,9 @@ function switchView(name){
   if(name==="trend") renderTrend();
   if(name==="profile") renderProfile();
   if(name==="logs") refreshLogs();
-  if(name==="settings" && document.querySelector('[data-stab="storage"].on')) loadStorage();
+  if(document.querySelector('[data-stab="storage"].on')){
+    if(name==="settings") enterStorage(); else leaveStorage();
+  }
   if(document.querySelector('[data-stab="backup"].on')){
     if(name==="settings") enterBackup(); else leaveBackup();
   }
@@ -2459,8 +2515,14 @@ var backupScopes={all:"数据和设置",data:"数据",settings:"设置",database
 function backupSize(n){
   if(!Number.isFinite(n)) return "暂不可用";
   if(n<1024) return n+" B";
-  var i=Math.min(3,Math.floor(Math.log2(n)/10));
-  return Number((n/Math.pow(1024,i)).toFixed(2))+" "+["B","KiB","MiB","GiB"][i];
+  var i=Math.min(4,Math.floor(Math.log2(n)/10));
+  return Number((n/Math.pow(1024,i)).toFixed(2))+" "+["B","KiB","MiB","GiB","TiB"][i];
+}
+function resetBackupDownload(){
+  clearTimeout(backupState.expiry);
+  $("backupDownload").hidden=true;
+  $("backupDownload").removeAttribute("href");
+  $("backupCreateMsg").textContent="";
 }
 function resetBackupPreview(){
   var dialog=$("backupConfirmDialog");
@@ -2474,7 +2536,7 @@ function leaveBackup(){
   backupState.allowed=false;
   $("backupControls").disabled=true;
   $("backupPassword").value=$("backupUnlock").value=$("backupFile").value="";
-  $("backupCreateMsg").textContent="";
+  resetBackupDownload();
   resetBackupPreview();
 }
 async function enterBackup(){
@@ -2486,19 +2548,21 @@ async function enterBackup(){
   $("backupControls").disabled=true;
   $("backupStatus").textContent="正在检查备份权限…";
   try{
-    var status=await api("./api/backup/status",{cache:"no-store"});
+    var status=await api("./api/backup/status",{cache:"no-store",redirect:"error"});
     if(epoch!==backupState.epoch) return;
-    backupState.allowed=status.allowed===true;
+    backupState.allowed=status.allowed===true&&!!status.sizes;
     if(backupState.allowed && status.sizes){
       backupState.info=status;
       $("backupDbSize").textContent=backupSize(status.sizes.database);
-      $("backupLimits").textContent="展开后最多 "+backupSize(status.max_expanded_bytes)+"，下载或上传的备份文件最多 "+backupSize(status.max_archive_bytes)+"。";
+      $("backupLimits").textContent=status.streaming===true?
+        "磁盘可用 "+backupSize(status.free_bytes)+"。创建和恢复需要额外的临时空间，请留在此页等待处理。":
+        "旧版服务：展开后最多 "+backupSize(status.max_expanded_bytes)+"，文件最多 "+backupSize(status.max_archive_bytes)+"。";
       $("backupStorage").hidden=false;
     }
-    $("backupStatus").textContent=backupState.allowed?"":(status.reason||"当前账户不可备份或恢复。");
+    $("backupStatus").textContent=backupState.allowed?(status.rationale||""):(status.reason||"当前账户不可备份或恢复。");
     var allowedScopes=status.scopes||[];
     Array.from($("backupScope").options).forEach(function(option){option.disabled=!allowedScopes.includes(option.value);});
-    if(!allowedScopes.includes($("backupScope").value)) $("backupScope").value="data";
+    if(!allowedScopes.includes($("backupScope").value)) $("backupScope").value=allowedScopes.includes("compact")?"compact":allowedScopes.includes("data")?"data":allowedScopes[0]||"";
     backupSyncScope();
     $("backupControls").disabled=!backupState.allowed||backupState.busy;
   }catch(e){if(epoch===backupState.epoch) $("backupStatus").textContent="无法检查备份权限："+e.message;}
@@ -2513,6 +2577,26 @@ function finishBackup(){
   backupState.busy=false;
   $("backupControls").disabled=!backupState.allowed;
 }
+async function backupRequest(path,options,message){
+  var epoch=backupState.epoch, active=true, timer, id;
+  async function poll(){
+    if(!active||epoch!==backupState.epoch) return;
+    try{
+      var p=await api("./api/backup/progress?id="+id,{cache:"no-store",redirect:"error"});
+      if(!active||epoch!==backupState.epoch) return;
+      var format=p.unit==="steps"?String:backupSize;
+      if(p.stage) $(message).textContent=p.stage+"…"+(p.total>0?" "+format(p.done)+" / "+format(p.total)+" · "+Math.min(100,Math.floor(p.done*100/p.total))+"%":p.done>0?" "+format(p.done):"");
+    }catch(ignore){/* 进度不可用时等待主请求，不能重试写操作。 */}
+    if(active&&epoch===backupState.epoch) timer=setTimeout(poll,1200);
+  }
+  if(backupState.info.streaming===true&&window.crypto&&window.crypto.getRandomValues){
+    id=Array.from(window.crypto.getRandomValues(new Uint8Array(16)),function(n){return n.toString(16).padStart(2,"0");}).join("");
+    options.headers["X-Gaze-Operation"]=id;
+    timer=setTimeout(poll,600);
+  }
+  try{return await api(path,options);}
+  finally{active=false;clearTimeout(timer);}
+}
 function backupSyncScope(){
   var scope=$("backupScope").value;
   var info=backupState.info, compact=scope==="database"||scope==="compact";
@@ -2525,20 +2609,36 @@ function backupSyncScope(){
     if(sizes.every(Number.isFinite)){
       var bytes=sizes.reduce(function(a,b){return a+b;},0);
       text+="所选数据约 "+backupSize(bytes)+"（未计设置和备份说明）。";
-      exceeded=bytes>=info.max_expanded_bytes;
+      exceeded=info.streaming!==true&&bytes>=info.max_expanded_bytes;
+      if(info.streaming===true&&Number.isFinite(info.free_bytes)&&bytes>=info.free_bytes) text+="可用空间可能不足，请先检查存储空间。";
       if(exceeded) text+=s.database>=info.max_expanded_bytes?"数据库已达到展开上限，请先保留原数据库，使用文件级备份。":"已达到展开上限，请改选「"+(scope==="all"?"数据库和设置":"仅数据库")+"」。";
     }else text+="部分大小暂不可用，以创建结果为准。";
   }
   hint.textContent=text;
   hint.classList.toggle("warn",exceeded);
-  $("backupCreate").disabled=exceeded;
+  $("backupCreate").disabled=exceeded||!scope||!info;
 }
 backupSyncScope();
 $("backupScope").addEventListener("change",function(){
-  $("backupCreateMsg").textContent="";
+  resetBackupDownload();
   backupSyncScope();
 });
+// 仅兼容有明确文件上限的旧服务；新版失败时绝不回退到整包读取。
+async function legacyBackup(options,epoch){
+  var r=await fetch("./api/backup/create",options);
+  if(!r.ok){var err=await r.json();throw new Error(err.error||("HTTP "+r.status));}
+  var blob=await r.blob();
+  if(epoch!==backupState.epoch) return;
+  var url=URL.createObjectURL(blob), a=document.createElement("a");
+  var filename=/filename="?([\w.\-]+)"?/i.exec(r.headers.get("Content-Disposition")||"");
+  a.href=url;a.download=filename?filename[1]:"gaze-backup.gazebak";
+  document.body.appendChild(a);a.click();a.remove();
+  setTimeout(function(){URL.revokeObjectURL(url);},30000);
+  $("backupCreateMsg").textContent="已请求下载，请检查浏览器下载列表。";
+}
 $("backupCreate").addEventListener("click",async function(){
+  if(backupState.busy||!backupState.allowed||this.disabled) return;
+  resetBackupDownload();
   var password=$("backupPassword").value, credentials=$("backupCredentials").checked;
   if(credentials&&!password){$("backupCreateMsg").textContent="包含凭据时必须设置加密口令。";$("backupPassword").focus();return;}
   if(!beginBackup()) return;
@@ -2546,17 +2646,21 @@ $("backupCreate").addEventListener("click",async function(){
   var epoch=backupState.epoch;
   $("backupCreateMsg").textContent="正在打包…";
   try{
-    var r=await fetch("./api/backup/create",{method:"POST",redirect:"error",headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({scope:$("backupScope").value,credentials:credentials,password:password})});
-    if(!r.ok){var err=await r.json();throw new Error(err.error||("HTTP "+r.status));}
-    var blob=await r.blob();
+    var options={method:"POST",redirect:"error",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({scope:$("backupScope").value,credentials:credentials,password:password})};
+    if(backupState.info.streaming!==true){
+      if(!(backupState.info.max_archive_bytes>0)) throw new Error("无法确认服务版本，请刷新页面。");
+      await legacyBackup(options,epoch);return;
+    }
+    var r=await backupRequest("./api/backup/prepare",options,"backupCreateMsg");
     if(epoch!==backupState.epoch) return;
-    var url=URL.createObjectURL(blob), a=document.createElement("a");
-    var filename=/filename="?([\w.\-]+)"?/i.exec(r.headers.get("Content-Disposition")||"");
-    a.href=url;a.download=filename?filename[1]:"gaze-backup.gazebak";
-    document.body.appendChild(a);a.click();a.remove();
-    setTimeout(function(){URL.revokeObjectURL(url);},30000);
-    $("backupCreateMsg").textContent="已开始下载，请妥善保管备份文件。";
+    if(r.ok!==true||typeof r.token!=="string"||!r.token) throw new Error("下载链接无效，请重新创建。");
+    var link=$("backupDownload");
+    link.href="./api/backup/download?token="+encodeURIComponent(r.token);
+    link.hidden=false;
+    $("backupCreateMsg").textContent="已生成 "+backupSize(r.size)+"。请检查浏览器下载列表。链接仅可用一次，10 分钟内有效，请勿分享；失效或中断请重新创建。";
+    backupState.expiry=setTimeout(function(){resetBackupDownload();$("backupCreateMsg").textContent="链接已过期，如需再次下载请重新创建。";},600000);
+    link.click();
   }catch(e){if(epoch===backupState.epoch) $("backupCreateMsg").textContent="创建失败："+backupError(e,password);}
   finally{finishBackup();}
 });
@@ -2581,8 +2685,8 @@ $("backupInspect").addEventListener("click",async function(){
   $("backupUnlock").value="";
   $("backupInspectMsg").textContent="正在上传并校验备份…";
   try{
-    var result=await api("./api/backup/preview",{method:"POST",redirect:"error",headers:{"Content-Type":"application/octet-stream",
-      "X-Gaze-Backup-Password":encodeURIComponent(password)},body:file});
+    var result=await backupRequest("./api/backup/preview",{method:"POST",redirect:"error",headers:{"Content-Type":"application/octet-stream",
+      "X-Gaze-Backup-Password":encodeURIComponent(password)},body:file},"backupInspectMsg");
     if(epoch!==backupState.epoch) return;
     var m=result.manifest;
     if(!m||!Object.keys(backupScopes).includes(m.scope)||!result.token) throw new Error("预览响应无效");
@@ -2593,13 +2697,14 @@ $("backupInspect").addEventListener("click",async function(){
     $("backupVersion").textContent=m.app_version||"未知";
     $("backupEncrypted").textContent=m.encrypted?"已加密":"未加密";
     $("backupHasCredentials").textContent=m.credentials?"是":"否";
+    $("backupExpanded").textContent=Number.isFinite(m.total_bytes)?"展开后 "+backupSize(m.total_bytes)+"，共 "+m.entry_count+" 项。恢复时另需暂存空间，旧文件会留作回滚副本。":"";
     var available=result.restorable_parts||[];
     var hasData=available.some(function(part){return ["database","cache","exports"].includes(part);});
     var hasSettings=available.includes("settings");
     $("backupDataPart").checked=hasData;$("backupDataPart").disabled=!hasData;
     $("backupSettingsPart").checked=hasSettings;$("backupSettingsPart").disabled=!hasSettings;
     backupState.token=result.token;
-    $("backupPreview").hidden=false;$("backupInspectMsg").textContent="校验完成；尚未恢复。";
+    $("backupPreview").hidden=false;$("backupInspectMsg").textContent="校验完成，尚未恢复。预览失效后请重新上传。";
   }catch(e){if(epoch===backupState.epoch) $("backupInspectMsg").textContent="预览失败："+backupError(e,password);}
   finally{finishBackup();}
 });
@@ -2624,71 +2729,251 @@ $("backupConfirmApply").addEventListener("click",async function(){
   var parts=backupSelectedParts();
   if(!parts.length||!beginBackup()) return;
   var names=parts.map(function(p){return backupScopes[p];}).join("和");
-  var token=backupState.token;
+  var token=backupState.token,epoch=backupState.epoch;
   resetBackupPreview();
   $("backupInspectMsg").textContent="正在恢复，请勿关闭页面…";
   try{
-    var r=await api("./api/backup/restore",{method:"POST",redirect:"error",headers:{"Content-Type":"application/json"},body:JSON.stringify({token:token,parts:parts})});
+    var r=await backupRequest("./api/backup/restore",{method:"POST",redirect:"error",headers:{"Content-Type":"application/json"},body:JSON.stringify({token:token,parts:parts})},"backupInspectMsg");
     if(r.ok!==true) throw new Error("未收到恢复成功确认");
+    storageFreshUntil=0;
+    toast("恢复完成");loadState();
+    if(epoch!==backupState.epoch) return;
     $("backupInspectMsg").textContent="已恢复："+names+"。";
     $("backupFile").value="";
-    toast("恢复完成");loadState();
+    resetBackupDownload();
     if(backupState.allowed) await enterBackup();
-  }catch(e){$("backupInspectMsg").textContent="恢复未确认："+e.message+"。请检查当前内容，重新预览后再试。";}
+  }catch(e){if(epoch===backupState.epoch) $("backupInspectMsg").textContent="恢复未确认："+e.message+"。请检查当前内容，重新预览后再试。";}
   finally{finishBackup();}
 });
 
-var storageBoxes=Array.from(document.querySelectorAll('[data-cache]'));
-var storageBusy=false;
+var storageBoxes=[],storageBusy=false,storagePlan=null,storageEpoch=0;
+// Only reuse display data. Preview and deletion always recheck the filesystem.
+var storageFreshUntil=0;
+function enterStorage(){
+  if(Date.now()>=storageFreshUntil) return loadStorage();
+}
+function spacePanel(kind,open){
+  var panel=$(kind+'Options');
+  if(open&&!panel.open) panel.showModal();
+  if(!open&&panel.open) panel.close();
+}
+['storage','report'].forEach(function(kind){
+  $(kind+'Manage').onclick=function(){
+    if(storageBusy) return;
+    if(kind==='report'){$('reportDays').value=reportSavedDays;$('reportMsg').textContent='';}
+    else{$('storagePlanMsg').textContent='';storageBoxes.forEach(function(b){b.checked=false;});storageSelection();}
+    spacePanel(kind,true);
+  };
+  $(kind+'Close').onclick=function(){spacePanel(kind,false);};
+});
+var reportSavedDays=30,spaceStats=null,spaceKeys=['App','Cache','Reports'];
+function highlightSpace(index){
+  var info=spaceStats;
+  if(!info) return;
+  if(!info.valid) index=-1;
+  spaceKeys.forEach(function(key,i){
+    ['arc','legend','card'].forEach(function(prefix){$(prefix+key).classList.toggle('active-slice',i===index);});
+    $('arc'+key).classList.toggle('fade-slice',index>=0&&i!==index);
+  });
+  $('storageTotal').textContent=backupSize(index<0?info.total:info.values[index]);
+  $('spaceLabel').textContent=index<0?'观己已用空间':['应用数据','可清理缓存','日报导出'][index];
+  var part=info.shares[index];
+  $('storageRatio').textContent=index<0?info.ratio:part>0&&part<0.1?'占比不足 0.1%':'占观己 '+Number(part.toFixed(1))+'%';
+}
+spaceKeys.forEach(function(key,i){
+  ['arc','legend','card'].forEach(function(prefix){
+    var el=$(prefix+key);
+    el.addEventListener('pointerenter',function(){highlightSpace(i);});
+    el.addEventListener('pointerleave',function(){highlightSpace(-1);});
+    el.addEventListener('focusin',function(){highlightSpace(i);});
+    el.addEventListener('focusout',function(){highlightSpace(-1);});
+  });
+});
+$('reportExport').onclick=function(){
+  var recent=(S.dates||[]).find(function(row){return row.has_digest;});
+  var chosen=currentDate()||(recent&&recent.date)||S.yesterday||S.today||'';
+  $('reportDate').value=chosen;
+  reportRangeMode=false;reportStart=reportEnd='';syncReportRange();
+  $('reportDownload').showModal();
+};
+var reportRangeMode=false,reportStart='',reportEnd='',reportCount=1;
+function syncReportRange(){
+  $('reportSingle').setAttribute('aria-pressed',String(!reportRangeMode));
+  $('reportRange').setAttribute('aria-pressed',String(reportRangeMode));
+  $('reportSpan').hidden=!reportRangeMode;
+  $('reportDownloadMsg').textContent='';
+  reportCount=reportRangeMode?(reportEnd?Math.max(1,(Date.parse(reportEnd)-Date.parse(reportStart))/86400000):0):1;
+  $('reportDateText').textContent=reportRangeMode?(reportStart?reportStart+' → '+(reportEnd||'选择结束日期'):'选择起止日期'):$('reportDate').value||'选择日期';
+  $('reportSpan').textContent=!reportEnd?'结束日不计入，最多 60 天':reportCount>60?'超过 60 天，请重新选择':
+    reportCount===1?'仅导出 '+reportStart:'导出 '+reportStart+' 至 '+new Date(Date.parse(reportEnd)-86400000).toISOString().slice(0,10)+' · '+reportCount+' 天 ZIP';
+  $('reportDownloadApply').disabled=$('reportDownloadMd').disabled=!reportCount||reportCount>60;
+}
+function setReportMode(range){
+  if(reportRequest||range===reportRangeMode) return;
+  if($('reportDatePick').getAttribute('aria-expanded')==='true') closeDayPick();
+  reportRangeMode=range;reportStart=reportEnd='';syncReportRange();
+}
+$('reportSingle').onclick=function(){setReportMode(false);};
+$('reportRange').onclick=function(){setReportMode(true);};
+$('reportDownload').addEventListener('click',function(e){
+  if(e.target!==this) return;
+  var r=this.getBoundingClientRect();
+  if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom) $('reportDownloadClose').click();
+});
+$('reportDatePick').onclick=function(event){
+  event.stopPropagation();
+  if(dayPickMode==='report') closeDayPick();
+  else openDayPick({mode:'report'});
+};
+$('reportDownload').addEventListener('cancel',function(event){
+  if(dayPickMode==='report'){event.preventDefault();closeDayPick();$('reportDatePick').focus();}
+});
+$('reportDownloadClose').onclick=function(){closeDayPick();$('reportDownload').close();};
+var reportRequest=null;
+$('reportDownload').addEventListener('close',function(){
+  if(this.open) return;
+  if(dayPickMode==='report') closeDayPick();
+  if(reportRequest) reportRequest.abort();
+});
+$('reportDownloadApply').onclick=$('reportDownloadMd').onclick=async function(){
+  if(reportRequest||!$('reportDownload').open||this.disabled) return;
+  var date=reportRangeMode?reportStart:$('reportDate').value,format=this===$('reportDownloadMd')?'md':'html';
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(date)){$('reportDownloadMsg').textContent='日期格式应为 YYYY-MM-DD。';return;}
+  reportRequest=new AbortController();
+  $('reportSingle').disabled=$('reportRange').disabled=$('reportDatePick').disabled=true;
+  $('reportDownloadApply').disabled=$('reportDownloadMd').disabled=true;
+  $('reportDownloadMsg').textContent='正在准备日报…';
+  try{
+    if(reportCount>1){
+      var zip=await api('./api/report/prepare',{method:'POST',redirect:'error',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({from:reportStart,to:reportEnd,format:format}),signal:reportRequest.signal});
+      if(reportRequest.signal.aborted||!$('reportDownload').open) return;
+      if(!zip.token||!zip.count) throw new Error('没有可导出的日报');
+      var file=document.createElement('a');file.href='./api/report/download?token='+encodeURIComponent(zip.token);
+      file.download='';file.rel='noreferrer';file.click();
+      if(zip.missing.length) $('reportDownloadMsg').textContent='已打包 '+zip.count+' 天，跳过 '+zip.missing.length+' 天。缺失日期见压缩包内清单。';
+      else $('reportDownload').close();
+      return;
+    }
+    var response=await fetch('./api/report?date='+encodeURIComponent(date)+'&download='+format,{cache:'no-store',redirect:'error',signal:reportRequest.signal});
+    if(!response.ok) throw new Error(response.status===404?'这一天没有日报，请选择其他日期。':'无法下载，请检查登录状态后重试。');
+    var blob=await response.blob();
+    if(reportRequest.signal.aborted||!$('reportDownload').open) return;
+    var link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download='gaze-'+date+'.'+format;
+    link.click();setTimeout(function(){URL.revokeObjectURL(link.href);},30000);
+    $('reportDownload').close();
+  }catch(e){if(!reportRequest.signal.aborted) $('reportDownloadMsg').textContent=e.message;}
+  finally{reportRequest=null;$('reportSingle').disabled=$('reportRange').disabled=$('reportDatePick').disabled=false;$('reportDownloadApply').disabled=$('reportDownloadMd').disabled=false;}
+};
+function storageRing(total,cache,reports,capacity){
+  var valid=Number.isFinite(total)&&Number.isFinite(cache)&&Number.isFinite(reports)&&cache>=0&&reports>=0&&total>=cache+reports;
+  var values=valid?[total-cache-reports,cache,reports]:[0,0,0];
+  $('storageAppSize').textContent=valid?backupSize(values[0]):'—';
+  $('storageReportSize').textContent=backupSize(reports);
+  $('storagePotential').textContent=Number.isFinite(cache)?backupSize(cache):'—';
+  $('storageLegend').hidden=!valid;
+  var ratio=Number.isFinite(capacity)&&capacity>0&&Number.isFinite(total)?total*100/capacity:null;
+  $('storageRatio').textContent=ratio!==null&&ratio<=100?(ratio>0&&ratio<0.1?'占磁盘不足 0.1%':'约占磁盘 '+Number(ratio.toFixed(1))+'%'):'';
+  // Round caps extend the stroke by 30 / (2π × 102). Tiny slices use flat ends instead.
+  var shares=values.map(function(v){return total>0?v*100/total:0;});
+  spaceStats={valid:valid,total:total,values:values,shares:shares,ratio:$('storageRatio').textContent};
+  highlightSpace(-1);
+  var round=shares.every(function(n){return !n||n>6;});
+  var offset=0;
+  ['arcApp','arcCache','arcReports'].forEach(function(id,i){
+    var arc=$(id),n=shares[i],gap=n===100?0:round?5.6:Math.min(.65,n/4);
+    arc.setAttribute('visibility',n?'visible':'hidden');
+    arc.setAttribute('stroke-linecap',round?'round':'butt');
+    arc.setAttribute('stroke-dasharray',Math.max(0,n-gap)+' 100');
+    arc.setAttribute('stroke-dashoffset',String(-offset-gap/2));
+    offset+=n;
+  });
+}
+function leaveStorage(){
+  highlightSpace(-1);
+  storageEpoch++;
+  storagePlan=null;
+  spacePanel('storage',false);spacePanel('report',false);
+  storageBoxes.forEach(function(box){box.checked=false;});
+  storageSelection();
+  if($("storageDialog").open) $("storageDialog").close();
+}
+function renderStorage(result){
+  storageBoxes=[];
+  $("storageCategories").replaceChildren();
+  var inv=result.inventory, categories=inv?inv.categories:["database","cache","exports"].map(function(key,i){
+    return {key:key,bytes:result.sizes[key]};
+  });
+  var total=0,reports=0;
+  categories.forEach(function(c){
+    total+=Number.isFinite(c.bytes)?c.bytes:NaN;
+    if(c.key==='exports') reports=c.bytes;
+    if(c.cleanable!==true) return;
+    var available=Number.isFinite(c.eligible_count)?c.eligible_count:c.count;
+    var selectable=result.can_clear===true&&c.cleanable===true&&available>0;
+    var row=document.createElement(selectable?"label":"div"), title=document.createElement("span");
+    row.className="storage-row";
+    if(selectable){
+      var box=document.createElement("input");
+      box.type="checkbox";box.value=c.key;box.dataset.bytes=Number.isFinite(c.eligible_bytes)?c.eligible_bytes:c.bytes;
+      box.dataset.impact=c.label+(c.note?"："+c.note:"");
+      box.addEventListener("change",storageSelection);
+      storageBoxes.push(box);title.append(box);
+    }
+    title.append(c.label);
+    var note=document.createElement("small"), size=document.createElement("strong");
+    note.textContent=(Number.isFinite(available)?available+" 项 ":"")+(c.note||"");
+    title.append(note);size.textContent=backupSize(Number.isFinite(c.eligible_bytes)?c.eligible_bytes:c.bytes);
+    row.append(title,size);$("storageCategories").append(row);
+  });
+  $("storageTotal").textContent=backupSize(total);
+  storageRing(total,inv?inv.reclaimable_bytes:null,reports,inv&&inv.total_bytes);
+  $('reportPolicy').textContent=result.retention_days?'保留最近 '+result.retention_days+' 天的日报原件':'永久保留日报原件';
+  if(!storageBoxes.length) spacePanel('storage',false);
+  if(!result.can_clear) spacePanel('report',false);
+  $("storageDisk").textContent=inv?"磁盘可用 "+backupSize(inv.free_bytes)+" / 总容量 "+backupSize(inv.total_bytes):"仅统计数据库、缓存和导出文件。";
+  $("storageOther").textContent=!inv?"":inv.skipped?"统计跳过 "+inv.skipped+" 项，未计入占用。":"";
+}
 function storageSelection(){
   var picked=storageBoxes.filter(function(b){return b.checked&&!b.disabled;});
   var size=picked.reduce(function(n,b){return n+Number(b.dataset.bytes);},0);
   $("storageClear").disabled=storageBusy||!picked.length;
-  $("storageClear").textContent="清理所选缓存"+(picked.length?"（"+backupSize(size)+"）":"");
-  return {kinds:picked.map(function(b){return b.dataset.cache;}),size:size};
+  $('storageManage').disabled=storageBusy||!storageBoxes.some(function(b){return !b.disabled;});
+  $('reportManage').disabled=storageBusy||$('reportSave').disabled;
+  $("storageClear").textContent="预览清理"+(picked.length?"（"+backupSize(size)+"）":"");
+  return picked;
 }
 async function loadStorage(message){
   if(storageBusy) return;
+  storageFreshUntil=0;
   storageBusy=true;
   $("storageRefresh").disabled=$("storageClear").disabled=true;
+  $('storageManage').disabled=$('reportManage').disabled=true;
   $("reportDays").disabled=$("reportSave").disabled=true;
-  $("storageMsg").textContent="正在统计…";
-  storageBoxes.forEach(function(b){b.checked=false;b.disabled=true;});
+  $("storageMsg").textContent=storageBoxes.length?"正在更新…":"正在统计…";
+  storagePlan=null;
+  storageBoxes.forEach(function(box){box.disabled=true;box.checked=false;});
   try{
-    var result=await api("./api/storage",{cache:"no-store"}), s=result.sizes;
-    $("reportDays").value=result.retention_days;
-    $("reportDays").disabled=$("reportSave").disabled=!result.can_clear;
-    var values=[s.database,s.cache,s.exports];
-    var total=values.every(Number.isFinite)?s.database+s.cache+s.exports:null;
-    $("storageTotal").textContent=backupSize(total);
-    ["Database","Cache","Exports"].forEach(function(id,i){
-      $("storage"+id).textContent=backupSize(values[i]);
-      $("storageBar").children[i].style.width=(total?values[i]*100/total:0)+"%";
-    });
-    var other=s.cache;
-    storageBoxes.forEach(function(b){
-      var bytes=s.cleanable&&s.cleanable[b.dataset.cache];
-      b.dataset.bytes=bytes||0;
-      b.disabled=!result.can_clear||!bytes;
-      b.closest("label").querySelector("strong").textContent=backupSize(bytes);
-      other-=bytes||0;
-    });
-    $("storageOther").textContent=other>0?"另有 "+backupSize(other)+" 其他缓存，将保留。":"";
-    $("storageMsg").textContent=message||(!result.can_clear?"清理需管理员权限或启用面板口令。":!s.cleanable?"无法统计缓存，请检查目录权限和文件类型。":"");
+    var result=await api("./api/storage",{cache:"no-store",redirect:"error"});
+    renderStorage(result);
+    storageFreshUntil=Date.now()+5*60*1000;
+    $("reportDays").value=reportSavedDays=result.retention_days;
+    $("reportDays").disabled=$("reportSave").disabled=result.can_clear!==true;
+    $("storageMsg").textContent=message||(result.can_clear!==true?"清理需管理员权限或启用面板口令。":!storageBoxes.length?"暂无可清理项目。":"");
   }catch(e){$("storageMsg").textContent=(message||"")+"统计失败："+e.message;}
   finally{storageBusy=false;$("storageRefresh").disabled=false;storageSelection();}
 }
-storageBoxes.forEach(function(b){b.addEventListener("change",storageSelection);});
 async function saveReportDays(days){
   if(storageBusy) return;
   storageBusy=true;
   $("reportDays").disabled=$("reportSave").disabled=$("storageClear").disabled=$("storageRefresh").disabled=true;
   $("reportMsg").textContent="正在保存…";
   try{
-    var r=await api("./api/storage/retention",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({days:days})});
+    var r=await api("./api/storage/retention",{method:"POST",redirect:"error",headers:{"Content-Type":"application/json"},body:JSON.stringify({days:days})});
+    spacePanel('report',false);
     $("reportMsg").textContent=days?"已保存。清理 "+r.removed+" 个文件，共 "+backupSize(r.bytes)+"。"+(r.failed?"另有 "+r.failed+" 项未能清理。":""):"已设为永久保留。";
   }catch(e){$("reportMsg").textContent="保存未确认："+e.message;}
-  finally{storageBusy=false;await loadStorage();}
+  finally{storageBusy=false;await loadStorage($('reportMsg').textContent);}
 }
 $("reportDays").oninput=function(){$("reportMsg").textContent="";};
 $("reportSave").onclick=function(){
@@ -2708,26 +2993,54 @@ $("reportApply").onclick=function(){
 $("storageRefresh").onclick=function(){loadStorage();};
 $("storageBackup").onclick=function(){document.querySelector('[data-stab="backup"]').click();};
 $("backupManage").onclick=function(){document.querySelector('[data-stab="storage"]').click();};
-$("storageClear").onclick=function(){
-  var selected=storageSelection();
-  if(storageBusy||!selected.kinds.length) return;
-  $("storagePrompt").textContent="将删除约 "+backupSize(selected.size)+" 图片缓存。此操作无法撤销，不会删除数据库和导出文件。";
-  $("storageDialog").showModal();
+$("storageClear").onclick=async function(){
+  var selected=storageSelection(),epoch=storageEpoch;
+  if(storageBusy||!selected.length||$("storageDialog").open) return;
+  var kinds=selected.map(function(b){return b.value;});
+  storageBusy=true;storagePlan=null;
+  storageBoxes.forEach(function(b){b.disabled=true;});
+  $("storageClear").disabled=$("storageRefresh").disabled=$("reportSave").disabled=true;
+  $('storagePlanMsg').textContent='正在核对文件…';
+  try{
+    var plan=await api("./api/storage/plan",{method:"POST",redirect:"error",headers:{"Content-Type":"application/json"},body:JSON.stringify({kinds:kinds})});
+    if(epoch!==storageEpoch) return;
+    var s=plan.summary;
+    if(plan.ok!==true||!plan.token||!s||!Number.isSafeInteger(s.count)||s.count<0||!Number.isFinite(s.bytes)||s.bytes<0||
+       !Array.isArray(s.kinds)||s.kinds.some(function(k){return !kinds.includes(k);})||(s.count&&!s.kinds.length)) throw new Error("清单无效，请刷新后重试。");
+    if(!s.count){$('storagePlanMsg').textContent='没有可删除的文件，请刷新。';return;}
+    var impact=selected.filter(function(b){return s.kinds.includes(b.value);}).map(function(b){return b.dataset.impact;});
+    $("storagePrompt").textContent=impact.join("\n")+"\n\n将永久删除 "+s.count+" 个文件，共 "+backupSize(s.bytes)+"。无法撤销，已变更的文件将跳过。";
+    $('storagePlanMsg').textContent='';
+    storagePlan=plan.token;
+    $("storageDialog").showModal();
+  }catch(e){$('storagePlanMsg').textContent='预览失败：'+e.message;}
+  finally{
+    storageBusy=false;
+    if(epoch!==storageEpoch) await loadStorage("已取消预览，请重新选择。");
+    else{
+      storageBoxes.forEach(function(b){b.disabled=false;});
+      $("storageRefresh").disabled=$("reportSave").disabled=false;storageSelection();
+    }
+  }
 };
-$("storageCancel").onclick=function(){$("storageDialog").close();};
+$('storageOptions').addEventListener('close',function(){storageEpoch++;storagePlan=null;});
+$("storageDialog").oncancel=function(){storagePlan=null;};
+$("storageCancel").onclick=function(){storagePlan=null;$("storageDialog").close();};
 $("storageApply").onclick=async function(){
-  if(storageBusy||!$("storageDialog").open) return;
-  var selected=storageSelection();
+  if(storageBusy||!$("storageDialog").open||!storagePlan) return;
+  var token=storagePlan;storagePlan=null;
   $("storageDialog").close();
-  if(!selected.kinds.length) return;
+  spacePanel('storage',false);
   storageBusy=true;
-  $("storageClear").disabled=$("storageRefresh").disabled=true;
+  storageBoxes.forEach(function(b){b.disabled=true;});
+  $("storageClear").disabled=$("storageRefresh").disabled=$("reportSave").disabled=$("reportDays").disabled=true;
   $("storageMsg").textContent="正在清理…";
   var msg;
   try{
-    var r=await api("./api/storage/clear",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({kinds:selected.kinds})});
-    msg="已清理 "+r.removed+" 个文件，共 "+backupSize(r.bytes)+"。"+(r.failed?"另有 "+r.failed+" 个文件未能删除。":"");
-  }catch(e){msg="清理未完成："+e.message;}
+    var r=await api("./api/storage/execute",{method:"POST",redirect:"error",headers:{"Content-Type":"application/json"},body:JSON.stringify({token:token})});
+    if(r.ok!==true) throw new Error("未收到清理确认");
+    msg="已清理 "+r.removed+" 个文件，共 "+backupSize(r.bytes)+"。"+(r.failed?"失败 "+r.failed+" 项。":"")+(r.skipped?"跳过 "+r.skipped+" 项。":"");
+  }catch(e){msg="清理未确认："+e.message+"。请核对后重新预览。";}
   finally{storageBusy=false;await loadStorage(msg);}
 };
 
@@ -2737,7 +3050,8 @@ $("setTabs").addEventListener("click",function(e){
   var k=b.getAttribute("data-stab");
   if(b.classList.contains("on")) return;
   document.querySelector(".set-savebar").hidden=k==="backup"||k==="storage";
-  if(k==="storage") loadStorage();
+  if(k==='about') document.querySelector('.set-savebar').hidden=true;
+  if(k==="storage") enterStorage(); else leaveStorage();
   if(k==="backup") enterBackup(); else leaveBackup();
   document.querySelectorAll("#setTabs .set-tab").forEach(function(el){
     el.classList.toggle("on", el===b);
@@ -2745,6 +3059,12 @@ $("setTabs").addEventListener("click",function(e){
   document.querySelectorAll("#view-settings .set-group").forEach(function(el){
     el.classList.toggle("on", el.getAttribute("data-sgroup")===k);
   });
+});
+
+$('view-settings').addEventListener('input',function(event){
+  if(event.target.closest('[data-sgroup="basic"],[data-sgroup="digest"],[data-sgroup="network"],[data-sgroup="security"]')){
+    $('saveMsg').textContent='有未保存的修改';
+  }
 });
 
 function shiftDay(day,delta){

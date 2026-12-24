@@ -92,8 +92,12 @@ def _daily_analysis_fingerprint(
 
 
 def stored_report_html(cfg, store, date):
+    return stored_report(cfg, store, date, 'html')
+
+
+def stored_report(cfg, store, date, fmt):
     """Render a historical report in memory without network requests or model calls."""
-    from .render.report import render_html
+    from .render.report import render_html, render_markdown
 
     events = store.events_for_date(date)
     daily = store.get_daily_digest(date) or {}
@@ -115,7 +119,7 @@ def stored_report_html(cfg, store, date):
                           events=events, digests=digests, metas=metas, analysis=analysis, tz=tz,
                           cover_dir=cfg.cache_dir / 'covers', inline_thumbnails=cfg.render.inline_thumbnails,
                           mask_creators=cfg.mask_creators, tag_map=store.tags_for_bvids(ids))
-    return render_html(bundle).encode('utf-8')
+    return (render_markdown(bundle) if fmt == 'md' else render_html(bundle)).encode('utf-8')
 
 
 def _daily_cache_metadata(cached: dict[str, Any] | None) -> dict[str, Any]:

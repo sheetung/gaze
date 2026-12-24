@@ -9,15 +9,17 @@ from ui_source import panel_source as _panel_source, panel_root as _panel_root
 
 UI = _panel_source()
 
-# 后端 _apply_settings 支持的区块
-REQUIRED_SECTIONS = ["bilibili", "llm", "vision", "digest", "web", "webhook", "schedule"]
+# Only sections edited by the panel. File-only filters must not be resubmitted.
+REQUIRED_SECTIONS = ["bilibili", "llm", "vision", "render", "web", "webhook", "schedule"]
 
 
 def test_save_settings_submits_every_section():
+    assert 'pref-tile' not in UI and 'showPreference(' not in UI
     html = UI
     start = html.index("function saveSettings")
     end = html.index("\n}", start)
     body = html[start:end]
+    assert not re.search(r'\bdigest\s*:', body)
 
     for section in REQUIRED_SECTIONS:
         assert re.search(rf"\b{section}\s*:\s*\{{", body), (

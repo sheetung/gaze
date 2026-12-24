@@ -21,7 +21,88 @@ from zoneinfo import ZoneInfo
 from . import app as _app
 
 
+def _report_content(cfg, date, fmt, store):
+    from .. import backup
+    from ..service import stored_report
+    candidate = cfg.export_dir / f"{cfg.render.filename.format(date=date)}.{fmt}"
+    try:
+        if candidate.parent == cfg.export_dir:
+            backup._check_parents(candidate)
+            info = backup._fs_entry(candidate)
+            if info and info.st_nlink == 1:
+                with candidate.open('rb') as source:
+                    header = source.read(1024).replace(b'\r\n', b'\n')
+                    title = f'B站观看日报 · {date}'
+                    if (f'<title>{title}</title>'.encode() in header if fmt == 'html' else
+                            header.startswith(f'# {title}\n\n> '.encode())):
+                        source.seek(0)
+                        return source.read()
+    except (backup.BackupError, OSError):
+        pass
+    return stored_report(cfg, store(), date, fmt) if cfg.db_path.is_file() else None
+
+
+_report_lock = _app.threading.Lock()
+
+
 class DigestRoutes:
+    def _prepare_report_zip(self, body):
+        import shutil
+        import zipfile
+        from contextlib import ExitStack
+        from .. import backup
+        from . import storage_jobs as jobs
+
+        cfg = _app._load_cfg()
+        fmt = body.get('format')
+        if fmt not in ('html', 'md') or set(body) != {'from','to','format'}:
+            return self._error('请选择起止日期和导出格式')
+        try:
+            dates, skipped, _ = _app._prepare_run_dates(body, cfg)
+            if skipped or max(body['from'], body['to']) > _app._now_local(cfg).date().isoformat():
+                return self._error('不能选择未来日期')
+            if abs((datetime.fromisoformat(body['to']) - datetime.fromisoformat(body['from'])).days) > 60:
+                return self._error('一次最多导出 60 天')
+        except (TypeError, ValueError):
+            return self._error('请选择有效日期')
+        if not _report_lock.acquire(blocking=False):
+            return self._error('正在打包日报，请稍后再试',409)
+        space = None
+        try:
+            space = jobs.Workspace(cfg.data_dir)
+            path = space.path / 'reports.zip'
+            missing = []
+            with ExitStack() as resources, zipfile.ZipFile(path, 'x', zipfile.ZIP_DEFLATED) as archive:
+                db = None
+                def store():
+                    nonlocal db
+                    if db is None:
+                        db = resources.enter_context(_app.Store(cfg.db_path))
+                    return db
+                for day in dates:
+                    report = _report_content(cfg,day,fmt,store)
+                    if report is None:
+                        missing.append(day)
+                        continue
+                    if shutil.disk_usage(space.path).free < len(report) + 32*jobs.CHUNK:
+                        return self._error('可用空间不足，请缩短导出区间',507)
+                    archive.writestr(f'gaze-{day}.{fmt}',report)
+                    del report
+                if len(missing)==len(dates):
+                    return self._error('所选日期没有可导出的日报',404)
+                if missing:
+                    archive.writestr('未导出日期.txt','\n'.join(missing))
+            name=f'gaze-{dates[0]}_{dates[-1]}-{fmt}.zip'
+            ticket=jobs.issue(self._backup_actor(),'reports',(path,jobs.fingerprint(path),name,'application/zip'),space)
+            space=None
+            self._json(dict(ok=True,token=ticket,count=len(dates)-len(missing),missing=missing))
+        except (OSError,backup.BackupError,_app.sqlite3.Error):
+            self._error('无法打包日报，请检查磁盘空间和权限',503)
+        finally:
+            _report_lock.release()
+            if space:
+                space.close()
+
     @_app._guard_panel_storage
     def do_GET(self) -> None:  # noqa: N802
         parsed = _app.urllib.parse.urlparse(self.path)
@@ -63,37 +144,8 @@ class DigestRoutes:
                 admin = (self.gateway_mode or _app._panel_auth_required()) and self._backup_admin()
                 self._json(preferences.status(_app._load_cfg().data_dir / '.asr', admin))
                 return
-            if path == '/api/storage':
-                cfg = _app._load_cfg()
-                allowed = self.gateway_mode or _app._panel_auth_required()
-                self._json({'ok': True, 'can_clear': allowed and self._backup_admin(),
-                            'retention_days': cfg.render.retention_days,
-                            'sizes': _app._backup_module().storage_sizes(cfg, details=True)})
-                return
-            if path == "/api/backup/status":
-                backup = _app._backup_module()
-                admin = self._backup_admin()
-                allowed = self.gateway_mode or _app._panel_auth_required()
-                try:
-                    from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: F401
-
-                    crypto = True
-                except Exception:
-                    crypto = False
-                self._json({
-                    "ok": True,
-                    "allowed": allowed,
-                    "reason": "" if allowed else "请先在安全设置中启用面板口令。",
-                    "admin": admin,
-                    "can_settings": admin,
-                    "encryption_available": crypto,
-                    "scopes": backup.available_scopes(admin) if allowed else [],
-                    "sizes": backup.storage_sizes(_app._load_cfg()) if allowed else None,
-                    "max_expanded_bytes": backup.MAX_EXPANDED_BYTES,
-                    "max_archive_bytes": backup.MAX_ARCHIVE_BYTES,
-                    "rationale": "" if admin else "设置与凭据仅限管理员备份",
-                })
-                return
+            if path in ('/api/storage', '/api/backup/status', '/api/backup/download', '/api/backup/progress'):
+                return self._storage_get(path, query)
             if path == "/api/state":
                 cfg, store = _app._store_and_config()
                 try:
@@ -206,6 +258,17 @@ class DigestRoutes:
                 except (OSError, _app.sqlite3.Error):
                     self._error('无法读取日志，请检查数据目录和磁盘空间', 503)
                 return
+            if path == '/api/report/download':
+                from . import storage_jobs as jobs
+                from .. import backup
+                try:
+                    with jobs.consume(self._backup_actor(),'reports',query.get('token',[''])[0]) as item:
+                        self._stream_download(*item)
+                except backup.BackupError:
+                    self._error('下载已失效，请重新导出',400)
+                except OSError:
+                    self.close_connection = True
+                return
             if path == "/api/report":
                 date = (query.get("date") or [""])[0]
                 cfg = _app._load_cfg()
@@ -215,11 +278,20 @@ class DigestRoutes:
                 except ValueError:
                     self._error("date 必须是 YYYY-MM-DD 日期")
                     return
-                target = (cfg.export_dir / f"{cfg.render.filename.format(date=date)}.html").resolve()
+                download = 'download' in _app.urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+                fmt = query.get('download', [''])[0] if download else 'html'
+                if fmt not in ('html', 'md'):
+                    return self._error('请选择 HTML 或 Markdown 格式', 400)
+                candidate = cfg.export_dir / f"{cfg.render.filename.format(date=date)}.{fmt}"
+                target = candidate.resolve()
                 if not target.is_relative_to(cfg.export_dir.resolve()):
                     self._error("日报路径超出导出目录", 400)
                     return
-                if target.is_file():
+                if download:
+                    from contextlib import ExitStack
+                    with ExitStack() as resources:
+                        report = _report_content(cfg,date,fmt,lambda: resources.enter_context(_app.Store(cfg.db_path)))
+                elif target.is_file():
                     report = target.read_bytes()
                 elif 'html' in cfg.render.formats and cfg.db_path.is_file():
                     from ..service import stored_report_html
@@ -229,7 +301,10 @@ class DigestRoutes:
                     report = None
                 if report is not None:
                     self.send_response(200)
-                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header('Content-Type', 'text/markdown; charset=utf-8' if fmt == 'md' else 'text/html; charset=utf-8')
+                    if download:
+                        self.send_header('Content-Disposition', f'attachment; filename="gaze-{date}.{fmt}"')
+                        self.send_header('X-Content-Type-Options', 'nosniff')
                     self.send_header("Content-Length", str(len(report)))
                     self.send_header("Cache-Control", "no-store")
                     self.send_header("Content-Security-Policy", "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; default-src 'none'; "
@@ -240,7 +315,7 @@ class DigestRoutes:
                     self.end_headers()
                     self.wfile.write(report)
                 else:
-                    self._error("该日期还没有生成 HTML 日报", 404)
+                    self._error('该日期没有可导出的日报' if download else '该日期还没有生成 HTML 日报', 404)
                 return
             # 静态资源（界面样式/脚本/品牌图）
             if self._serve_public_asset(path):
@@ -327,19 +402,14 @@ class DigestRoutes:
             if content_type != "application/octet-stream":
                 self._error("请选择备份文件", 415)
                 return
-            if not _app._PREVIEW_LOCK.acquire(blocking=False):
-                self._error("另一个备份正在校验", 409)
-                return
-            try:
-                self._handle_backup_preview()
-            finally:
-                _app._PREVIEW_LOCK.release()
-            return
+            return self._storage_post(path)
         if content_type != "application/json":
             self._error("仅接受 application/json 请求", 415)
             return
         try:
             body = self._read_json()
+            if path == '/api/report/prepare':
+                return self._prepare_report_zip(body)
             if path in ('/api/asr/settings', '/api/asr/prepare'):
                 from ..asr import preferences
                 if not ((self.gateway_mode or _app._panel_auth_required()) and self._backup_admin()):
@@ -378,23 +448,8 @@ class DigestRoutes:
                     result = prune_reports(_app._load_cfg())
                 self._json({'ok': True, **result})
                 return
-            if path == '/api/storage/clear':
-                if not ((self.gateway_mode or _app._panel_auth_required()) and self._backup_admin()):
-                    self._error('请使用管理员账号或启用面板口令后清理', 403)
-                    return
-                backup = _app._backup_module()
-                try:
-                    with _app.STATE.lock:
-                        if _app.STATE.running:
-                            self._error('任务运行中，请稍后再清理', 409)
-                            return
-                        result = backup.clear_cache(_app._load_cfg(), body.get('kinds'))
-                    self._json({'ok': True, **result})
-                except backup.BackupError as exc:
-                    self._error(str(exc), 400)
-                except OSError:
-                    self._error('无法读取缓存，请检查目录权限', 503)
-                return
+            if path in ('/api/storage/plan', '/api/storage/execute', '/api/storage/clear'):
+                return self._storage_post(path, body)
             if path == '/api/logs/clear':
                 try:
                     cfg = _app._load_cfg()
@@ -413,12 +468,8 @@ class DigestRoutes:
                 except (OSError, _app.sqlite3.Error):
                     self._error('无法清空日志，请检查数据目录和磁盘空间', 503)
                 return
-            if path == "/api/backup/create":
-                self._handle_backup_create(body)
-                return
-            if path == "/api/backup/restore":
-                self._handle_backup_restore(body)
-                return
+            if path in ('/api/backup/create', '/api/backup/prepare', '/api/backup/restore'):
+                return self._storage_post(path, body)
             if self._handle_settings_post(path, body):
                 return
             if path == "/api/run":

@@ -112,6 +112,11 @@ def status(root: Path, admin: bool):
                     error=_errors.get(root, ''), download_mb=75 if opts.model == 'tiny' else 145)
 
 
+def is_preparing(root: Path) -> bool:
+    with _lock:
+        return root in _pending
+
+
 def prepare(root: Path, audio_only=False):
     with _lock:
         opts = read(root)

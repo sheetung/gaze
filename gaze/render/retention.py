@@ -38,7 +38,7 @@ def prune_reports(cfg, *, today=None, keep=None):
                 continue
             try:
                 info = path.lstat()
-                if not stat.S_ISREG(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+                if info.st_nlink != 1 or not stat.S_ISREG(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
                     continue
                 with path.open('rb') as stream:
                     head = stream.read(1024).replace(b'\r\n', b'\n')
@@ -49,7 +49,7 @@ def prune_reports(cfg, *, today=None, keep=None):
                 elif not head.startswith(f'# {title}\n\n> '.encode()):
                     continue
                 current = path.lstat()
-                if (current.st_ino != info.st_ino or current.st_mtime_ns != info.st_mtime_ns
+                if (current.st_nlink != 1 or current.st_dev != info.st_dev or current.st_ino != info.st_ino or current.st_mtime_ns != info.st_mtime_ns
                         or current.st_size != info.st_size or current.st_mode != info.st_mode):
                     continue
                 path.unlink()

@@ -1,8 +1,8 @@
-"""Portable Gaze backups. Only inspect() accepts untrusted archive bytes.
+"""Portable Gaze backup policy, legacy byte API and staged restore.
 
-The outer archive and total expanded ZIP contents have separate memory limits.
-Encrypted archives wrap the entire ZIP in a versioned AES-256-GCM envelope.
-Restore is an exception-rollback operation, not a cross-filesystem crash-atomic
+Only the legacy in-memory API uses fixed archive/expanded byte limits.
+The panel uses backup_stream for file-backed archives and backup_crypto for encrypted files.
+Restore uses restartable undo, not a cross-filesystem crash-atomic
 transaction. The caller must hold exclusive access to the configuration and
 all data paths, including closing every SQLite connection before restore.
 """
@@ -16,7 +16,6 @@ import json
 import math
 import os
 import re
-import shutil
 import sqlite3
 import stat
 import struct
@@ -124,12 +123,13 @@ class BackupError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class ValidatedArchive:
-    """An opaque restore input produced by inspect(); contents are sensitive."""
+    """Opaque input from inspect() or inspect_file(); keep any workspace private."""
 
     _seal: object = field(repr=False)
     encrypted: bool
     parts: tuple[str, ...]
-    files: Mapping[str, bytes] = field(repr=False)
+    files: Mapping[str, bytes | Path] = field(repr=False)
+    digests: Mapping[str, str] | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -252,7 +252,8 @@ def _settings(raw, fields, secrets, *, project=False):
         elif rule[0] is list:
             if project and isinstance(value, str):
                 value = [value]
-            valid = (isinstance(value, list) and 0 < len(value) <= 16
+            # An empty weekday filter is the scheduler's normal “every day” value.
+            valid = (isinstance(value, list) and (key == 'days' or bool(value)) and len(value) <= 16
                      and all(isinstance(v, str) and v in rule[1:] for v in value))
         else:
             valid = isinstance(value, str) and value in rule
@@ -766,7 +767,13 @@ def _toml_bytes(data):
     return text.encode("utf-8")
 
 
-def restore(checked, cfg: Config, current_raw, config_path, parts=None) -> RestoreResult:
+def recover_interrupted(cfg: Config, config_path) -> bool:
+    """Before creating trees or opening SQLite. Reload config on True."""
+    from .storage.restore_guard import recover
+    return recover(cfg, config_path)
+
+
+def restore(checked, cfg: Config, current_raw, config_path, parts=None, progress=None) -> RestoreResult:
     """Stage selected components beside their destinations, then swap them in.
 
     All existing targets (including WAL/SHM/rollback journals) are moved into
@@ -781,41 +788,76 @@ def restore(checked, cfg: Config, current_raw, config_path, parts=None) -> Resto
     if not selected:
         raise BackupError("所选部件不在备份中")
 
-    targets, roots, retained, applied, created_parents = [], [], {}, [], []
-
-    def stage_root(target):
-        _check_parents(target)
-        for parent in reversed(target.parents):
-            if not _fs_entry(parent, directory=True):
-                parent.mkdir()
-                created_parents.append(parent)
-        root = Path(tempfile.mkdtemp(prefix=".gaze-restore-", dir=target.parent))
-        roots.append(root)
-        return root
+    from .storage.restore_guard import transaction
 
     try:
-        # check overlapping roots before staging; a deployment config may live
-        # beside the database, but never inside a tree we're about to replace.
-        data_dir = cfg.data_dir.absolute()
-        cfg_target = Path(config_path).absolute() if "settings" in selected else None
-        if cfg_target is not None:
-            candidate = os.path.normcase(os.path.normpath(cfg_target))
-            for part in selected:
-                protected_paths = ([cfg.db_path.with_name(cfg.db_path.name + suffix)
-                                    for suffix in ("", "-wal", "-shm", "-journal")]
-                                   if part == "database"
-                                   else [data_dir / part] if part in _TREES else [])
-                for path in protected_paths:
-                    root = os.path.normcase(os.path.normpath(path))
-                    if candidate == root or candidate.startswith(root + os.sep) or root.startswith(candidate + os.sep):
-                        raise BackupError("配置文件和恢复数据路径冲突")
+        files = dict(checked.files)
+        _check_names(files)
+        if 'settings' in selected:
+            metadata, _ = _parse_metadata(files[_SETTINGS], checked.encrypted)
+            files[_SETTINGS] = _toml_bytes(_merge_settings(current_raw, metadata['settings']))
+        sizes = dict.fromkeys(selected, 0)
+        stats = {}
+        total = done = 0
+        for name, value in files.items():
+            part = 'database' if name == _DB else 'settings' if name == _SETTINGS else name.split('/')[1]
+            if part not in selected:
+                continue
+            if isinstance(value, Path):
+                _check_parents(value)
+                info = _fs_entry(value)
+                if not info or info.st_nlink != 1:
+                    raise BackupError('备份暂存文件已变化，请重新验证')
+                stats[name] = info
+                length = info.st_size
+            else:
+                length = len(value)
+            total += length
+            sizes[part] += length + 4096
 
-        for part in selected:
-            if part == "database":
-                target = cfg.db_path.absolute()
-                root = stage_root(target)
-                staged = root / "new"
-                staged.write_bytes(checked.files[_DB])
+        def copy_entry(name, dest):
+            nonlocal done
+            data = files[name]
+            disk = isinstance(data, Path)
+            digest = hashlib.sha256()
+            _check_parents(dest)
+            if disk:
+                _check_parents(data)
+                if not _fs_entry(data):
+                    raise BackupError('备份暂存文件已变化，请重新验证')
+            with (data.open('rb') if disk else io.BytesIO(data)) as source:
+                if disk and not os.path.samestat(stats[name], os.fstat(source.fileno())):
+                    raise BackupError('备份暂存文件已变化，请重新验证')
+                fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                with os.fdopen(fd, 'wb') as out:
+                    remaining = stats[name].st_size if disk else len(data)
+                    while remaining:
+                        chunk = source.read(min(1 << 20, remaining))
+                        if not chunk:
+                            raise BackupError('备份暂存文件不完整，请重新验证')
+                        out.write(chunk)
+                        digest.update(chunk)
+                        remaining -= len(chunk)
+                        done += len(chunk)
+                        if progress:
+                            progress('restore_copy', done, total)
+                    if source.read(1) or (disk and checked.digests is not None
+                                          and digest.hexdigest() != checked.digests.get(name)):
+                        raise BackupError('备份暂存文件校验失败，请重新验证')
+                    out.flush()
+                    os.fsync(out.fileno())
+                if disk:
+                    current = _fs_entry(data)
+                    if (not current or not os.path.samestat(stats[name], current)
+                            or current.st_mtime_ns != stats[name].st_mtime_ns or current.st_nlink != 1):
+                        raise BackupError('备份暂存文件已变化，请重新验证')
+
+        with transaction(cfg, config_path, selected, sizes, progress) as (roots, retained):
+            if progress:
+                progress('restore_copy', 0, total)
+            if 'database' in selected:
+                staged = roots['database'] / 'new'
+                copy_entry(_DB, staged)
                 # Upgrade only the private copy. No active target has been moved yet.
                 try:
                     if manager.prepare_restore(staged) != SCHEMA_VERSION:
@@ -824,76 +866,31 @@ def restore(checked, cfg: Config, current_raw, config_path, parts=None) -> Resto
                     raise BackupError("备份数据库升级或校验失败，原有数据未更改") from exc
                 # A rebuilt database can grow. Count only trees selected for restore.
                 prefixes = tuple(_TREES[p] for p in selected if p in _TREES)
-                other_bytes = sum(len(data) for name, data in checked.files.items()
-                                  if name == _SETTINGS or name.startswith(prefixes))
-                if staged.stat().st_size + other_bytes > MAX_EXPANDED_BYTES:
-                    raise BackupError("迁移后备份超过展开大小限制，原有数据未更改")
-                for suffix in ("-wal", "-shm", "-journal", ""):
-                    name = target.name + suffix
-                    dest = target.with_name(name)
-                    targets.append((part, dest, root / name, staged if not suffix else None, False))
-            elif part in _TREES:
-                target = data_dir / part
-                root = stage_root(target)
-                tree = root / "new"
+                if not stats:
+                    other_bytes = sum(len(data) for name, data in checked.files.items()
+                                      if name == _SETTINGS or name.startswith(prefixes))
+                    if staged.stat().st_size + other_bytes > MAX_EXPANDED_BYTES:
+                        raise BackupError("迁移后备份超过展开大小限制，原有数据未更改")
+            for part, prefix in _TREES.items():
+                if part not in selected:
+                    continue
+                tree = roots[part] / "new"
                 tree.mkdir()
-                prefix = _TREES[part]
-                for name, data in checked.files.items():
+                for name in files:
                     if not name.startswith(prefix) or name == prefix:
                         continue
                     dest = tree.joinpath(*name[len(prefix):].removesuffix("/").split("/"))
+                    _check_parents(dest)
                     if name.endswith("/"):
                         dest.mkdir(parents=True, exist_ok=True)
                     else:
                         dest.parent.mkdir(parents=True, exist_ok=True)
-                        with dest.open("xb") as file:
-                            file.write(data)
-                targets.append((part, target, root / "old", tree, True))
-            else:
-                metadata, _ = _parse_metadata(checked.files[_SETTINGS], checked.encrypted)
-                payload = _toml_bytes(_merge_settings(current_raw, metadata["settings"]))
-                root = stage_root(cfg_target)
-                # A restrictive temporary-file mode protects archived credentials.
-                fd = os.open(root / "new", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-                with os.fdopen(fd, "wb") as file:
-                    file.write(payload)
-                targets.append((part, cfg_target, root / "old", root / "new", False))
-
-        for part, dest, old, new, directory in targets:
-            _fs_entry(dest, directory=directory)
-        for part, dest, old, new, directory in targets:
-            if _fs_entry(dest, directory=directory):
-                os.replace(dest, old)
-                applied.append((old, dest))
-                retained[part] = str(old.parent)
-            if new is not None:
-                os.replace(new, dest)
-                applied.append((dest, new))
-    except BaseException as exc:
-        failures = []
-        for source, dest in reversed(applied):
-            try:
-                os.replace(source, dest)
-            except OSError:
-                failures.append(str(dest))
-        if failures:
-            # Do not erase any surviving staging file after a failed rollback.
-            raise BackupError("恢复失败且回滚未完成；请保留并检查恢复备份目录") from exc
-        for root in roots:
-            shutil.rmtree(root, ignore_errors=True)
-        for parent in reversed(created_parents):
-            try:
-                parent.rmdir()
-            except OSError:
-                pass
-        if isinstance(exc, (OSError, ValueError, TypeError)):
-            raise BackupError("恢复失败，原有数据未更改或已回滚") from exc
-        raise
-
-    for root in roots:
-        if str(root) not in retained.values():
-            shutil.rmtree(root, ignore_errors=True)
+                        copy_entry(name, dest)
+            if 'settings' in selected:
+                copy_entry(_SETTINGS, roots['settings'] / 'new')
+    except (OSError, ValueError, TypeError, MigrationError) as exc:
+        raise BackupError("恢复失败，原有数据未更改或已回滚") from exc
     reopen = "database" in selected
     reload = "settings" in selected
     return RestoreResult(selected, skipped, reopen, reload, reopen or reload,
-                         str(cfg_target) if reload else None, retained)
+                         str(Path(config_path).absolute()) if reload else None, retained)

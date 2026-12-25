@@ -2,6 +2,8 @@
 
 先阅读 [架构](ARCHITECTURE.md)、[长期路线](ROADMAP.md) 与 [更新记录](CHANGELOG.md)。路线图不是实施授权。当前只面向 B 站；新来源先看 [适配规范](PROVIDERS.md)。
 
+并行开发先看 [分支与工作树](WORKTREES.md)，用 `git worktree list` 与 `git status -sb` 确认目标。0.14 修复进 `release/0.14`，0.15 功能进 `feature/0.15`；不能仅凭目录名或源码版本判断分支。
+
 ## 变更边界
 
 - 保持单体、轻量、默认可用。常规升级不要求新账号、新密钥、新容器、手工改库、清缓存或全量重算。没有实际需要不加用户开关。

@@ -161,15 +161,30 @@
         <div class="set-group on" data-sgroup="basic">
           <div class="set-sec" id="prefAccount">
             <h2><svg viewBox="0 0 24 24" aria-hidden="true" class="pref-icon violet"><path d="M5 7h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2ZM8 3l4 4 4-4M8 12v3m8-3v3"/></svg>B站登录</h2>
-            <div class="desc">只读访问你的观看记录。请勿与他人分享 Cookie。</div>
+            <div class="account-row">
+              <div><strong id="accountState" role="status">正在读取账号状态…</strong><div class="hint" id="accountNote"></div></div>
+              <button type="button" id="accountRefresh" class="ghost" hidden>重试</button>
+            </div>
+            <div class="account-actions">
+              <button type="button" class="primary" id="accountQr" hidden>扫码登录</button>
+              <button type="button" id="accountCurrent" hidden>核对已有账号</button>
+              <button type="button" class="ghost" id="accountLogout" hidden>退出登录</button>
+            </div>
+            <p class="hint" id="accountMobile" hidden>请在自己的电脑或平板打开观己显示二维码，再用手机扫码。</p>
+            <p class="hint" id="accountMessage" role="status"></p>
             <div class="fields">
-              <div class="f"><label>SESSDATA</label><div class="ctl">
-                <input type="password" id="sessdata" placeholder="留空表示不修改">
-                <div class="hint" id="sessdataHint"></div></div></div>
-              <details class="pref-more"><summary>高级设置</summary>
-              <div class="f"><label>bili_jct（可选）</label><div class="ctl">
-                <input type="password" id="bilijct" placeholder="留空表示不修改">
-                <div class="hint" id="bilijctHint"></div></div></div>
+              <details class="pref-more" id="accountAdvanced"><summary>高级设置</summary>
+              <div id="accountManual" hidden>
+                <strong>手动配置 Cookie</strong>
+                <div class="hint">仅在自己的可信设备上操作，远程请使用 HTTPS。登录信息须单独核对，不随「保存设置」提交。</div>
+                <div class="f-row2">
+                  <div class="f"><label for="sessdata">SESSDATA</label><div class="ctl">
+                    <input type="password" id="sessdata" autocomplete="new-password" placeholder="输入本人的登录凭据" disabled></div></div>
+                  <div class="f"><label for="bilijct">bili_jct（可选）</label><div class="ctl">
+                    <input type="password" id="bilijct" autocomplete="new-password" placeholder="与上方凭据来自同一账号" disabled></div></div>
+                </div>
+                <button type="button" id="accountCheck" disabled>核对并登录</button>
+              </div>
               <div class="f-row2">
                 <div class="f"><label>请求间隔（秒）</label><div class="ctl">
                   <input type="number" id="reqInterval" step="0.1" min="0.2">
@@ -526,7 +541,8 @@
                   <input type="password" id="backupPassword" autocomplete="new-password" placeholder="留空则不加密">
                   <div class="hint">遗忘口令无法解密。新加密包请使用 0.13 或更高版本恢复。远程访问请使用 HTTPS。</div></div></div>
                 <div class="f"><label for="backupCredentials">敏感凭据</label><div class="ctl">
-                  <label class="backup-choice"><input type="checkbox" id="backupCredentials">包含已保存的 Cookie、API Key 等凭据（需要加密口令）</label>
+                  <label class="backup-choice"><input type="checkbox" id="backupCredentials">包含已保存的模型密钥和 Webhook 凭据（需要加密口令）</label>
+                  <div class="hint">不备份 B 站登录和刷新凭据。恢复旧备份也会保留本机的 B 站登录。</div>
                   <div class="hint">不勾选时，模型地址和推送地址只在目标设备没有对应密钥时随备份恢复；目标已有密钥则保留现值，避免把旧密钥发到新地址。</div></div></div>
               </div>
               <div class="backup-actions"><button type="button" id="backupCreate" class="primary">创建并下载</button><span role="status" id="backupCreateMsg"></span></div>
@@ -661,12 +677,30 @@
     <button type="button" id="confirmStop">确认停止</button>
   </form>
 </dialog>
+<dialog class="backup-confirm" id="accountDialog" aria-labelledby="accountTitle" aria-describedby="accountFeedback">
+  <h2 id="accountTitle">登录哔哩哔哩</h2>
+  <img id="accountCode" alt="本次 B 站登录二维码" referrerpolicy="no-referrer" draggable="false" hidden>
+  <p id="accountFeedback" role="status"></p>
+  <p id="accountQrNote" class="hint" hidden>确认这是你自己的观己设备后，仅用本人账号扫码。请勿分享二维码或截图。</p>
+  <div id="accountIdentity" hidden>
+    <strong id="accountName" dir="auto"></strong>
+    <div>账号 UID：<bdi id="accountUid"></bdi></div>
+    <div id="accountProof" hidden>
+      <label for="accountUidInput">输入在哔哩哔哩个人主页核实的本人 UID</label>
+      <input type="text" id="accountUidInput" inputmode="numeric" autocomplete="off" maxlength="24" placeholder="请手动输入 UID">
+    </div>
+  </div>
+  <div class="backup-confirm-actions">
+    <button type="button" id="accountCancel" autofocus>取消</button>
+    <button type="button" id="accountConfirm" class="primary" hidden disabled>确认登录</button>
+  </div>
+</dialog>
 <dialog class="backup-confirm" id="speechDialog" aria-labelledby="speechTitle">
   <h2 id="speechTitle">观己 · 用户协议与隐私政策</h2>
    <div class="policy-body" tabindex="0">
      <div class="policy-meta">版本 1.1 <span>·</span> 本设备的授权可在「设置 → 关于」管理</div>
      <ol class="policy-sections">
-       <li><h3>账号与使用范围</h3><p>请仅处理你有权访问、分析和转写的内容，遵守平台条款和版权要求。观己使用你提供的 B 站登录信息只读获取观看记录、视频资料及字幕，不点赞、投币、评论或上报播放进度。</p></li>
+       <li><h3>账号与使用范围</h3><p>请仅处理你有权访问、分析和转写的内容，遵守平台条款和版权要求。观己使用你提供的 B 站登录信息只读获取观看记录、视频资料及字幕，不点赞、投币、评论或上报播放进度。</p><ul><li>仅使用本人账号。登录时，观己与哔哩哔哩通信以获取授权、核对昵称和 UID。请勿分享登录二维码或 Cookie。</li><li>管理员确认后，登录凭据保存在运行设备上，UID 用于区分历史归属。退出观己中的 B 站登录不会删除历史记录或解除归属。</li></ul></li>
        <li><h3>本地数据和备份</h3><p>观看记录、字幕、画面依据、总结、标签、统计和日志保存在运行设备。获准访问面板的用户可能看到同一份记录。请保护面板口令与配置文件。</p><ul><li>存储空间可以清理图片缓存，日报文件可以设置保留天数，均不会清空数据库。</li><li>备份可能包含私人内容。导出凭据时必须加密，恢复会覆盖所选数据。</li><li>升级可能生成本地快照，彻底移除数据时还要处理备份和快照。</li></ul></li>
        <li><h3>模型、推送和第三方服务</h3><p>生成总结时，相关标题、文字、观看信息、转写结果和选取的画面可能发送给你配置的模型服务，可能产生费用。启用 Webhook 后，报告或失败提示会发送到指定接收方。第三方的处理与留存受其政策约束；自动生成的文字可能有错，请核对原片。当前版本不发送产品遥测。</p></li>
        <li><h3>语音与音频</h3><p>转写为可选功能。仅对可确认的公开单集视频尝试获取独立音轨，不下载完整视频。</p><ul><li>本地转写从 PyPI 与 Hugging Face 下载运行库及模型，使用本机 CPU、内存和临时磁盘，不向在线转写服务上传音频。</li><li>完成、失败或取消后清理临时音频，保留转写文字与时间轴。后续总结仍使用上方配置的模型。</li><li>原先自行配置的音频命令及本地或云端转写服务仍按原配置运行。</li></ul><div class="policy-alert"><b>在线语音转写为可选测试功能。</b> 开启后，若字幕缺失或不可靠，观己会通过 HTTPS 将符合条件的视频完整音轨发送给哔哩哔哩。请求不附带账号 Cookie、模型密钥或观看记录。仅在已取得相应许可时启用。</div></li>

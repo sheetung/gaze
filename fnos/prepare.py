@@ -21,7 +21,7 @@ APP = Path(__file__).resolve().parent / "fnos-app" / "app"
 LIB = APP / "lib"
 GAZE_DST = APP / "gaze"
 
-VENDOR = ["httpx", "tzdata"]
+VENDOR = ["httpx", "tzdata", "segno==1.6.6"]
 # 带 C 扩展的依赖：fnOS 同时支持 x86_64 与 aarch64，必须按架构各装一份
 BINARY_VENDOR = ["cryptography", "cffi", "pycparser", "pillow"]
 WHEEL_PLATFORMS = {

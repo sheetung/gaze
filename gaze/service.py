@@ -24,7 +24,9 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from . import account_owner
 from .config import Config
+from .fetch.bilibili import ScriptedBilibiliClient
 from .digest.analyzer import (
     OVERVIEW_PROMPT,
     OVERVIEW_SYSTEM,
@@ -235,9 +237,42 @@ class DigestService:
     # ------------------------------------------------------------------ 抓取
     async def ingest(self, date: str, *, max_pages: int = 60) -> int:
         """把某天（本地时区）的观看历史写入库。"""
+        settings = self.config.bilibili
+        # Only the built-in offline fixture has no authenticated viewer. Even
+        # those events are rejected by Store if this is an owned database.
+        offline = type(self.bili) is ScriptedBilibiliClient
+        uid = None
+        if not offline:
+            if not isinstance(settings.sessdata, str) or not settings.sessdata.strip():
+                raise account_owner.AccountError('missing')
+            declared = settings.account_uid
+            expected = account_owner.parse_uid(declared) if declared != '' else None
+            account_owner.check(self.store, expected)
+            session = settings.cookie_header()
+
+            def unchanged(client):
+                current = self.config.bilibili
+                active = getattr(client, 'settings', current)
+                if any(s.cookie_header() != session or s.account_uid != declared for s in (current, active)):
+                    raise account_owner.AccountError('changed')
+
         async with self._resources() as (bili, _llm):
+            if not offline:
+                unchanged(bili)
+                identity = await bili.check_login()
+                if not isinstance(identity, dict) or type(identity.get('logged_in')) is not bool:
+                    raise account_owner.AccountError()
+                if not identity['logged_in']:
+                    raise account_owner.AccountError('expired')
+                uid = account_owner.parse_uid(identity.get('mid'))
+                unchanged(bili)
+                if expected is not None and expected != uid:
+                    raise account_owner.AccountError('mismatch')
+                account_owner.check(self.store, uid)
             events, skipped = await history_for_day(bili, date, self.tz, max_pages)
-        changed = self.store.upsert_events(events)
+        if not offline:
+            unchanged(bili)
+        changed = self.store.upsert_events(events, owner_uid=uid)
         self._log(f"抓取完成，共 {len(events)} 条（新增/更新 {changed} 条）", "抓取")
         if skipped:
             self._log(f"已忽略非视频条目 {skipped} 条", "抓取")

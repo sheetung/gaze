@@ -813,6 +813,24 @@
   .backup-confirm h2{margin:0;font-size:17px}
   .backup-confirm p{margin:8px 0 18px;color:var(--text-2)}
   .backup-confirm-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px}
+  .account-row,.account-actions{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+  .account-row{justify-content:space-between;overflow-wrap:anywhere}
+  #prefAccount .hint,#accountDialog .hint{font-size:12.5px;line-height:1.6;color:var(--text-2)}
+  #accountManual{padding:4px 0 16px;margin-bottom:10px;border-bottom:1px solid var(--line-soft)}
+  #accountManual strong{display:block;font-size:13px;margin-bottom:4px}
+  #prefAccount .account-actions:has(button:not([hidden])){margin:14px 0 8px}
+  #accountLogout{color:var(--accent)}
+  #accountMobile{display:none}
+  #accountCheck{margin:4px 0 14px}
+  #accountDialog{background:var(--surface-solid);overflow:auto;max-height:92dvh;overflow-wrap:anywhere}
+  #accountDialog [hidden]{display:none!important}
+  #accountCode{display:block;width:min(224px,100%);aspect-ratio:1;object-fit:contain;background:white;padding:10px;margin:18px auto 12px;border-radius:12px;border:1px solid var(--line-soft)}
+  #accountCode:not([hidden])~p{text-align:center}
+  #accountIdentity{background:var(--surface-2);border:1px solid var(--line-soft);border-radius:12px;padding:14px;margin:12px 0 18px;font-variant-numeric:tabular-nums}
+  #accountName{display:block;font-size:16px}
+  #accountProof{margin-top:12px;font-size:13px}
+  #accountUidInput{width:100%;margin-top:6px}
+  @media(max-width:720px),(pointer:coarse){#accountMobile:not([hidden]){display:block}#accountDialog button,#prefAccount button{min-height:42px}#accountDialog input{font-size:16px}}
   #speechDialog{width:min(610px,94vw);background:var(--surface-solid);max-height:90vh;max-height:90dvh}
   #speechDialog[open]{display:flex;flex-direction:column;gap:14px}
    #speechDialog .policy-body{overflow:auto;min-height:0;overscroll-behavior:contain;padding:2px 10px 2px 2px;font-size:13px;line-height:1.7;text-align:justify}

@@ -139,6 +139,8 @@ class DigestRoutes:
                 html = _app._render_ui_html()
                 self._send(200, html, "text/html; charset=utf-8")
                 return
+            if path == '/api/account/status':
+                return self._account_request('status', {})
             if path == '/api/asr/status':
                 from ..asr import preferences
                 admin = (self.gateway_mode or _app._panel_auth_required()) and self._backup_admin()
@@ -408,6 +410,8 @@ class DigestRoutes:
             return
         try:
             body = self._read_json()
+            if path in ('/api/account/start', '/api/account/poll', '/api/account/confirm', '/api/account/cancel', '/api/account/logout'):
+                return self._account_request(path.rsplit('/',1)[1], body)
             if path == '/api/report/prepare':
                 return self._prepare_report_zip(body)
             if path in ('/api/asr/settings', '/api/asr/prepare'):

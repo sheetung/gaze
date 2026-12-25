@@ -83,13 +83,14 @@ const document={querySelector(selector){assert.match(selector,/data-stab="basic"
 function $(id){return nodes[id] || (nodes[id]={value:'',style:{},dataset:{},addEventListener(name,cb){this[name]=cb;},
   checkValidity(){return true;},get valueAsNumber(){return Number(this.value);}});}
 const speechSettings={attach(){return true;}};
-function api(_,options){const saved=JSON.parse(options.body);assert(!('digest' in saved));assert.equal(saved.render.render_html,$('renderHtml').checked);payload=saved.vision;return new Promise(()=>{});}
+function api(_,options){const saved=JSON.parse(options.body);assert(!('digest' in saved));assert.deepEqual(Object.keys(saved.bilibili).sort(),['request_interval','risk_policy']);assert.equal(saved.render.render_html,$('renderHtml').checked);payload=saved.vision;return new Promise(()=>{});}
 function schedDayButtons(){return [];} function schedSelectedDays(){return [];}
 function syncScheduleControls(){} function syncRawLinkUI(){} function syncHookFormatUI(){}
 const location={href:'http://localhost/'};
 '''
     check = r'''
-fillSettings({bilibili:{sessdata:{},bili_jct:{}},llm:{api_key:{},base_url:'',item_model:'',digest_model:''},digest:{},web:{gateway_managed:true},
+$('sessdata').value='draft';$('bilijct').value='draft';
+fillSettings({bilibili:{risk_policy:'stop',request_interval:1.2},llm:{api_key:{},base_url:'',item_model:'',digest_model:''},digest:{},web:{gateway_managed:true},
   vision:{enabled:true,scene_detect:false,min_interval_sec:23,max_frames:20,frames_per_request:8}});
 assert.equal($('visionIntervalRow').hidden,false);
 assert.equal($('samplingProfile').disabled,true);
@@ -111,6 +112,7 @@ assert.equal($('visionIntervalRow').hidden,true);
 assert.equal($('samplingProfile').disabled,false);
 assert.equal($('resetVisionCap').hidden,false);
 $('deduplicate').checked=false; saveSettings();
+assert.equal($('sessdata').value,'draft');assert.equal($('bilijct').value,'draft');
 assert.deepEqual(payload,{enabled:true,scene_detect:true,sampling_profile:'balanced',max_frames:20,frames_per_request:8,
   deduplicate:false,crop_black_bars:true});
 $('resetVisionCap').click(); assert.equal($('maxFrames').valueAsNumber,80);

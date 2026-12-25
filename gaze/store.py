@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Sequence
 
+from . import account_owner
 from .core.media import MediaIdentity
 from .storage.manager import open_database
 from .storage.schema import SCHEMA_VERSION as SCHEMA_VERSION
@@ -118,6 +119,8 @@ class Store:
         return str(row["value"]) if row is not None else None
 
     def set_meta(self, key: str, value: str) -> None:
+        if str(key) == account_owner.KEY:
+            raise account_owner.AccountError()
         with self._cursor() as cur:
             cur.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
                         (str(key), str(value)))
@@ -161,10 +164,17 @@ class Store:
                 cur.close()
 
     # ------------------------------------------------------------- watch 事件
-    def upsert_events(self, events: Iterable[WatchEvent]) -> int:
+    def upsert_events(self, events: Iterable[WatchEvent], *, owner_uid: int | None = None) -> int:
         now = int(time.time())
         changed = 0
         with self._cursor() as cur:
+            # Serialize the first claim with all event/media writes, including
+            # callers using a different SQLite connection or another process.
+            cur.execute('BEGIN IMMEDIATE')
+            if owner_uid is not None:
+                account_owner._bind_in_transaction(cur, owner_uid)
+            elif account_owner._owner(cur) is not None:
+                raise account_owner.AccountError()
             for ev in events:
                 cur.execute(
                     """

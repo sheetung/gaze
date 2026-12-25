@@ -213,6 +213,7 @@ class BilibiliSettings:
     max_retries: int
     timeout: float
     risk_policy: str
+    account_uid: str = field(default='', repr=False)
 
     @property
     def has_login(self) -> bool:
@@ -464,6 +465,7 @@ def load_config(path: str | Path | None = None, *, overrides: Mapping[str, Any] 
         max_retries=max(1, _as_int(b_raw.get("max_retries"), 4)),
         timeout=_as_float(b_raw.get("timeout"), 20.0),
         risk_policy=str(b_raw.get("risk_policy") or "backoff"),
+        account_uid=str(b_raw.get('account_uid', '')),
     )
 
     t_raw = data["transcript"]

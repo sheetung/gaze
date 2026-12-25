@@ -38,23 +38,41 @@ def _load(args: argparse.Namespace) -> Config:
     return load_config(overrides=overrides)
 
 
-async def _cmd_login_check(config: Config) -> int:
-    from .fetch.bilibili import BilibiliClient
+async def _cmd_login_check(config: Config, confirm_uid=None) -> int:
+    from . import account_owner as owners
+    from .fetch.account import LoginError, verify
+    from .store import Store
 
     if not config.bilibili.has_login:
         print("未配置 SESSDATA：请设置环境变量 BILI_SESSDATA，或在 config.toml 的 [bilibili] 段填写。")
         return 2
-    async with BilibiliClient(config.bilibili) as client:
-        try:
-            info = await client.check_login()
-        except Exception as exc:
-            print(f"检查失败：{exc}")
-            return 1
-    if info["logged_in"]:
-        print(f"✓ 已登录：{info.get('uname')}（mid={info.get('mid')}）")
+    try:
+        declared = config.bilibili.account_uid
+        expected = owners.parse_uid(declared) if declared else None
+        if confirm_uid is not None:
+            parsed = owners.parse_uid(confirm_uid)
+            if expected and expected != parsed:
+                raise owners.AccountError('mismatch')
+            expected = parsed
+        if config.db_path.is_file():
+            with Store(config.db_path) as store:
+                bound = owners.owner(store)
+                if expected and bound and expected != bound:
+                    raise owners.AccountError('mismatch')
+                expected = bound or expected
+        candidate = await verify(config.bilibili, expected)
+        if confirm_uid is not None:
+            with Store(config.db_path) as store:
+                owners.bind(store, candidate.uid, allow_legacy=True)
+            print('已核对并绑定当前历史库。')
+        print(f'✓ 已登录，观看历史可读取：{candidate.name}（UID={candidate.uid}）')
         return 0
-    print("✗ Cookie 无效或已过期，请重新获取 SESSDATA。")
-    return 1
+    except (owners.AccountError, LoginError) as exc:
+        print(f'核对失败：{exc}')
+        return 1
+    except Exception:
+        print('登录检查失败，请检查网络和配置。')
+        return 1
 
 
 async def _cmd_ingest(config: Config, date: str | None) -> int:
@@ -187,7 +205,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--data-dir", help="覆盖数据目录")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("login-check", help="检查 B 站登录 Cookie")
+    login = sub.add_parser('login-check', help='检查 B 站身份和观看历史权限')
+    login.add_argument('--confirm-uid', help='输入在 B 站个人主页核实的原账号 UID，明确确认当前库的归属')
 
     for name, help_text in (
         ("ingest", "只抓取观看历史"),
@@ -223,7 +242,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         config = _load(args)
         from .storage.restore_guard import storage_session
-        writer = args.command in ('ingest', 'summarize', 'report', 'run')
+        writer = args.command in ('ingest', 'summarize', 'report', 'run', 'login-check')
         with storage_session(config.data_dir) if writer else nullcontext():
             if writer:
                 path = Path(args.config or os.getenv('GAZE_CONFIG_PATH') or 'config.toml').expanduser().resolve()
@@ -244,7 +263,7 @@ def main(argv: list[str] | None = None) -> int:
 def _dispatch(args, config, parser):
     try:
         if args.command == "login-check":
-            return asyncio.run(_cmd_login_check(config))
+            return asyncio.run(_cmd_login_check(config, args.confirm_uid))
         if args.command == "ingest":
             return asyncio.run(_cmd_ingest(config, args.date))
         if args.command == "summarize":

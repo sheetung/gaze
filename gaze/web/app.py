@@ -849,8 +849,8 @@ def _config_payload(cfg: Config) -> dict[str, Any]:
     return {
         "general": {"timezone": cfg.timezone, "data_dir": str(cfg.data_dir)},
         "bilibili": {
-            "sessdata": _mask(cfg.bilibili.sessdata),
-            "bili_jct": _mask(cfg.bilibili.bili_jct),
+            "sessdata": {"configured": cfg.bilibili.has_login},
+            "bili_jct": {"configured": bool(cfg.bilibili.bili_jct)},
             "request_interval": cfg.bilibili.request_interval,
             "risk_policy": cfg.bilibili.risk_policy,
         },
@@ -1025,8 +1025,8 @@ def _apply_settings(body: dict[str, Any], current: Config) -> dict[str, Any]:
         raw.setdefault(section, {})[key] = value
 
     bili = body.get("bilibili") or {}
-    put("bilibili", "sessdata", bili.get("sessdata"), secret=True)
-    put("bilibili", "bili_jct", bili.get("bili_jct"), secret=True)
+    if not isinstance(bili, dict) or any(bili.get(k) for k in ('sessdata','bili_jct','buvid3','account_uid','refresh_token')):
+        raise ConfigError('请在 B 站账号中核对身份并确认登录，普通设置不能更换账号')
     if "risk_policy" in bili:
         put("bilibili", "risk_policy", str(bili["risk_policy"]))
     if "request_interval" in bili:
@@ -1240,6 +1240,7 @@ def _guard_panel_storage(method):
         exclusive = method.__name__ == "do_POST" and route in (
             "/api/backup/create", "/api/backup/restore", "/api/storage/clear", "/api/storage/retention",
             '/api/backup/prepare', '/api/backup/preview', '/api/storage/execute', '/api/storage/plan',
+            '/api/account/confirm', '/api/account/logout',
         )
         with _PANEL_ACTIVITY_LOCK:
             busy = _RESTORE_LOCK.locked() or (exclusive and _PANEL_ACTIVE > 0)
@@ -1249,7 +1250,7 @@ def _guard_panel_storage(method):
                 else:
                     _PANEL_ACTIVE += 1
         if busy:
-            self._error("面板正忙，请稍后重试备份或恢复", 409)
+            self._error('面板正忙，请稍后重试' if route.startswith('/api/account/') else '面板正忙，请稍后重试备份或恢复', 409)
             return
         try:
             return method(self)
@@ -1542,7 +1543,8 @@ def _run_job(dates: list[str], do_ingest: bool, do_summarize: bool, force: bool,
                 except Exception as exc:
                     outcome.update(ok=False, error=f"{target} 处理失败：{safe_error(exc)}")
                     from ..core.media import ProviderStop
-                    risk_stop = isinstance(exc, ProviderStop)
+                    from ..account_owner import AccountError
+                    risk_stop = isinstance(exc, (ProviderStop, AccountError))
                     STATE.note(outcome['error'], 'ERROR', stage)
                     # 登录失效重试也没用，直接停止剩余日期，避免反复撞同一个错误。
                     fatal = bool(getattr(exc, 'auth_failed', False))
@@ -1877,12 +1879,13 @@ class WebRequestHandler(BaseHTTPRequestHandler):
 
 # 路由补丁类依赖本模块的配置与状态符号，只能等顶层定义完再导入
 from .routes_auth import AuthRoutes  # noqa: E402
+from .routes_account import AccountRoutes  # noqa: E402
 from .routes_backup import BackupRoutes  # noqa: E402
 from .routes_digest import DigestRoutes  # noqa: E402
 from .routes_settings import SettingsRoutes  # noqa: E402
 
 
-class Handler(DigestRoutes, SettingsRoutes, BackupRoutes, AuthRoutes, WebRequestHandler):
+class Handler(DigestRoutes, SettingsRoutes, BackupRoutes, AuthRoutes, AccountRoutes, WebRequestHandler):
     """对外实际使用的处理器：基类 + 各路由域补丁类。"""
 
 

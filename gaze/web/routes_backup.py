@@ -126,7 +126,7 @@ class BackupRoutes:
         for part in ('cache', 'exports'):
             if part in parts and _app._config_path().is_relative_to((cfg.data_dir / part).resolve()):
                 raise backup.BackupError('配置位于备份目录中，请使用数据库和设置备份')
-        raw = _app._read_raw_config() if 'settings' in parts else {}
+        raw = backup.portable_settings(_app._read_raw_config()) if 'settings' in parts else {}
         stamp = datetime.now(_app.ZoneInfo(cfg.timezone)).strftime('%Y%m%d-%H%M%S')
         extension = 'gazebak' if password else 'zip'
         content_type = 'application/octet-stream' if password else 'application/zip'
@@ -208,7 +208,8 @@ class BackupRoutes:
         with jobs.consume(actor, 'restore', body.get('token')) as checked:
             current = _app._read_raw_config() if 'settings' in wanted else {}
             try:
-                result = backup.restore(checked, cfg, current, _app._config_path(), wanted, progress=update)
+                result = backup.restore(checked, cfg, current, _app._config_path(), wanted,
+                                        progress=update, protect_account=True)
             finally:
                 if os.path.lexists(cfg.data_dir / '.gaze-restore.pending'):
                     _app._RECOVERY_REQUIRED = True

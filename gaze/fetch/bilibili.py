@@ -345,14 +345,21 @@ class BilibiliClient:
     # ------------------------------------------------------------------ 登录态
     async def check_login(self) -> dict[str, Any]:
         data = await self._get_json(API_NAV)
+        if not isinstance(data, dict) or type(data.get('isLogin')) is not bool:
+            raise BilibiliError('无法确认登录状态')
         return {
-            "logged_in": bool(data.get("isLogin")),
+            "logged_in": data.get("isLogin") is True,
             "uname": data.get("uname"),
             "mid": data.get("mid"),
             "vip": (data.get("vipStatus") == 1),
         }
 
     # ------------------------------------------------------------------ 历史记录
+    async def check_history_access(self) -> bool:
+        """Require the expected list, including an empty list, without importing any events."""
+        data = await self._get_json(API_HISTORY_CURSOR, {'max':0,'view_at':0,'business':''}, wbi=True)
+        return isinstance(data, dict) and isinstance(data.get('list'), list)
+
     async def fetch_history(
         self,
         *,

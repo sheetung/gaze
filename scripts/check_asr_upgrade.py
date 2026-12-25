@@ -69,6 +69,34 @@ def check(version, phase):
                     assert c.post('/api/config', json={'speech':body}).json()['speech']['local']
                     assert [x.name for x in (root / 'tmp').iterdir()] == ['unrelated.m4a']
                     old_archive = cfg.data_dir.parent / 'previous.gazebak'
+                    if version in ('0.14.1','0.14.2'):
+                        from gaze.fetch import account
+                        import base64
+                        state=c.get('/api/account/status').raise_for_status().json()
+                        assert state['configured'] and state['owner_uid']=='42' and state['qr_available']
+                        key='a'*32
+                        url='https://account.bilibili.com/h5/account-h5/auth/scan-web?navhide=1&callback=close&qrcode_key='+key+'&from='
+                        account._passport=lambda:({'url':url,'qrcode_key':key},{})
+                        before=app._config_path().read_bytes()
+                        qr=c.post('/api/account/start',json={'method':'qr'}).raise_for_status().json()
+                        assert qr['state']=='waiting' and b'<svg' in base64.b64decode(qr['qr_svg'])
+                        c.post('/api/account/cancel',json={'token':qr['token']}).raise_for_status()
+                        assert before==app._config_path().read_bytes()
+                        if version=='0.14.1':
+                            return
+                        assert 'id="accountAdvanced"' in html
+                        async def verified(session,expected):
+                            assert expected==42
+                            return account.Candidate(42,'示例',session)
+                        account.verify=verified
+                        identity=c.post('/api/account/start',json={'method':'current'}).raise_for_status().json()
+                        assert identity['uid']=='42' and not identity['require_uid']
+                        c.post('/api/account/cancel',json={'token':identity['token']}).raise_for_status()
+                        assert before==app._config_path().read_bytes()
+                        c.post('/api/account/logout',json={}).raise_for_status()
+                        body.update(accepted=False,local=False)
+                        assert not c.post('/api/asr/settings',json=body).json()['accepted']
+                        return
                     if version == '0.12.4':
                         # 0.12.4 rejected the normal [] (every day) during export.
                         c.post('/api/config',json={'schedule':{'days':['mon']}}).raise_for_status()
@@ -91,7 +119,7 @@ def check(version, phase):
                             result = c.post('/api/config',json={'render':{'render_html':enabled}}).raise_for_status().json()['config']
                             assert result['render']['render_html'] == enabled
                             assert all(result['digest'][k] == v for k,v in rules.items())
-                    if not version.startswith('0.13.'):
+                    if not version.startswith(('0.13.', '0.14.')):
                         return  # keep the saved choice for the next package
                     assert c.get('/api/backup/status').json()['streaming']
                     assert c.get('/api/storage').json()['inventory']['categories']
@@ -108,16 +136,36 @@ def check(version, phase):
                     result = c.post('/api/backup/prepare',json={'scope':'compact','password':'fixture-only'}).json()
                     blob = c.get('/api/backup/download',params={'token':result['token']}).raise_for_status().content
                     assert blob.startswith(b'GAZEBK02') and len(blob)==result['size']
-                    if version != '0.13.10':
+                    if version != '0.14.0':
                         return
+                    assert 'id="accountQr"' in html and 'id="accountProof"' in html
+                    assert c.get('/api/account/status').raise_for_status().json()['qr_available']
+                    from gaze.fetch import account
+                    from dataclasses import replace
+                    from gaze.account_owner import AccountError
+                    async def verify(settings, expected):
+                        uid = 42 if settings.sessdata=='unit-A' else 43
+                        if expected and uid!=expected:
+                            raise AccountError('mismatch')
+                        return account.Candidate(uid,'示例',settings)
+                    account.verify=verify
+                    account.start_qr=lambda:('offline','example')
+                    account.poll_qr=lambda _,s:('confirmed',replace(s,sessdata='unit-A'))
+                    token=c.post('/api/account/start',json={'method':'qr'}).raise_for_status().json()['token']
+                    verified=c.post('/api/account/poll',json={'token':token}).raise_for_status().json()
+                    assert verified['uid']=='42' and not app._load_cfg().bilibili.has_login
+                    assert c.post('/api/account/confirm',json={'token':token,'uid':'43'}).status_code==400
+                    c.post('/api/account/confirm',json={'token':token,'uid':'42'}).raise_for_status()
+                    assert c.post('/api/account/start',json={'method':'manual','sessdata':'unit-B'}).status_code==400
                     assert 'id="reportRange"' in html
                     assert 'id="reportCalendar"' in html
                     assert 'id="reportDownloadMd"' in html and html.count('id="reportDatePick"') == 1
                     assert 'id="reportCalendar" hidden' in html and 'id="reportFormat"' not in html
-                    body.update(accepted=False, local=False)
-                    assert not c.post('/api/asr/settings', json=body).json()['accepted']
                 else:
                     assert not status['accepted'] and not status['local']
+                    if version=='0.14.2':
+                        account_state=c.get('/api/account/status').raise_for_status().json()
+                        assert account_state['owner_uid']=='42' and not account_state['configured']
                     assert c.post('/api/asr/prepare', json={}).status_code == 400
         finally:
             srv.shutdown()
@@ -133,7 +181,7 @@ def main():
         env = {k: v for k, v in os.environ.items() if k in ('SYSTEMROOT', 'WINDIR', 'PATH', 'TEMP', 'TMP')}
         env.update(GAZE_PANEL_TOKEN=secrets.token_hex(16), GAZE_DATA_DIR=str(root / 'data'),
                    GAZE_CONFIG_PATH=str(root / 'config.toml'))
-        for ver in ['0.11.2', *[f'0.12.{n}' for n in range(5)], *[f'0.13.{n}' for n in range(11)]]:
+        for ver in ['0.11.2', *[f'0.12.{n}' for n in range(5)], *[f'0.13.{n}' for n in range(11)], '0.14.0','0.14.1','0.14.2']:
             cwd = root / ver
             cwd.mkdir()
             with tarfile.open(project / 'dist' / f'com.gaze-{ver}-signed.fpk') as package:
@@ -141,13 +189,14 @@ def main():
             with tarfile.open(fileobj=io.BytesIO(raw)) as app:
                 for member in app:
                     name = member.name.removeprefix('./')
-                    if member.isfile() and name.startswith('gaze/'):
+                    if member.isfile() and name.startswith(('gaze/','lib/segno/')):
+                        name=name.removeprefix('lib/')
                         dest = (cwd / name).resolve()
-                        assert dest.is_relative_to(cwd / 'gaze')
+                        assert dest.is_relative_to(cwd / 'gaze') or dest.is_relative_to(cwd / 'segno')
                         dest.parent.mkdir(exist_ok=True, parents=True)
                         dest.write_bytes(app.extractfile(member).read())
             code = 'import runpy,sys; runpy.run_path(sys.argv[1])["check"](*sys.argv[2:])'
-            for phase in {'0.11.2':['old'], '0.12.0':['upgrade'], '0.13.10':['restart','revoked']}.get(ver, ['restart']):
+            for phase in {'0.11.2':['old'], '0.12.0':['upgrade'], '0.14.2':['restart','revoked']}.get(ver, ['restart']):
                 subprocess.run([sys.executable, '-B', '-X', 'utf8', '-c', code, str(Path(__file__).resolve()), ver, phase],
                                env=env, cwd=cwd, timeout=30, check=True)
                 print(ver, phase, 'OK', flush=True)

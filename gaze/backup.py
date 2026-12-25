@@ -25,7 +25,7 @@ import unicodedata
 import zipfile
 import zlib
 from collections.abc import Mapping
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -37,7 +37,7 @@ from . import __version__
 from .config import DEFAULT_CONFIG, _ENV_OVERRIDES, Config
 from .storage import manager
 from .storage.schema import SCHEMA_VERSION
-from .storage.validation import MigrationError, UnsupportedVersion
+from .storage.validation import MigrationError, UnsupportedVersion, identify
 from .store import Store
 
 PARTS = ("database", "cache", "exports", "settings")
@@ -670,6 +670,17 @@ def _omit(obj, path):
         node.pop(path[-1], None)
 
 
+def portable_settings(raw):
+    """The panel migrates Bilibili request preferences, never the login itself."""
+    if not isinstance(raw, Mapping) or not isinstance(raw.get('bilibili', {}), Mapping):
+        raise BackupError('备份设置结构无效')
+    if 'bilibili' not in raw:
+        return raw
+    preferences = {key: raw['bilibili'][key] for key, kind in _FIELDS['bilibili'].items()
+                   if kind is not _SECRET and key in raw['bilibili']}
+    return {**raw, 'bilibili': preferences}
+
+
 def _merge_settings(raw, incoming):
     if not isinstance(raw, Mapping):
         raise BackupError("当前配置无效")
@@ -773,7 +784,75 @@ def recover_interrupted(cfg: Config, config_path) -> bool:
     return recover(cfg, config_path)
 
 
-def restore(checked, cfg: Config, current_raw, config_path, parts=None, progress=None) -> RestoreResult:
+@contextmanager
+def _read_account_db(path, *, staged=False):
+    """Inspect a verified schema without initialization, migrations or sidecar creation."""
+    _check_parents(path)
+    info = _fs_entry(path)
+    wal, shm, journal = (_fs_entry(path.with_name(path.name + suffix))
+                         for suffix in ('-wal', '-shm', '-journal'))
+    if (staged and not info) or ((staged or not info) and (wal or shm or journal)):
+        raise BackupError('无法核对数据库归属，请先检查数据文件')
+    if not info:
+        yield None
+        return
+    has_frames = wal is not None and wal.st_size > 0
+    if journal or (has_frames and not shm):
+        raise BackupError('本机数据库事务尚未完成，请先重启观己再恢复')
+    # Never ignore live, uncheckpointed owner changes. Only use immutable for
+    # standalone files so SQLite doesn't recreate WAL/SHM during the check.
+    # A completed online backup may leave an empty WAL and SHM. Opening even
+    # the read-only pager for an empty WAL can update the SHM file on Windows.
+    uri = path.absolute().as_uri() + ('?mode=ro' if has_frames else '?mode=ro&immutable=1')
+    with closing(sqlite3.connect(uri, uri=True, timeout=2)) as db:
+        db.execute('PRAGMA trusted_schema=OFF')
+        db.execute('PRAGMA query_only=ON')
+        db.execute('BEGIN')
+        identify(db)
+        yield db
+
+
+def _same_unbound_history(live, incoming):
+    """Only allow an exact history round trip when neither database has an owner."""
+    from itertools import zip_longest
+
+    # Both snapshots must agree on the media IDs behind each event as well as
+    # the event and report contents. Compare incrementally, not whole tables.
+    for table in ('media_items', 'watch_events', 'daily_digests'):
+        sql = f'SELECT * FROM {table} ORDER BY rowid'
+        if any(a != b for a, b in zip_longest(live.execute(sql), incoming.execute(sql))):
+            return False
+    return True
+
+
+def _check_restore_owner(cfg, staged):
+    from .account_owner import AccountError, has_history, owner, parse_uid
+
+    try:
+        with _read_account_db(cfg.db_path) as live, _read_account_db(staged, staged=True) as incoming:
+            source_uid = owner(incoming)
+            target_uid = owner(live) if live is not None else None
+            configured = cfg.bilibili.account_uid
+            configured_uid = parse_uid(configured) if configured else None
+            if (target_uid is not None and configured_uid is not None and target_uid != configured_uid):
+                raise BackupError('本机登录与数据库归属不一致，请先核对 B 站账号')
+            if target_uid is None and live is not None and has_history(live):
+                if configured_uid is not None or source_uid is not None or not _same_unbound_history(live, incoming):
+                    raise BackupError('本机已有未核对的历史，请先核对 B 站账号再恢复')
+                return
+            expected = target_uid or configured_uid
+            if expected is not None:
+                if source_uid is None:
+                    raise BackupError('备份数据库未绑定账号，不能覆盖已核对的本机账号数据')
+                if source_uid != expected:
+                    raise BackupError('备份数据库属于其他 B 站账号，无法覆盖本机数据')
+            elif source_uid is not None and cfg.bilibili.has_login:
+                raise BackupError('请先核对本机 B 站登录账号再恢复已绑定的数据库')
+    except (AccountError, MigrationError, sqlite3.Error, TypeError, ValueError) as exc:
+        raise BackupError('无法核对数据库归属，已停止恢复') from exc
+
+
+def restore(checked, cfg: Config, current_raw, config_path, parts=None, progress=None, *, protect_account=False) -> RestoreResult:
     """Stage selected components beside their destinations, then swap them in.
 
     All existing targets (including WAL/SHM/rollback journals) are moved into
@@ -795,7 +874,8 @@ def restore(checked, cfg: Config, current_raw, config_path, parts=None, progress
         _check_names(files)
         if 'settings' in selected:
             metadata, _ = _parse_metadata(files[_SETTINGS], checked.encrypted)
-            files[_SETTINGS] = _toml_bytes(_merge_settings(current_raw, metadata['settings']))
+            incoming = portable_settings(metadata['settings']) if protect_account else metadata['settings']
+            files[_SETTINGS] = _toml_bytes(_merge_settings(current_raw, incoming))
         sizes = dict.fromkeys(selected, 0)
         stats = {}
         total = done = 0
@@ -864,6 +944,8 @@ def restore(checked, cfg: Config, current_raw, config_path, parts=None, progress
                         raise BackupError("备份数据库未升级到当前版本，原有数据未更改")
                 except (MigrationError, sqlite3.Error) as exc:
                     raise BackupError("备份数据库升级或校验失败，原有数据未更改") from exc
+                if protect_account:
+                    _check_restore_owner(cfg, staged)
                 # A rebuilt database can grow. Count only trees selected for restore.
                 prefixes = tuple(_TREES[p] for p in selected if p in _TREES)
                 if not stats:

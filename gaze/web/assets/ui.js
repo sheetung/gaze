@@ -1450,9 +1450,6 @@ $("goVisionModel").addEventListener("click",function(event){
   $("visionModel").click();
 });
 function fillSettings(c){
-  $("sessdataHint").textContent=c.bilibili.sessdata.configured
-    ? "已配置（末 4 位 "+c.bilibili.sessdata.tail+"），留空不修改":"未配置";
-  $("bilijctHint").textContent=c.bilibili.bili_jct.configured?"已配置":"未配置";
   $("apiKeyHint").textContent=c.llm.api_key.configured
     ? "已配置（末 4 位 "+c.llm.api_key.tail+"），留空不修改":"未配置";
   $("reqInterval").value=c.bilibili.request_interval;
@@ -1565,8 +1562,7 @@ function saveSettings(){
     return;
   }
   var body={
-    bilibili:{sessdata:$("sessdata").value,bili_jct:$("bilijct").value,
-      request_interval:parseFloat($("reqInterval").value)||1.2,risk_policy:$("riskPolicy").value},
+    bilibili:{request_interval:parseFloat($("reqInterval").value)||1.2,risk_policy:$("riskPolicy").value},
     llm:{api_key:$("apiKey").value,base_url:$("baseUrl").value.trim(),
       item_model:$("itemModel").value.trim(),digest_model:$("digestModel").value.trim(),
       vision_model:$("visionModel").value.trim(),temperature:parseFloat($("temperature").value)},
@@ -1609,7 +1605,8 @@ function saveSettings(){
       if(r.speech) speechSettings.saved(r.speech);
       fillSettings(r.config);
       if(r.schedule) renderScheduleStatus({schedule:r.schedule});
-      $("sessdata").value="";$("bilijct").value="";$("apiKey").value="";$("hookSecret").value="";
+      $("apiKey").value="";$("hookSecret").value="";
+      accountPanel.refresh();
       if(r.restarting){
         var target=r.restart_url||(location.origin);
         $("saveMsg").textContent="已保存，面板正在重启…";
@@ -2081,6 +2078,7 @@ function switchView(name){
   $("view-profile").style.display=name==="profile"?"":"none";
   $("view-logs").style.display=name==="logs"?"":"none";
   $("view-settings").style.display=name==="settings"?"":"none";
+  accountPanel.navigate();
   if(name==="report" && S.themeDirty && S.digest){ S.themeDirty=false; renderReport(S.digest); }
   if(name==="trend") renderTrend();
   if(name==="profile") renderProfile();
@@ -3059,9 +3057,11 @@ $("setTabs").addEventListener("click",function(e){
   document.querySelectorAll("#view-settings .set-group").forEach(function(el){
     el.classList.toggle("on", el.getAttribute("data-sgroup")===k);
   });
+  accountPanel.navigate();
 });
 
 $('view-settings').addEventListener('input',function(event){
+  if(event.target.closest('#accountManual')) return;
   if(event.target.closest('[data-sgroup="basic"],[data-sgroup="digest"],[data-sgroup="network"],[data-sgroup="security"]')){
     $('saveMsg').textContent='有未保存的修改';
   }
@@ -3230,6 +3230,208 @@ if($("btnSideToggle")){
     }
   }
   window.addEventListener("scroll",onScroll,{passive:true});
+})();
+
+/* B 站登录独立于设置草稿。候选身份只能由当前操作显式确认。 */
+var accountPanel=(function(){
+  var dialog=$('accountDialog'),qr=$('accountCode'),confirm=$('accountConfirm'),uidInput=$('accountUidInput');
+  var status=null,revision=0,active=null,pollDelay=3200;
+  function here(){return S.view==='settings'&&!!document.querySelector('[data-stab="basic"].on');}
+  function message(text){$('accountMessage').textContent=text;}
+  function feedback(text){$('accountFeedback').textContent=text;}
+  // Never echo server/transport errors verbatim alongside login data.
+  function failure(error,fallback){
+    var text=String(error&&error.message||'');
+    if(/扫码地址未通过/.test(text)) return '扫码地址未通过安全校验，请更新观己或使用手动配置。';
+    if(/本机绘制二维码/.test(text)) return '本机无法生成二维码，请检查安装包或使用手动配置。';
+    if(/无法使用扫码登录/.test(text)) return '暂时无法取得 B 站二维码，请稍后重试或使用手动配置。';
+    if(/正忙|运行中|正在运行|稍后操作/.test(text)) return '面板正忙，请稍后再试。';
+    if(/过期|超时失效/.test(text)) return '本次核对已过期，请重新开始。';
+    if(/风控|限流|请求过多|限制访问/.test(text)) return '平台暂时限制访问，请稍后再试。';
+    if(/网络|连接|请求超时/.test(text)) return '暂时无法连接，请检查网络后重试。';
+    if(/不一致|不匹配|不同账号|历史归属/.test(text)) return '账号与本机历史不一致，请使用原账号。';
+    if(/观看历史读取权限/.test(text)) return '账号已识别，但无法读取观看历史，未更换登录。';
+    if(/挂载方式/.test(text)) return '无法写入，请检查数据目录权限和配置目录挂载方式。';
+    if(/登录失效|登录已失效|未登录/.test(text)) return '登录已失效，请重新登录。';
+    return fallback;
+  }
+  function request(route,body){
+    var options={cache:'no-store',redirect:'error'};
+    if(body){
+      options.method='POST';options.headers={'Content-Type':'application/json'};
+      options.body=JSON.stringify(body);
+      if(route==='cancel') options.keepalive=true;
+    }
+    return api('./api/account/'+route,options);
+  }
+  function discard(token){if(token) request('cancel',{token:token}).catch(function(){});}
+  function clearInputs(){ $('sessdata').value='';$('bilijct').value=''; }
+  function render(){
+    var admin=status&&status.admin===true,editable=admin&&status.managed===false;
+    var configured=status&&status.configured===true,canQr=editable&&status.qr_available===true;
+    $('accountQr').hidden=$('accountMobile').hidden=!canQr;
+    $('accountQr').textContent=configured?'重新扫码':'扫码登录';
+    $('accountCurrent').hidden=!(admin&&configured);
+    $('accountCurrent').textContent=status&&status.owner_uid&&!status.legacy?'检查登录状态':'核对已有账号';
+    $('accountLogout').hidden=!(editable&&configured);
+    $('accountManual').hidden=!editable;
+    $('sessdata').disabled=$('bilijct').disabled=$('accountCheck').disabled=!editable;
+    $('accountRefresh').hidden=true;
+    $('accountState').textContent=!status?'正在读取账号状态…':configured?'已配置登录信息':'未配置登录信息';
+    var detail=[];
+    if(status&&!admin) detail.push('请使用管理员账号，或启用面板口令后管理登录。');
+    if(admin){
+      if(status.managed) detail.push('登录由部署环境管理。');
+      if(status.owner_uid) detail.push('历史归属 UID：'+status.owner_uid);
+      else if(status.legacy) detail.push('已有历史待核对，请使用原账号。');
+      else if(configured) detail.push('请先核对本人的账号。');
+      if(editable&&!canQr) detail.push('扫码暂不可用，可手动配置。');
+    }
+    $('accountNote').textContent=detail.join(' ');
+  }
+  async function refresh(){
+    if(!here()||active) return;
+    var id=++revision;
+    status=null;render();
+    try{
+      var data=await request('status');
+      if(id!==revision||!here()) return;
+      if(data.ok!==true) throw new Error();
+      status=data;render();
+      if(!status.admin||status.managed) clearInputs();
+    }catch(_){
+      if(id!==revision||!here()) return;
+      $('accountState').textContent='暂时无法读取账号状态';$('accountRefresh').hidden=false;
+    }
+  }
+  function hideQr(){qr.hidden=true;qr.removeAttribute('src');$('accountQrNote').hidden=true;}
+  function finish(task,note){
+    if(active!==task) return;
+    active=null;clearTimeout(task.pollTimer);clearTimeout(task.expiryTimer);
+    if(!task.committing) discard(task.token);
+    hideQr();$('accountIdentity').hidden=true;uidInput.value='';
+    $('accountName').textContent=$('accountUid').textContent='';
+    confirm.hidden=confirm.disabled=true;$('accountCancel').disabled=false;
+    if(dialog.open) dialog.close();
+    message(note||'');
+  }
+  function cancel(){if(active&&!active.committing) finish(active);}
+  function navigate(){
+    if(here()) return refresh();
+    revision++;cancel();status=null;render();message('');
+  }
+  function expired(task){
+    if(active!==task||task.committing) return true;
+    if(task.deadline&&Date.now()>=task.deadline){finish(task,'本次核对已过期，请重新开始。');return true;}
+    return false;
+  }
+  function schedule(task){
+    if(expired(task)||task.checking||task.uid||!task.token||document.hidden||!dialog.open||!here()) return;
+    clearTimeout(task.pollTimer);
+    task.pollTimer=setTimeout(function(){poll(task);},Math.max(0,task.next-Date.now()));
+  }
+  function candidate(task,data){
+    if(typeof data.uid!=='string'||!/^[1-9]\d{0,23}$/.test(data.uid)) return finish(task,'未取得有效 UID，请重试。');
+    if(status.owner_uid&&data.uid!==status.owner_uid) return finish(task,'账号与本机历史不一致，请使用原账号。');
+    var legacy=!!data.legacy||!!status.legacy;
+    task.uid=data.uid;task.proof=data.require_uid===true||(legacy&&data.require_uid!==false);
+    hideQr();$('accountTitle').textContent='核对 B 站账号';
+    feedback(task.proof?'本机没有可核对的原登录，请输入原账号 UID。无法确定请取消。':
+      legacy?'已识别原登录账号。请确认本机历史属于下方账号，确认后将绑定该 UID。':
+      !status.owner_uid?'请核对昵称和 UID，确认后这个历史库将绑定该账号。':
+      task.method==='current'?'登录有效，账号与历史归属一致。':'账号与历史归属一致，确认后更新登录。');
+    $('accountName').textContent=typeof data.name==='string'?data.name:'未提供昵称';
+    // Do not invite users to copy a wrong candidate UID into the first-bind proof.
+    $('accountUid').textContent=task.proof?'请从 B 站个人主页核实':task.uid;
+    $('accountIdentity').hidden=false;$('accountProof').hidden=!task.proof;
+    uidInput.value='';confirm.hidden=false;confirm.disabled=task.proof;
+    confirm.textContent=legacy||!status.owner_uid?'确认绑定':task.method==='current'?'确认账号':'确认登录';
+    if(task.proof&&!document.hidden) uidInput.focus();
+  }
+  async function poll(task){
+    if(expired(task)||task.checking||task.uid||document.hidden||!dialog.open||!here()) return;
+    task.checking=true;
+    try{
+      var data=await request('poll',{token:task.token});
+      if(expired(task)) return;
+      if(data.state==='confirm') return candidate(task,data);
+      if(data.state==='scanned'){hideQr();feedback('已扫码，请在哔哩哔哩手机客户端确认。');}
+      else if(data.state!=='waiting') return finish(task,'本次扫码未完成，请重新开始。');
+    }catch(e){finish(task,failure(e,'本次扫码未通过核对，请检查网络和账号后重试。'));}
+    finally{task.checking=false;task.next=Date.now()+pollDelay;schedule(task);}
+  }
+  async function start(method){
+    if(!here()||active||!status||!status.admin||dialog.open) return;
+    if((method!=='current'&&status.managed)||(method==='qr'&&!status.qr_available)||
+       ((method==='current'||method==='logout')&&!status.configured)) return;
+    var body={method:method};
+    if(method==='manual'){
+      body.sessdata=$('sessdata').value.trim();body.bili_jct=$('bilijct').value.trim();
+      if(!body.sessdata){message('请填写本人的 SESSDATA 后再核对。');$('sessdata').focus();return;}
+    }
+    message('');var task=active={method:method};
+    $('accountTitle').textContent=method==='logout'?'退出 B 站登录？':method==='qr'?'扫码登录哔哩哔哩':'核对 B 站账号';
+    feedback(method==='logout'?'将移除观己保存的 B 站登录信息，停止后续同步。已有历史、日报和账号归属不变。':'正在连接哔哩哔哩…');
+    confirm.hidden=confirm.disabled=method!=='logout';confirm.textContent='确认退出';
+    dialog.showModal();
+    if(method==='logout') return;
+    try{
+      var data=await request('start',body);
+      if(active!==task){discard(data.token);return;}
+      if(typeof data.token!=='string'||!data.token||!Number.isFinite(data.expires_in)||data.expires_in<=0) throw new Error();
+      task.token=data.token;
+      task.deadline=Date.now()+data.expires_in*1000;
+      task.expiryTimer=setTimeout(function(){expired(task);},data.expires_in*1000);
+      if(data.state==='confirm') return candidate(task,data);
+      if(method!=='qr'||data.state!=='waiting'||typeof data.qr_svg!=='string'||!data.qr_svg) throw new Error();
+      qr.src='data:image/svg+xml;base64,'+data.qr_svg;
+      qr.hidden=$('accountQrNote').hidden=false;
+      feedback('请用哔哩哔哩手机客户端扫一扫。');
+      task.next=Date.now()+pollDelay;schedule(task);
+    }catch(e){finish(task,failure(e,method==='qr'?'二维码加载失败，请稍后重试。':'未能核对账号，请检查网络、登录状态或本机历史归属。'));}
+  }
+  uidInput.oninput=function(){
+    if(!active||!active.proof||active.committing) return;
+    confirm.disabled=uidInput.value.trim()!==active.uid;
+    $('accountUid').textContent=confirm.disabled?'请从 B 站个人主页核实':active.uid;
+    feedback(uidInput.value&&confirm.disabled?'UID 尚不一致，请核对本人账号。':'请确认本机历史属于这个账号。');
+  };
+  confirm.onclick=async function(){
+    var task=active;
+    if(!task||expired(task)||!dialog.open||confirm.disabled) return;
+    var logout=task.method==='logout';
+    var uid=task.proof?uidInput.value.trim():task.uid;
+    if(!logout&&(!task.token||!uid||uid!==task.uid)) return;
+    task.committing=true;clearTimeout(task.expiryTimer);
+    $('accountCancel').disabled=confirm.disabled=uidInput.disabled=true;
+    feedback(logout?'正在退出…':'正在确认账号…');
+    try{
+      var result=await request(logout?'logout':'confirm',logout?{}:{token:task.token,uid:uid});
+      if(result.ok!==true) throw new Error();
+      if(logout||task.method==='manual') clearInputs();
+      finish(task,logout?'已退出 B 站登录。':'账号已核对并保存。');
+    }catch(e){task.committing=false;finish(task,failure(e,'操作结果未确认，请核对账号状态后再试。'));}
+    finally{uidInput.disabled=false;refresh();}
+  };
+  $('accountQr').onclick=function(){start('qr');};
+  $('accountCheck').onclick=function(){start('manual');};
+  $('accountCurrent').onclick=function(){start('current');};
+  $('accountLogout').onclick=function(){start('logout');};
+  $('accountRefresh').onclick=refresh;$('accountCancel').onclick=cancel;
+  dialog.addEventListener('cancel',function(event){event.preventDefault();cancel();});
+  dialog.addEventListener('close',function(){if(!dialog.open) cancel();});
+  dialog.addEventListener('click',function(e){
+    if(e.target!==dialog) return;
+    var r=dialog.getBoundingClientRect();
+    if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom) cancel();
+  });
+  document.addEventListener('visibilitychange',function(){
+    if(!active) return;
+    if(document.hidden) clearTimeout(active.pollTimer);else schedule(active);
+  });
+  window.addEventListener('pagehide',function(){revision++;cancel();clearInputs();});
+  window.addEventListener('pageshow',function(e){if(e.persisted) refresh();});
+  return {navigate:navigate,refresh:refresh};
 })();
 
 /* 语音授权独立于普通设置和可导出的配置文件。 */

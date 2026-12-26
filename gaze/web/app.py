@@ -1338,6 +1338,7 @@ def _digest_payload(cfg: Config, store: Store, date: str) -> dict[str, Any]:
             "up": ev.up_name or meta.get("up_name") or "",
             "url": ev.url,
             "cover": ev.cover_url or meta.get("cover_url") or "",
+            "cover_original": meta.get('cover_url') or ev.cover_url or '',
             "watched_at": datetime.fromtimestamp(ev.view_at, ZoneInfo(cfg.timezone)).strftime("%H:%M"),
             "watch_minutes": round(ev.watched_seconds / 60, 1),
             "duration_minutes": round((ev.duration or 0) / 60, 1),

@@ -27,6 +27,7 @@ _MODELS = {
 }
 _PACKAGES = {'yt-dlp': '2026.12.12', 'faster-whisper': '1.2.1', 'av': '15.1.0', 'ctranslate2': '4.9.4'}
 _ABI = f'{sys.implementation.cache_tag}-{sysconfig.get_platform()}'
+DOCKER_AUDIO = Path('/opt/gaze/extractor')
 _MIB = 1024 ** 2
 _LIMITS = {'config.json': 64 * 1024, 'tokenizer.json': 5 * _MIB,
            'vocabulary.txt': 2 * _MIB, 'model.bin': 170 * _MIB}
@@ -81,9 +82,15 @@ def _check(fn, *args) -> bool:
         return False
 
 
+def bundled_audio() -> Path | None:
+    if os.getenv('GAZE_DOCKER_AUDIO') == '1' and _check(lambda: _installed(DOCKER_AUDIO, audio_only=True)):
+        return DOCKER_AUDIO
+    return None
+
+
 def audio_ready(root: Path) -> bool:
-    return not root.is_symlink() and any(_check(lambda: _installed(root / name, audio_only=True))
-                                         for name in ('extractor', 'lib'))
+    return not root.is_symlink() and (bundled_audio() is not None or any(
+        _check(lambda: _installed(root / name, audio_only=True)) for name in ('extractor', 'lib')))
 
 
 def ready(root: Path, model: str) -> bool:

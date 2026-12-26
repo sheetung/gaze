@@ -9,6 +9,45 @@ import pytest
 from gaze.asr import runtime as rt
 
 
+def test_image_extractor_only_for_docker(tmp_path, monkeypatch):
+    from gaze.providers import bilibili_audio
+
+    image = tmp_path / 'image'
+    root = tmp_path / 'data' / '.asr'
+    monkeypatch.setattr(rt, 'DOCKER_AUDIO', image)
+    monkeypatch.delenv('GAZE_DOCKER_AUDIO', raising=False)
+    version = rt._PACKAGES['yt-dlp']
+    (image / 'yt_dlp').mkdir(parents=True)
+    (image / 'yt_dlp' / '__init__.py').touch()
+    (image / '.abi').write_text(rt._ABI)
+    info = image / f'yt_dlp-{version}.dist-info'
+    info.mkdir()
+    (info / 'METADATA').write_text(f'Name: yt-dlp\nVersion: {version}\n')
+    assert not rt.audio_ready(root)  # 飞牛和手动部署即使存在同名目录也不使用
+    monkeypatch.setenv('GAZE_DOCKER_AUDIO', '1')
+    assert rt.audio_ready(root) and not rt.ready(root, 'tiny')
+    monkeypatch.setattr(rt, '_install', lambda *_: pytest.fail('unexpected pip'))
+    rt.prepare(root, 'audio', lambda: False)
+    assert not list(root.iterdir())
+    (root / 'extractor').mkdir()
+    (root / 'tmp').mkdir()
+    audio = root / 'tmp' / 'demo.m4a'
+
+    async def fake_worker(*args, env, **kwargs):
+        assert env['PYTHONPATH'].split(rt.os.pathsep)[0] == str(image)
+        assert str(root / 'extractor') not in env['PYTHONPATH'].split(rt.os.pathsep)
+        audio.write_bytes(b'demo')
+        return SimpleNamespace(returncode=0, wait=lambda: asyncio.sleep(0))
+
+    monkeypatch.setattr(asyncio, 'create_subprocess_exec', fake_worker)
+    asyncio.run(bilibili_audio._run('demo', 1, audio, lambda: False))
+    (image / '.abi').write_text('other')
+    assert not rt.audio_ready(root)
+    (image / '.abi').write_text(rt._ABI)
+    (info / 'METADATA').write_text('Name: yt-dlp\nVersion: 0\n')
+    assert not rt.audio_ready(root)
+
+
 @pytest.fixture
 def offline(tmp_path, monkeypatch):
     calls = []

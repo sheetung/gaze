@@ -1,5 +1,5 @@
 appname=com.gaze
-version=0.14.2
+version=0.15.0
 display_name=观己 Gaze
 desc=把 B站观看记录变成每日回顾与个人画像。日报含单条总结、整体分析、时间戳章节与主题标签，数据只存本地。
 source=thirdparty
@@ -14,4 +14,4 @@ desktop_uidir=ui
 desktop_applaunchname=com.gaze.Application
 ctl_stop=true
 disable_authorization_path=true
-changelog=0.14.2：有效旧登录自动识别 UID，确认昵称和 UID 即可绑定。仅原登录不可核验且历史无归属时需手输 UID。手动配置 Cookie 合并至高级设置。
+changelog=0.15.0：日报新增今日放映、时间胶片与重点阅读，兼容历史总结，无需重算。

@@ -43,6 +43,13 @@ COPY gaze ./gaze
 # 版本对齐 pyproject.toml：加密备份需要 cryptography（懒加载，缺失只影响加密）
 RUN pip install --no-cache-dir httpx tzdata "cryptography>=42" "pillow>=10" "segno==1.6.6"
 
+# 独立于数据卷，仅取音子进程加载。版本与按需安装共用同一份锁定值。
+ENV GAZE_DOCKER_AUDIO=1
+RUN python -m pip install --no-cache-dir --no-deps --no-compile --only-binary=:all: \
+        --target /opt/gaze/extractor "yt-dlp==$(python -c 'from gaze.asr.runtime import _PACKAGES; print(_PACKAGES["yt-dlp"])')" \
+    && python -c 'from gaze.asr import runtime as r; (r.DOCKER_AUDIO / ".abi").write_text(r._ABI); assert r.bundled_audio()' \
+    && PYTHONPATH=/opt/gaze/extractor python -B -s -c 'from yt_dlp.extractor.bilibili import BiliBiliIE'
+
 EXPOSE 8787
 VOLUME ["/app/data"]
 

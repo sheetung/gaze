@@ -74,10 +74,13 @@ def cleanup_stale(root: Path) -> None:
 
 
 async def _run(bvid, duration, path, cancelled):
+    from gaze.asr.runtime import bundled_audio
+
     # 飞牛的应用和共享依赖由 PYTHONPATH 提供；不继承 Cookie、代理或密钥。
     env = {k: os.environ[k] for k in ('SYSTEMROOT', 'WINDIR', 'PYTHONPATH') if k in os.environ}
-    for name in ('lib', 'extractor'):
-        lib = path.parent.parent / name
+    bundled = bundled_audio()
+    root = path.parent.parent
+    for lib in ([bundled] if bundled else [root / 'lib', root / 'extractor']):
         if lib.is_dir() and _safe_dir(lib):
             env['PYTHONPATH'] = os.pathsep.join(filter(None, (str(lib), env.get('PYTHONPATH'))))
     env['YTDLP_NO_PLUGINS'] = '1'

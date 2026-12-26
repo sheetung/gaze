@@ -294,34 +294,133 @@ function fmtDur(min){
   var h=Math.floor(min/60), m=Math.round(min%60);
   return {v:h+"", u:"小时"+(m?" "+m+" 分":"")};
 }
-function renderHero(d){
-  var s=d.stats||{};
-  var dur=fmtDur(s.total_minutes);
-  var completion=Math.round((s.completion_rate||0)*100);
-  var items=[
-    {k:"估算观看时长",v:dur.v,u:dur.u,p:Math.min(100,(s.total_minutes||0)/120*100)},
-    {k:"观看条数",v:(s.video_count||0)+"",u:"条",p:Math.min(100,(s.video_count||0)/20*100)},
-    {k:"完播率",v:completion+"",u:"%",p:completion},
-    {k:"单条中位观看",v:(s.median_watch_minutes||0)+"",u:"分钟",p:Math.min(100,(s.median_watch_minutes||0)/20*100)},
-    {k:"最长连续观看",v:(s.longest_session_minutes||0)+"",u:"分钟",p:Math.min(100,(s.longest_session_minutes||0)/60*100)}
-  ];
-  var html='<div class="hero fade">';
-  html+='<div class="hero-top"><div><div class="hero-date">'+esc(d.date)+'</div>'+
-        '<div class="hero-sub">'+(s.first_view?esc(s.first_view)+" – "+esc(s.last_view):"暂无观看时段")+
-        ' · 观己 · B站观看日报</div></div>';
-  html+='<div class="hero-chips">';
-  (s.top_ups||[]).slice(0,2).forEach(function(u){
-    html+='<span class="chip">UP <b>'+esc(u.name)+'</b> '+u.minutes+' 分钟</span>';
+function briefLine(it){
+  return [it.one_liner].concat(it.key_points||[]).find(function(line){
+    return typeof line==='string'&&line.trim()&&line.trim()!==String(it.title||'').trim();
+  })||'';
+}
+function dailyPicks(items){
+  var pool=[];
+  items.forEach(function(it,index){
+    var line=briefLine(it).trim();
+    if(it.status!=='done'||it.error||!line||!['strong','medium'].includes(it.evidence)) return;
+    var quality=Number(it.quality_score);
+    if(!Number.isFinite(quality)||quality<5||quality>10) return;
+    var score=quality+(it.evidence==='strong'?1:0)+Math.min(1,Math.max(0,Number(it.completion)||0))+
+      (it.key_points&&it.key_points.length ? 0.5 : 0)-(it.ads&&it.ads.length?1:0);
+    pool.push({it:it,index:index,line:line,score:score,topic:(it.topics||[])[0]||it.domain||''});
   });
-  html+='</div></div>';
-  html+='<div class="stats">';
+  var picks=[],seen=new Set(),topics=new Set(),authors=new Set();
+  function rank(p){return p.score-(topics.has(p.topic)?2:0)-(authors.has(p.it.up)?1:0);}
+  while(pool.length&&picks.length<3){
+    var p=pool.reduce(function(best,candidate){return rank(candidate)>rank(best)?candidate:best;});
+    var keys=['id:'+p.it.bvid,'text:'+p.line,'title:'+p.it.title];
+    picks.push(p);keys.forEach(function(k){seen.add(k);});
+    pool=pool.filter(function(row){return !seen.has('id:'+row.it.bvid)&&!seen.has('text:'+row.line)&&!seen.has('title:'+row.it.title);});
+    if(p.topic) topics.add(p.topic);
+    if(p.it.up) authors.add(p.it.up);
+  }
+  return picks;
+}
+function renderHero(d,picks){
+  var items=d.items||[],s=d.stats||{},dur=fmtDur(Math.round(s.total_minutes||0));
+  if(!items.length){$('hero').replaceChildren();return;}
+  if(picks.length){
+    $('hero').innerHTML='<div class="reel-heading"><h1>今日放映</h1><time>'+esc(d.date)+'</time><span>'+esc(dur.v)+' '+esc(dur.u)+' · '+items.length+' 条</span></div>';
+    return;
+  }
+  var groups=new Map();
   items.forEach(function(it){
-    html+='<div class="stat"><div class="k">'+esc(it.k)+'</div>'+
-      '<div class="v">'+esc(it.v)+'<small>'+esc(it.u)+'</small></div>'+
-      '<div class="bar"><i style="width:'+Math.max(2,Math.min(100,it.p))+'%"></i></div></div>';
+    var label=it.domain_label||it.category;
+    if(!label||label==='其他'||label==='未知') return;
+    groups.set(label,(groups.get(label)||0)+1);
   });
-  html+='</div></div>';
-  $("hero").innerHTML=html;
+  var top=Array.from(groups).sort(function(a,b){return b[1]-a[1];})[0];
+  var title=top&&top[1]>1?'这一天，<em>'+top[1]+' 条</em>视频与'+esc(top[0])+'有关':'这一天的观看回顾';
+  var count=items.filter(function(it){return it.status==='done'&&!it.error;}).length;
+  $('hero').innerHTML='<header class="brief-head"><div><div class="brief-date">'+esc(d.date)+'　/　观看日报</div><h1>'+title+'</h1></div>'+
+    '<div class="brief-stats"><span><b>'+esc(dur.v)+'</b> '+esc(dur.u)+'<small>估算观看</small></span><span><b>'+items.length+'</b> 条<small>观看记录</small></span><span><b>'+count+'</b> 条<small>已有总结</small></span></div></header>';
+}
+function briefCover(it,index){
+  var src=safeUrl(it.cover),progress=Math.round(Math.min(1,Math.max(0,Number(it.completion)||0))*100);
+  return '<span class="brief-cover tone-'+index%3+'"><span class="brief-mark" aria-hidden="true">'+esc(it.domain_label||it.category||'观己')+'</span>'+
+    (src?'<img src="./thumb?u='+esc(encodeURIComponent(src))+'&v=2" alt="" loading="lazy" onerror="this.remove()">':'')+
+    (it.duration_minutes>0?'<small>'+esc(fmtDurText(it.duration_minutes))+'</small>':'')+
+    (progress?'<i style="width:'+progress+'%" title="观看进度 '+progress+'%"></i>':'')+'</span>';
+}
+function screeningHtml(items,picks){
+  if(!picks.length) return '';
+  var chosen=new Set(picks.map(function(p){return p.index;}));
+  var shots=items.map(function(it,index){return {it:it,index:index};}).sort(function(a,b){return String(a.it.watched_at).localeCompare(String(b.it.watched_at));});
+  return '<section class="screening" aria-label="今日放映"><div class="reel-stage"><div id="reelScene" aria-live="polite"></div>'+
+    '<div id="reelReader" tabindex="0" role="region" aria-label="视频详情" hidden></div>'+
+    '<div class="reel-nav"><button type="button" data-read aria-controls="reelReader" aria-expanded="false"></button><span id="reelCount"></span><button type="button" data-step="-1" aria-label="上一条">‹</button><button type="button" data-step="1" aria-label="下一条">›</button></div></div>'+
+    '<div class="brief-row"><h2>这一天的片段</h2><button type="button" data-list>全部视频 ↓</button></div>'+
+    '<div class="reel-track" aria-label="按观看时间排列">'+shots.map(function(row){
+      var it=row.it,i=row.index,featured=chosen.has(i);
+      return '<button type="button" class="reel-shot'+(featured?' brief-pick':'')+'" data-shot="'+i+'" aria-pressed="false" title="'+esc(it.title)+'">'+
+        '<time>'+esc(it.watched_at)+(featured?' <b>精选</b>':'')+'</time>'+briefCover(it,i)+'<span class="shot-name">'+esc(it.title)+'</span></button>';
+    }).join('')+'</div></section>';
+}
+function screenItem(items,index){
+  var scene=$('reelScene'),it=items[index];
+  if(!scene||!it) return;
+  var track=scene.closest('.screening').querySelector('.reel-track'),buttons=Array.from(track.children);
+  var position=buttons.findIndex(function(b){return Number(b.dataset.shot)===index;});
+  if(position<0) return;
+  var current=buttons[position];
+  buttons.forEach(function(b){b.setAttribute('aria-pressed',String(b===current));});
+  track.scrollLeft=current.offsetLeft-(track.clientWidth-current.offsetWidth)/2;
+  $('reelCount').textContent=(position+1)+' / '+buttons.length;
+  var nav=$('reelCount').parentNode;
+  nav.querySelector('[data-step="-1"]').disabled=position===0;
+  nav.querySelector('[data-step="1"]').disabled=position===buttons.length-1;
+  nav.classList.toggle('single',buttons.length===1);
+  var strong=it.status==='done'&&!it.error&&['strong','medium'].includes(it.evidence);
+  var line=strong&&briefLine(it).trim(),title=line||it.title;
+  var intro=strong?(it.key_points||[]).find(function(p){return typeof p==='string'&&p.trim()&&p.trim()!==line;}):'';
+  var reason=it.error||it.status==='failed'?'总结未完成':it.status!=='done'?'尚未总结':it.evidence==='weak'?'仅依据标题与简介':'依据未标明';
+  var text=strong?(intro||(line?it.title:'')):reason;
+  scene.innerHTML='<div class="reel-art tone-'+index%3+'"></div><div class="reel-copy"><div class="reel-kicker">'+
+    esc(it.domain_label||it.category||'回看')+'　/　'+esc(it.watched_at)+(current.classList.contains('brief-pick')?'　✦ 精选':'')+'</div>'+
+    '<h2>'+esc(title)+'</h2><p>'+esc(text)+'</p><div class="reel-by"><span>'+esc(it.up||'—')+' · 看了 '+esc(String(it.watch_minutes||0))+' 分钟</span></div></div>';
+  var toggle=nav.querySelector('[data-read]');
+  toggle.dataset.read=line?'读重点':'查看详情';
+  if($('reelReader').hidden) toggle.textContent=toggle.dataset.read+' ↓';
+  if(!$('reelReader').hidden) setReading(it,true);
+  var art=scene.firstElementChild;
+  var urls=Array.from(new Set([safeUrl(it.cover_original),safeUrl(it.cover)].filter(Boolean)));
+  function loadNext(){
+    if(!urls.length||!art.isConnected) return;
+    var image=new Image();image.alt='';image.decoding='async';
+    image.onerror=loadNext;
+    image.onload=function(){
+      if(!art.isConnected) return;
+      var small=image.naturalWidth<960||image.naturalHeight<470||image.naturalWidth<image.naturalHeight;
+      art.classList.toggle('small-cover',small);
+      var wash=image.cloneNode();wash.className='reel-wash';
+      art.append(wash,image);
+    };
+    image.src='./thumb?u='+encodeURIComponent(urls.shift())+'&v=2';
+  }
+  loadNext();
+}
+
+function setReading(it,open){
+  var reader=$('reelReader'),stage=reader.parentNode;
+  stage.classList.toggle('reading',open);
+  var toggle=stage.querySelector('[data-read]');
+  toggle.setAttribute('aria-expanded',String(open));
+  toggle.textContent=open?'收起 ↑':toggle.dataset.read+' ↓';
+  reader.hidden=!open;
+  if(!open){reader.replaceChildren();return;}
+  var url=safeUrl(it.url);
+  reader.innerHTML='<header><small>'+esc(it.watched_at)+' · '+esc(it.up||'未知作者')+'</small><h2>'+
+    (url?'<a href="'+esc(url)+'" target="_blank" rel="noopener">'+esc(it.title)+' ↗</a>':esc(it.title))+'</h2></header>'+
+    (it.status!=='done'&&!it.error?'<p>这条视频尚未总结。</p>':'')+
+    (it.status==='done'&&!it.error&&['strong','medium'].includes(it.evidence)&&it.one_liner?'<p class="reader-lead">'+esc(it.one_liner)+'</p>':'')+
+    videoDetails(it,true);
+  reader.scrollTop=0;
 }
 
 /* ---------------- 图表 ---------------- */
@@ -386,21 +485,25 @@ function renderCharts(d){
 
 /* ---------------- 日报正文 ---------------- */
 function renderReport(d){
-  renderHero(d);
+  var picks=dailyPicks(d.items||[]);
+  renderHero(d,picks);
   var a=d.analysis||{};
+  var s=d.stats||{},items=d.items||[];
   var mainHtml='', asideHtml='';
 
   if(a.overview_md){
     mainHtml+='<div class="sec"><div class="sec-head"><h2>整体分析</h2>'+
-      '<span class="sub">跨视频归纳，数字本地算好再交给模型</span></div>'+
+      '</div>'+
       '<div class="prose">'+md(a.overview_md)+'</div></div>';
   }else{
     mainHtml+='<div class="sec"><div class="prose muted">这一天还没有生成整体分析。'+
       '点右上角「生成」生成这一天的日报。</div></div>';
   }
-  mainHtml+='<div id="itemsSec">'+itemsSectionHtml(d)+'</div>';
-
-  asideHtml+='<div class="sec">'+renderCharts(d)+'</div>';
+  var stats=['完播率 '+Math.round((s.completion_rate||0)*100)+'%','单条中位观看 '+(s.median_watch_minutes||0)+' 分钟',
+    '最长连续观看 '+(s.longest_session_minutes||0)+' 分钟'];
+  if(s.first_view) stats.push(s.first_view+' – '+s.last_view);
+  (s.top_ups||[]).slice(0,2).forEach(function(u){stats.push(u.name+' '+u.minutes+' 分钟');});
+  asideHtml+='<div class="meta">'+stats.map(function(v){return '<span>'+esc(v)+'</span>';}).join('')+'</div><div class="sec">'+renderCharts(d)+'</div>';
 
   if(a.themes&&a.themes.length){
     asideHtml+='<div class="sec"><div class="sec-head"><h2>今日主题</h2></div><div class="themes">';
@@ -422,10 +525,18 @@ function renderReport(d){
     asideHtml+='</div></div></div>';
   }
 
-  $("report").innerHTML='<div class="report-layout"><div class="report-main">'+mainHtml+
-    '</div><aside class="report-aside">'+asideHtml+'</aside></div>';
+  $("report").innerHTML=screeningHtml(items,picks)+(items.length||a.overview_md?'<details id="briefAnalysis"><summary>完整分析与统计</summary>'+mainHtml+asideHtml+'</details>':'')+
+    '<div id="itemsSec">'+itemsSectionHtml(d)+'</div>';
+  if(picks.length) screenItem(items,picks[0].index);
   ecSweep();
-  var s=d.stats||{}, hourly=s.hourly_distribution||{}, slots=[];
+  var analysis=$('briefAnalysis');
+  if(analysis) analysis.addEventListener('toggle',function(){
+    if(!this.open||!this.isConnected) return;
+    mountDailyCharts(s);
+  });
+}
+function mountDailyCharts(s){
+  var hourly=s.hourly_distribution||{}, slots=[];
   for(var h=0;h<24;h++){var k=(h<10?"0"+h:h)+":00";slots.push({k:k,v:hourly[k]||0});}
   ecMountHourly($("ecHourly"), slots);
   var mix=s.evidence_mix||{}, c=ecColors(), evCol={strong:c.ok,medium:c.warn,weak:c.accent,unknown:c.muted};
@@ -441,34 +552,44 @@ function itemsSectionHtml(d){
   var html='';
 
   // ---- 主题筛选
-  var domainsSeen={}, topicsSeen={};
+  var domainsSeen=Object.create(null), topicsSeen=Object.create(null);
   items.forEach(function(it){
     if(it.domain&&it.domain_label) (domainsSeen[it.domain]=domainsSeen[it.domain]||{label:it.domain_label,color:it.domain_color,count:0}).count++;
     (it.topics||[]).forEach(function(t){ topicsSeen[t]=(topicsSeen[t]||0)+1; });
   });
   if(S.filter.domain && !domainsSeen[S.filter.domain]) S.filter.domain="";
   if(S.filter.topic && !topicsSeen[S.filter.topic]) S.filter.topic="";
+  var filters=[
+    {id:'unfinished',name:'未看完',match:function(it){return Number.isFinite(it.duration_minutes)&&it.duration_minutes>0&&Number.isFinite(it.completion)&&it.completion>0&&it.completion<1;}},
+    {id:'pending',name:'未总结',match:function(it){return it.status!=='done'||!!it.error;}}
+  ];
+  var mode=filters.find(function(f){return f.id===S.filter.mode;});
   var shown=items.filter(function(it){
+    if(mode&&!mode.match(it)) return false;
     if(S.filter.domain && it.domain!==S.filter.domain) return false;
     if(S.filter.topic && (it.topics||[]).indexOf(S.filter.topic)<0) return false;
     return true;
   });
 
-  html+='<div class="sec"><div class="sec-head"><h2>单条视频总结</h2>'+
+  html+='<div class="sec"><div class="sec-head"><h2>'+(mode?mode.name:'全部视频')+'</h2>'+
     '<span class="sub">共 '+items.length+' 条'+
-    ((S.filter.domain||S.filter.topic)?(' · 命中 '+shown.length+' 条'):'')+'</span></div>';
+    ((mode||S.filter.domain||S.filter.topic)?(' · 命中 '+shown.length+' 条'):'')+'</span></div>';
 
-  if(Object.keys(domainsSeen).length){
-    html+='<div class="filterbar"><span class="lbl">按主题筛选</span>'+
-      '<span class="fchip'+(S.filter.domain?'':' on')+'" data-fd="">全部</span>';
+  if(items.length){
+    html+='<div class="filterbar" aria-label="筛选观看记录">'+
+      '<button type="button" class="fchip'+(mode||S.filter.domain||S.filter.topic?'':' on')+'" data-fd="">全部</button>';
+    filters.forEach(function(f){
+      var n=items.filter(f.match).length;
+      if(n||mode===f) html+='<button type="button" class="fchip'+(mode===f?' on':'')+'" data-mode="'+f.id+'" aria-pressed="'+(mode===f)+'">'+f.name+' <b>'+n+'</b></button>';
+    });
     Object.keys(domainsSeen).forEach(function(k){
       var d=domainsSeen[k];
-      html+='<span class="fchip'+(S.filter.domain===k?' on':'')+'" data-fd="'+esc(k)+'">'+
+      html+='<button type="button" class="fchip'+(S.filter.domain===k?' on':'')+'" data-fd="'+esc(k)+'">'+
         '<span class="dot" style="display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;background:'+
-        esc(d.color||'var(--muted)')+'"></span>'+esc(d.label)+' <b style="opacity:.6">'+d.count+'</b></span>';
+        (/^#[a-f0-9]{6}$/i.test(d.color)?d.color:'var(--muted)')+'"></span>'+esc(d.label)+' <b style="opacity:.6">'+d.count+'</b></button>';
     });
     if(S.filter.topic){
-      html+='<span class="fchip on" data-ft="">细分主题：'+esc(S.filter.topic)+' ✕</span>';
+      html+='<button type="button" class="fchip on" data-ft="">细分主题：'+esc(S.filter.topic)+' ✕</button>';
     }
     html+='</div>';
   }
@@ -484,16 +605,28 @@ function itemsSectionHtml(d){
     }
   }
   shown.forEach(function(it,i){
-    var ev=EV[it.evidence]||EV.unknown;
-    if(/^asr/.test(it.transcript_source)) ev=[speechLabel(it.transcript_source)+(it.has_frames?' + 画面':''),ev[1]];
-    html+='<article class="item fade">';
-    html+='<div class="head">';
-    var cover=safeUrl(it.cover), videoUrl=safeUrl(it.url);
-    if(cover) html+='<img class="thumb" src="./thumb?u='+esc(encodeURIComponent(cover))+'&v=2" loading="lazy" alt="" onerror="this.style.display=\'none\'">';
+    var videoUrl=safeUrl(it.url),line=briefLine(it);
+    html+='<article class="item brief-item" tabindex="-1" id="daily-item-'+i+'">';
+    html+='<div class="head">'+briefCover(it,i);
     html+='<div style="flex:1;min-width:0">';
     html+='<h3><span class="idx">'+(i+1)+'</span>'+
       (videoUrl?'<a href="'+esc(videoUrl)+'" target="_blank" rel="noopener">'+esc(it.title)+'</a>':esc(it.title))+'</h3>';
-    var m=['<span>'+esc(it.up||"—")+'</span>','<span>'+esc(it.watched_at)+'</span>','<span>'+it.watch_minutes+" 分钟</span>"];
+    if(line) html+='<div class="brief-line">'+esc(line)+'</div>';
+    html+='<div class="meta"><span>'+esc(it.up||'—')+'</span><span>'+esc(it.watched_at)+'</span><span>看了 '+esc(String(it.watch_minutes||0))+' 分钟</span>';
+    if(it.status==='failed'||it.error) html+='<b class="brief-warning">总结未完成</b>';
+    else if(it.status!=='done') html+='<b class="brief-warning">未总结</b>';
+    else if(!['strong','medium'].includes(it.evidence)) html+='<b class="brief-warning">'+(it.evidence==='weak'?'仅依据标题和简介':'依据未标明')+'</b>';
+    if(it.ads&&it.ads.length) html+='<b class="brief-warning">含推广</b>';
+    html+='</div></div></div><details class="brief-detail"><summary><span>查看详情</span></summary>';
+    html+=videoDetails(it,false)+'</details></article>';
+  });
+  return html+'</div>';
+}
+
+function videoDetails(it,reading){
+    var html='',ev=EV[it.evidence]||EV.unknown;
+    if(/^asr/.test(it.transcript_source)) ev=[speechLabel(it.transcript_source)+(it.has_frames?' + 画面':''),ev[1]];
+    var m=[];
     if(it.completion) m.push('<span>完播 '+Math.round(it.completion*100)+"%</span>");
     if(it.quality_score!=null){
       var dTip="";
@@ -508,27 +641,27 @@ function itemsSectionHtml(d){
     }
     html+='<div class="meta">'+m.join("")+
       '<span class="badge '+ev[1]+'">'+esc(ev[0])+'</span></div>';
-    html+='</div></div>';
-    if(it.one_liner) html+='<div class="oneliner">'+esc(it.one_liner)+'</div>';
-    if(it.summary) html+='<details open><summary>详细总结</summary><div class="prose" style="margin-top:9px;box-shadow:none">'+md(it.summary)+'</div></details>';
+    html+='<div class="brief-body">';
+    if(it.key_points&&it.key_points.length){
+      html+='<h4>核心要点</h4><ul>'+it.key_points.map(function(p){return '<li>'+esc(p)+'</li>';}).join('')+'</ul>';
+    }
+    if(it.summary) html+='<h4>详细总结</h4><div class="prose">'+md(it.summary)+'</div>';
     if(it.episodes){
       html+='<div class="warn okbox"><strong>系列 '+it.episodes+' 集</strong><ul>';
       (it.series_titles||[]).forEach(function(x){html+="<li>"+esc(x)+"</li>";});
       html+='</ul></div>';
     }
     if(it.chapters&&it.chapters.length){
-      html+='<details open><summary>章节（点击跳转）</summary><div class="prose" style="margin-top:9px;box-shadow:none"><ul>';
-      var base=safeUrl((it.url||"").split("?")[0]);
+      html+='<h4>章节</h4><ul>';
+      var base=safeUrl(it.url);
       it.chapters.forEach(function(ch){
-        if(!base) return;
-        html+='<li><a href="'+esc(base+"?t="+(ch.start||0))+'" target="_blank" rel="noopener">'+esc(ch.label||"")+'</a> '+esc(ch.title||"")+'</li>';
+        var link=null;
+        if(base&&Number.isFinite(ch.start)&&ch.start>=0){try{link=new URL(base);}catch(ignore){}}
+        if(link) link.searchParams.set('t',String(Math.floor(ch.start)));
+        var label=esc(ch.label||'')+' '+esc(ch.title||'');
+        html+='<li>'+(link?'<a href="'+esc(link.href)+'" target="_blank" rel="noopener">'+label+'</a>':label)+'</li>';
       });
-      html+='</ul></div></details>';
-    }
-    if(it.key_points&&it.key_points.length){
-      html+='<details open><summary>要点</summary><div class="prose" style="margin-top:9px;box-shadow:none"><ul>';
-      it.key_points.forEach(function(p){html+="<li>"+esc(p)+"</li>";});
-      html+='</ul></div></details>';
+      html+='</ul>';
     }
     if(it.action_items&&it.action_items.length){
       html+='<div class="warn okbox"><strong>可以去做</strong><ul>';
@@ -540,7 +673,7 @@ function itemsSectionHtml(d){
         return esc((ad.ts||"")+" "+(ad.why||""));}).join("；")+'</div>';
     }
     if(it.status==="failed"||it.error) html+='<div class="warn">总结未完成：'+esc(it.error||"未知原因")+'</div>';
-    if(it.domain_label||(it.topics&&it.topics.length)){
+    if(!reading&&(it.domain_label||(it.topics&&it.topics.length))){
       html+='<div class="theme-line">';
       if(it.domain_label){
         html+='<span class="theme-chip" data-fd="'+esc(it.domain)+'">'+
@@ -560,10 +693,8 @@ function itemsSectionHtml(d){
     html+='<div class="item-actions"><button type="button" aria-haspopup="dialog" data-tr="'+esc(it.bvid)+'">'+(/^asr/.test(it.transcript_source)?'查看转写原文':'查看字幕原文')+'</button>'+
       '<span class="badge">'+(it.transcript_chars||0)+' 字 · '+esc(speechLabel(it.transcript_source))+'</span>'+
       (it.transcript_notes?'<span class="muted" style="font-size:11.5px">'+esc(it.transcript_notes)+'</span>':'')+
-      '</div></article>';
-  });
-  html+='</div>';
-  return html;
+      '</div></div>';
+    return html;
 }
 
 /* ---------------- 趋势 ---------------- */
@@ -1391,12 +1522,15 @@ function syncRawLinkUI(){
   rawEl.style.display=enabled?"":"none";
 }
 function loadDigest(date){
+  if(!S.digest||S.digest.date!==date) S.filter={domain:'',topic:'',mode:''};
+  var request=S.digestRequest=(S.digestRequest||0)+1;
+  S.digest=null;$('hero').replaceChildren();
   $("report").innerHTML='<div class="empty">加载中…</div>';
   $("rawLink").href="./api/report?date="+encodeURIComponent(date);
   syncRawLinkUI();
   api("./api/digest?date="+encodeURIComponent(date))
-    .then(function(d){ S.digest=d; renderReport(d); })
-    .catch(function(e){ $("report").innerHTML='<div class="empty">'+esc(e.message)+'</div>'; });
+    .then(function(d){ if(request===S.digestRequest){S.digest=d;renderReport(d);} })
+    .catch(function(e){ if(request===S.digestRequest) $("report").innerHTML='<div class="empty">'+esc(e.message)+'</div>'; });
 }
 
 /* ---------------- 设置 ---------------- */
@@ -3089,22 +3223,81 @@ document.addEventListener("click",function(e){
 },true);
 
 /* 主题筛选：点标签就地切换，不重绘整页、不改变滚动位置 */
+function stepReel(delta){
+  var current=$('report').querySelector('.reel-shot[aria-pressed=true]');
+  if(!current||!S.digest) return;
+  var next=delta<0?current.previousElementSibling:current.nextElementSibling;
+  if(!next) return;
+  var active=document.activeElement;
+  screenItem(S.digest.items,Number(next.dataset.shot));
+  if(active===current) next.focus({preventScroll:true});
+  else if(active.disabled||!active.isConnected) ($('reelReader').hidden?next:$('reelReader')).focus({preventScroll:true});
+}
+$('report').addEventListener('keydown',function(e){
+  if(!e.target.closest('.screening')||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey) return;
+  if(e.key==='Escape'&&!$('reelReader').hidden) $('report').querySelector('[data-read]').click();
+  else if(e.key==='ArrowLeft'||e.key==='ArrowRight') stepReel(e.key==='ArrowLeft'?-1:1);
+  else return;
+  e.preventDefault();
+});
+var reelTouch=null;
+$('report').addEventListener('touchstart',function(e){
+  var stage=e.target.closest('.reel-stage');
+  reelTouch=stage&&e.touches.length===1?{stage:stage,x:e.touches[0].clientX,y:e.touches[0].clientY}:null;
+},{passive:true});
+$('report').addEventListener('touchcancel',function(){reelTouch=null;});
+$('report').addEventListener('touchend',function(e){
+  var start=reelTouch;reelTouch=null;
+  if(!start||!start.stage.isConnected||e.touches.length||!window.getSelection().isCollapsed) return;
+  var dx=e.changedTouches[0].clientX-start.x,dy=e.changedTouches[0].clientY-start.y;
+  if(Math.abs(dx)>56&&Math.abs(dx)>2*Math.abs(dy)) stepReel(dx<0?1:-1);
+},{passive:true});
+$("report").addEventListener('click',function(e){
+  if(!S.digest) return;
+  var control=e.target.closest('[data-shot],[data-step],[data-read],[data-list]');
+  if(!control) return;
+  if(control.hasAttribute('data-step')) return stepReel(Number(control.dataset.step));
+  if(control.hasAttribute('data-shot')) return screenItem(S.digest.items,Number(control.dataset.shot));
+  if(!control.hasAttribute('data-list')){
+    var open=$('reelReader').hidden;
+    var current=$('report').querySelector('.reel-shot[aria-pressed=true]');
+    setReading(S.digest.items[Number(current.dataset.shot)],open);
+    (open?$('reelReader'):$('report').querySelector('[data-read]')).focus({preventScroll:true});
+    return;
+  }
+  var sec=$('itemsSec');
+  if(S.filter.domain||S.filter.topic||S.filter.mode){
+    S.filter.domain=S.filter.topic=S.filter.mode='';sec.innerHTML=itemsSectionHtml(S.digest);
+  }
+  sec.scrollIntoView({block:'start'});
+});
 document.addEventListener("click", function (e) {
-  var chip = e.target.closest && e.target.closest("[data-fd],[data-ft]");
+  var chip = e.target.closest && (e.target.closest("[data-fd],[data-ft]")||e.target.closest('button[data-mode]'));
   var sec = document.getElementById("itemsSec");
   if (!chip || !sec || !sec.contains(chip)) return;
   if (chip.closest(".item-actions") || chip.closest("a")) return;
   e.preventDefault();
-  if (chip.hasAttribute("data-fd")) S.filter.domain = chip.getAttribute("data-fd");
+  if(chip.hasAttribute('data-mode')){S.filter.mode=chip.dataset.mode;S.filter.domain=S.filter.topic='';}
+  if (chip.hasAttribute("data-fd")) {S.filter.domain = chip.getAttribute("data-fd");S.filter.topic=S.filter.mode='';}
   if (chip.hasAttribute("data-ft")) S.filter.topic = chip.getAttribute("data-ft");
 
   // 以筛选栏为锚点：内容高度变化时不移动视觉位置；
   // 若文档变短导致滚动被夹住，则把筛选栏贴到视口顶部，至少让用户看到结果开头。
   var barBefore = sec.querySelector(".filterbar");
+  var left=barBefore?barBefore.scrollLeft:0;
   var prevTop = barBefore ? barBefore.getBoundingClientRect().top : null;
   var prevY = window.scrollY;
   sec.innerHTML = itemsSectionHtml(S.digest || {});
   var barAfter = sec.querySelector(".filterbar");
+  if(barAfter){
+    barAfter.scrollLeft=left;
+    var chosen=barAfter.querySelector('button.on');
+    if(chosen){
+      chosen.focus({preventScroll:true});
+      var pos=chosen.getBoundingClientRect(),bounds=barAfter.getBoundingClientRect();
+      if(pos.left<bounds.left||pos.right>bounds.right) barAfter.scrollLeft+=pos.left-bounds.left-8;
+    }
+  }
   if (prevTop !== null && barAfter) {
     var delta = barAfter.getBoundingClientRect().top - prevTop;
     if (Math.abs(delta) > 1) window.scrollBy(0, delta);

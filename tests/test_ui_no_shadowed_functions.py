@@ -45,4 +45,4 @@ def test_hero_duration_formatter_is_unique_and_returns_parts():
 
 
 def test_hero_stats_use_escaped_parts():
-    assert "'<div class=\"v\">'+esc(it.v)+'<small>'+esc(it.u)+'</small></div>'" in UI
+    assert "esc(dur.v)+'</b> '+esc(dur.u)" in UI
